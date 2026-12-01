@@ -11,8 +11,9 @@ from aeon.verification.vcs import (
     Implication,
     ReflectedFunctionDeclaration,
     UninterpretedFunctionDeclaration,
+    TypeVarDeclaration,
 )
-from aeon.utils.location import Location
+from aeon.utils.location import FileLocation, Location
 
 Status = Literal["valid", "invalid", "unknown", "unsupported"]
 
@@ -63,7 +64,9 @@ def conjuncts(constraint: Constraint) -> Iterator[Constraint]:
     if isinstance(constraint, Conjunction):
         yield from conjuncts(constraint.c1)
         yield from conjuncts(constraint.c2)
-    elif isinstance(constraint, (Implication, ReflectedFunctionDeclaration, UninterpretedFunctionDeclaration)):
+    elif isinstance(
+        constraint, (Implication, ReflectedFunctionDeclaration, UninterpretedFunctionDeclaration, TypeVarDeclaration)
+    ):
         for goal in conjuncts(constraint.seq):
             yield replace(constraint, seq=goal)
     else:
@@ -72,8 +75,19 @@ def conjuncts(constraint: Constraint) -> Iterator[Constraint]:
 
 def goal_location(constraint: Constraint) -> Location | None:
     """Prefer the goal's span over locations on imported context binders."""
-    if isinstance(constraint, (Implication, ReflectedFunctionDeclaration, UninterpretedFunctionDeclaration)):
-        return goal_location(constraint.seq) or getattr(constraint, "loc", None)
+    if isinstance(
+        constraint, (Implication, ReflectedFunctionDeclaration, UninterpretedFunctionDeclaration, TypeVarDeclaration)
+    ):
+        inner = goal_location(constraint.seq)
+        outer = getattr(constraint, "loc", None)
+        # A synthetic goal must not hide a real span on its nearest enclosing
+        # obligation and send callers looking through unrelated import facts.
+        if isinstance(inner, FileLocation):
+            return inner
+        return outer if isinstance(outer, FileLocation) else inner or outer
     if isinstance(constraint, Conjunction):
-        return goal_location(constraint.c1) or goal_location(constraint.c2)
+        left, right = goal_location(constraint.c1), goal_location(constraint.c2)
+        if isinstance(left, FileLocation):
+            return left
+        return right if isinstance(right, FileLocation) else left or right
     return getattr(constraint, "loc", None)
