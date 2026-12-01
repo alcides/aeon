@@ -39,7 +39,9 @@ def proof_obligations(results: list[VerificationResult], uri: str | None = None)
             continue
         if uri is not None and _document_uri(loc.file) != uri:
             continue
-        text = pretty_print_constraint(result.constraint).translate(str.maketrans("", "", "⁰¹²³⁴⁵⁶⁷⁸⁹"))
+        text = pretty_print_constraint(result.constraint, preserve_goal=True).translate(
+            str.maketrans("", "", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+        )
         key = (text, str(loc), result.status)
         if key in seen:
             continue

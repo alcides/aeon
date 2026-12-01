@@ -429,11 +429,11 @@ class LiquidTypeCheckingFailedRelation(CoreTypeCheckingError):
 
     def assumptions(self) -> str:
         """Return the source-like rendering of facts available to the prover."""
-        from aeon.verification.helpers import render_constraint_for_display
+        from aeon.verification.helpers import pretty_print_constraint
 
         # The VC was already prepared for diagnostics. Re-simplifying here
         # would erase the failing comparison and display only `false`.
-        return "\n" + render_constraint_for_display(self.vc)
+        return pretty_print_constraint(self.vc, preserve_goal=True)
 
     def diagnostic(self) -> RefinementDiagnostic:
         """Return a stable, renderer-independent representation of the failure."""

@@ -962,6 +962,15 @@ def prepare_vc_for_display(c: Constraint, *, preserve_goal: bool = False) -> Con
     # Diagnostics need the comparison (e.g. 0 != 0), even when it evaluates
     # to false. Solver/debug callers retain their existing simplification.
     cons_simp = simplify_constraint_fixpoint(c, preserve_goal=preserve_goal)
+    if (
+        preserve_goal
+        and isinstance(constraint_goal(cons_simp), LiquidLiteralBool)
+        and constraint_goal(c) != constraint_goal(cons_simp)
+    ):
+        # A predicate can be a Boolean variable, not just a comparison.
+        # Substitution must not erase the last trace of the requirement:
+        # retain its binding and facts when the entire goal becomes a value.
+        cons_simp = c
     cons_clean = remove_inert_preconditions(cons_simp)
     cons_clean, _ = remove_unrelated_context(cons_clean, ignore_vars=set())
     return cons_clean
@@ -1115,7 +1124,7 @@ def reduce_to_useful_constraint(c: Constraint) -> Constraint:
     return reduce(Conjunction, top, LiquidConstraint(llb))  # type: ignore
 
 
-def pretty_print_constraint(c: Constraint) -> str:
+def pretty_print_constraint(c: Constraint, *, preserve_goal: bool = False) -> str:
     """Returns a string representation of a given Constraint.
 
     To help in reading the constraint, the following optimizations are performed:
@@ -1129,7 +1138,7 @@ def pretty_print_constraint(c: Constraint) -> str:
     for cons in conjunctive_normal_form(c):
         if not is_implication_true(cons):
             r = []
-            cons_clean = prepare_vc_for_display(cons)
+            cons_clean = prepare_vc_for_display(cons, preserve_goal=preserve_goal)
             for item, indent in pretty_print_generator(cons_clean):
                 r.append(indent * "\t" + item)
             top.append("\n".join(r))
