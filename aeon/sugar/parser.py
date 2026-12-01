@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import ast
 import pathlib
+from collections import deque
+from contextvars import ContextVar
 from typing import Callable
 
 from lark import Lark, Transformer, v_args
@@ -118,6 +120,10 @@ _RECEIVER_END_TOKENS = frozenset(
 # (the inverse of the pretty-printer's INFIX_DISPLAY map).
 _OP_SECTION_CANON = {"=": "==", "≠": "!=", "≤": "<=", "≥": ">="}
 
+# Only retain the previous/current significant tokens, scoped to this parse.
+# Lexer comments and whitespace cannot masquerade as an operator at EOF.
+_syntax_tokens: ContextVar[deque[Token] | None] = ContextVar("syntax_tokens", default=None)
+
 
 class MethodDotPostLex(PostLex):
     """Distinguish a method/projection dot from an anonymous-constructor dot by
@@ -135,6 +141,7 @@ class MethodDotPostLex(PostLex):
     always_accept = ("DOT_ID",)
 
     def process(self, stream):
+        recent = _syntax_tokens.get()
         prev: Token | None = None
         for tok in stream:
             if (
@@ -147,6 +154,8 @@ class MethodDotPostLex(PostLex):
             ):
                 tok.type = "METHOD_DOT"
             prev = tok
+            if recent is not None:
+                recent.append(tok)
             yield tok
 
 
@@ -1123,14 +1132,23 @@ def mk_parser(rule="start", start_counter: int = 0, filename: str = ""):
         from aeon.sugar.proof_layout import proof_layout
 
         from lark.exceptions import UnexpectedInput
-        from aeon.errors.syntax import syntax_diagnostic
+        from aeon.errors.syntax import syntax_diagnostic, grammar_expectations
 
+        recent: deque[Token] = deque(maxlen=2)
+        context_token = _syntax_tokens.set(recent)
         try:
             tree = parser.parse(proof_layout(s))
         except UnexpectedInput as error:
             spellings = {t.name: t.pattern.value for t in parser.terminals if t.pattern.type == "str"}
-            error.aeon_diagnostic = syntax_diagnostic(error, s, filename, spellings)
+            if recent and recent[-1] is getattr(error, "token", None):
+                recent.pop()
+            previous = str(recent[-1]) if recent else ""
+            error.aeon_diagnostic = syntax_diagnostic(
+                error, s, filename, spellings, grammar_expectations(parser), previous
+            )
             raise
+        finally:
+            _syntax_tokens.reset(context_token)
         from lark.exceptions import VisitError
         from aeon.errors import AeonError
 

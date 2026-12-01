@@ -514,7 +514,9 @@ def test_parse_syntax_error_returns_diagnostic():
 
     assert len(result.diagnostics) == 1
     assert result.diagnostics[0].severity == DiagnosticSeverity.Error
-    assert "Unexpected" in result.diagnostics[0].message
+    assert "Expected a declaration" in result.diagnostics[0].message
+    assert "`this`" in result.diagnostics[0].message
+    assert "None" not in result.diagnostics[0].message
 
 
 def test_parse_unexpected_characters_returns_syntax_diagnostic():

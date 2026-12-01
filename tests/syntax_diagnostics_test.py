@@ -7,9 +7,10 @@ import subprocess
 import sys
 
 import pytest
+from lark import Lark
 from lark.exceptions import UnexpectedInput
 
-from aeon.errors.syntax import syntax_diagnostic
+from aeon.errors.syntax import syntax_diagnostic, grammar_expectations, expected_categories
 from aeon.facade.driver import AeonConfig, AeonDriver
 from aeon.lsp.aeon_adapter import _parse
 from aeon.sugar.parser import parse_main_program
@@ -99,3 +100,52 @@ def test_tabbed_source_keeps_caret_aligned():
         parse_main_program(source, "tabs.ae")
     lines = syntax_diagnostic(raised.value).render().splitlines()
     assert lines[-1].index("^") == lines[-2].index(";")
+
+
+@pytest.mark.parametrize(
+    "operator", ["+", "-", "*", "/", "%", "=", "!=", "≠", "<", "≤", ">", "≥", "&&", "||", "-->", "|>", "<|", "$"]
+)
+@pytest.mark.parametrize("ending", [";", "", " # misleading + token\n"])
+def test_missing_operands_use_the_grammar_and_significant_tokens(operator, ending):
+    source = f"\n\ndef renamed:Int := 37 {operator}{ending}"
+    with pytest.raises(UnexpectedInput) as raised:
+        parse_main_program(source, "arbitrary.ae")
+    message = syntax_diagnostic(raised.value).message
+    assert f"Expected an expression after `{operator}`" in message
+
+
+@pytest.mark.parametrize(
+    "source, category",
+    [
+        ("def renamed: := 99;", "a type"),
+        ("def f (parameter:):Int := 99;", "a type"),
+        ("def x:Int := if true then 99 else;", "an expression"),
+        ("def x:Int := by exact;", "an expression"),
+        ("def x:Int := let y := 99 in;", "an expression"),
+        ("def x:Int := (fun renamed =>);", "an expression"),
+        ("def x:Int := # misleading operator *\n", "an expression after `:=`"),
+    ],
+)
+def test_incomplete_constructs_describe_the_expected_category(source, category):
+    with pytest.raises(UnexpectedInput) as raised:
+        parse_main_program(source, "construct.ae")
+    assert f"Expected {category}" in syntax_diagnostic(raised.value).message
+
+
+def test_category_starters_follow_grammar_changes_and_nullable_prefixes():
+    parser = Lark(
+        'start: expression\nexpression: prefix? WORD | "[" expression "]"\nprefix: "new"\nWORD: /[a-z]+/', parser="lalr"
+    )
+    groups = grammar_expectations(parser)
+    assert expected_categories({"NEW", "WORD", "LSQB"}, groups) == ["an expression"]
+    # A couple of literal token names are not evidence of an expression.
+    assert not expected_categories({"INTLIT", "BOOLLIT"}, groups)
+    assert not expected_categories({"WORD", "LSQB"}, groups)
+
+
+def test_import_expectations_exclude_postlexer_only_tokens():
+    with pytest.raises(UnexpectedInput) as raised:
+        parse_main_program("import ;", "module.ae")
+    message = syntax_diagnostic(raised.value).message
+    assert "a module name" in message
+    assert "constructor" not in message
