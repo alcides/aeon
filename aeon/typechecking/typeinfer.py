@@ -1655,7 +1655,7 @@ def constraint_to_parts(
                         if not failing:
                             failing = [or_vc]
                         for part in failing:
-                            prepared = prepare_vc_for_display(part)
+                            prepared = prepare_vc_for_display(part, preserve_goal=True)
                             # Keep the original goal span before display pruning
                             # drops context or substitutes imported binders.
                             goal_loc = goal_location(part)

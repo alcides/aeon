@@ -601,7 +601,7 @@ def simplify_implication_conclusion(pred: LiquidTerm, conclusion: LiquidTerm) ->
     return rebuild_conjunction(simplified_conjuncts)
 
 
-def simplify_constraint(c: Constraint) -> Constraint:
+def simplify_constraint(c: Constraint, *, preserve_goal: bool = False) -> Constraint:
     """Converts a constraint into an equivalent one, by reducing it to
     equivalent expressions.
 
@@ -613,10 +613,10 @@ def simplify_constraint(c: Constraint) -> Constraint:
     """
     match c:
         case LiquidConstraint(expr=expr):
-            return LiquidConstraint(simplify_expr(expr), loc=c.loc)
+            return LiquidConstraint(expr if preserve_goal else simplify_expr(expr), loc=c.loc)
         case Conjunction(c1=c1, c2=c2):
-            left = simplify_constraint(c1)
-            right = simplify_constraint(c2)
+            left = simplify_constraint(c1, preserve_goal=preserve_goal)
+            right = simplify_constraint(c2, preserve_goal=preserve_goal)
             if left == right:
                 return left
             if isinstance(left, LiquidConstraint) and left.expr == LiquidLiteralBool(False):
@@ -643,10 +643,11 @@ def simplify_constraint(c: Constraint) -> Constraint:
                 subs_remaining = [substitution_in_liquid_with_loc(c, rep, iname) for c in remaining]
                 subs_seq = substitution_in_constraint_with_loc(seq, rep, iname)
                 if not subs_remaining:
-                    return _propagate_loc(simplify_constraint(subs_seq), iloc)
+                    return _propagate_loc(simplify_constraint(subs_seq, preserve_goal=preserve_goal), iloc)
                 new_pred = simplify_expr(rebuild_conjunction(subs_remaining))
                 return simplify_constraint(
-                    Implication(Name("_", fresh_counter.fresh()), t_bool, new_pred, subs_seq, loc=iloc)
+                    Implication(Name("_", fresh_counter.fresh()), t_bool, new_pred, subs_seq, loc=iloc),
+                    preserve_goal=preserve_goal,
                 )
 
             # --- Equality elimination (non-variable / function application) ------
@@ -662,18 +663,21 @@ def simplify_constraint(c: Constraint) -> Constraint:
                 seq_uses = is_used(iname, subs_seq)
                 if iname not in all_free and not seq_uses:
                     if not subs_remaining:
-                        return _propagate_loc(simplify_constraint(subs_seq), iloc)
+                        return _propagate_loc(simplify_constraint(subs_seq, preserve_goal=preserve_goal), iloc)
                     return simplify_constraint(
-                        Implication(Name("_", fresh_counter.fresh()), t_bool, new_pred, subs_seq, loc=iloc)
+                        Implication(Name("_", fresh_counter.fresh()), t_bool, new_pred, subs_seq, loc=iloc),
+                        preserve_goal=preserve_goal,
                     )
-                return simplify_constraint(Implication(iname, base, new_pred, subs_seq, loc=iloc))
+                return simplify_constraint(
+                    Implication(iname, base, new_pred, subs_seq, loc=iloc), preserve_goal=preserve_goal
+                )
 
-            cont = simplify_constraint(seq)
+            cont = simplify_constraint(seq, preserve_goal=preserve_goal)
             s = simplify_expr(pred)
 
             iname_used_in_original = is_used(iname, cont)
 
-            if isinstance(cont, LiquidConstraint):
+            if isinstance(cont, LiquidConstraint) and not preserve_goal:
                 simplified_conclusion = simplify_implication_conclusion(s, cont.expr)
                 if simplified_conclusion != cont.expr:
                     cont = LiquidConstraint(simplify_expr(simplified_conclusion), loc=cont.loc)
@@ -684,10 +688,10 @@ def simplify_constraint(c: Constraint) -> Constraint:
 
             return Implication(iname, base, s, cont, loc=iloc)
         case UninterpretedFunctionDeclaration(seq=useq):
-            cont = simplify_constraint(useq)
+            cont = simplify_constraint(useq, preserve_goal=preserve_goal)
             return replace(c, seq=cont)
         case ReflectedFunctionDeclaration(name=rname, type=rtype, params=rparams, body=rbody, seq=rseq):
-            cont = simplify_constraint(rseq)
+            cont = simplify_constraint(rseq, preserve_goal=preserve_goal)
             return ReflectedFunctionDeclaration(rname, rtype, rparams, simplify_expr(rbody), cont)
         case _:
             return c
@@ -697,6 +701,8 @@ def simplify_constraint_fixpoint(
     c: Constraint,
     max_steps: int = 32,
     extra_passes: list[Callable[[Constraint], Constraint]] | None = None,
+    *,
+    preserve_goal: bool = False,
 ) -> Constraint:
     """Apply all simplification passes in a loop until the constraint stabilises.
 
@@ -710,7 +716,9 @@ def simplify_constraint_fixpoint(
     * Add constraint-level rules to ``simplify_constraint``.
     * Pass one-off passes via *extra_passes*.
     """
-    passes: list[Callable[[Constraint], Constraint]] = [simplify_constraint]
+    passes: list[Callable[[Constraint], Constraint]] = [
+        lambda constraint: simplify_constraint(constraint, preserve_goal=preserve_goal)
+    ]
     if extra_passes:
         passes.extend(extra_passes)
 
@@ -949,9 +957,11 @@ def _remove_inert_implication_chain(c: Constraint) -> Constraint:
     return result
 
 
-def prepare_vc_for_display(c: Constraint) -> Constraint:
+def prepare_vc_for_display(c: Constraint, *, preserve_goal: bool = False) -> Constraint:
     """Simplify a VC for error messages: rewrite, drop inert preconditions, prune context."""
-    cons_simp = simplify_constraint_fixpoint(c)
+    # Diagnostics need the comparison (e.g. 0 != 0), even when it evaluates
+    # to false. Solver/debug callers retain their existing simplification.
+    cons_simp = simplify_constraint_fixpoint(c, preserve_goal=preserve_goal)
     cons_clean = remove_inert_preconditions(cons_simp)
     cons_clean, _ = remove_unrelated_context(cons_clean, ignore_vars=set())
     return cons_clean

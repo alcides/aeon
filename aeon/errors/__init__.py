@@ -21,7 +21,6 @@ from aeon.sugar.program import Decorator
 from aeon.utils.location import FileLocation, Location, SynthesizedLocation
 from aeon.utils.name import Name
 from aeon.verification.vcs import Constraint
-from aeon.verification.helpers import pretty_print_constraint
 
 
 def _restore_error(cls, args, state):
@@ -405,10 +404,16 @@ class LiquidTypeCheckingFailedRelation(CoreTypeCheckingError):
     loc: Location | None = None
 
     def __str__(self) -> str:
+        from aeon.core.liquid import LiquidLiteralBool
+        from aeon.verification.helpers import simplify_expr
+
         goal = self.failed_predicate()
         if goal is not None:
             base = f"Failed to prove `{goal}` in {self.position()}"
-            base += f"\n    Could not establish it from the available facts:{self.assumptions()}"
+            if goal != LiquidLiteralBool(False) and simplify_expr(goal) == LiquidLiteralBool(False):
+                base += "\n    This condition is false for these values."
+            else:
+                base += f"\n    Could not establish it from the available facts:{self.assumptions()}"
         else:
             base = f"Failed to prove ({self.assumptions()}) in {self.position()}"
         cex = self.counterexample()
@@ -424,7 +429,11 @@ class LiquidTypeCheckingFailedRelation(CoreTypeCheckingError):
 
     def assumptions(self) -> str:
         """Return the source-like rendering of facts available to the prover."""
-        return pretty_print_constraint(self.vc)
+        from aeon.verification.helpers import render_constraint_for_display
+
+        # The VC was already prepared for diagnostics. Re-simplifying here
+        # would erase the failing comparison and display only `false`.
+        return "\n" + render_constraint_for_display(self.vc)
 
     def diagnostic(self) -> RefinementDiagnostic:
         """Return a stable, renderer-independent representation of the failure."""
