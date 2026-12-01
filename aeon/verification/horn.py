@@ -590,18 +590,18 @@ def has_k_head(c: Constraint) -> bool:
 def apply_constraint(assign: Assignment, c: Constraint) -> Constraint:
     match c:
         case LiquidConstraint(e):
-            return LiquidConstraint(apply_liquid(assign, e))
+            return replace(c, expr=apply_liquid(assign, e))
         case Conjunction(c1, c2):
-            return Conjunction(
-                apply_constraint(assign, c1),
-                apply_constraint(assign, c2),
+            return replace(
+                c,
+                c1=apply_constraint(assign, c1),
+                c2=apply_constraint(assign, c2),
             )
         case Implication(name, base, pre, post):
-            return Implication(
-                name,
-                base,
-                apply_liquid(assign, pre),
-                apply_constraint(assign, post),
+            return replace(
+                c,
+                pred=apply_liquid(assign, pre),
+                seq=apply_constraint(assign, post),
             )
         case UninterpretedFunctionDeclaration(seq=post):
             return replace(c, seq=apply_constraint(assign, post))

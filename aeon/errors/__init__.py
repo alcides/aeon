@@ -403,11 +403,20 @@ class LiquidTypeCheckingFailedRelation(CoreTypeCheckingError):
     type: Type
     vc: Constraint
     loc: Location | None = None
+    source_excerpt: str | None = field(default=None, repr=False)
+
+    def attach_source(self, source: str, filename: str) -> None:
+        self.source_excerpt = _source_excerpt(self.position(), source, filename)
 
     def __str__(self) -> str:
         goal = self.failed_predicate()
         if goal is not None:
             base = f"Failed to prove `{goal}` in {self.position()}"
+            if self.source_excerpt:
+                expression = self.source_excerpt
+                if len(expression) > 120:
+                    expression = expression[:117] + "..."
+                base += f"\n    Required while checking `{expression}`."
             base += f"\n    Could not establish it from the available facts:{self.assumptions()}"
         else:
             base = f"Failed to prove ({self.assumptions()}) in {self.position()}"

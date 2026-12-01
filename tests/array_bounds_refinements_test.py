@@ -5,11 +5,12 @@ import pytest
 from aeon.errors import LiquidTypeCheckingFailedRelation
 from aeon.facade.driver import AeonConfig, AeonDriver
 from aeon.synthesis.uis.api import SilentSynthesisUI
+from aeon.utils.location import FileLocation
 
 
 def _compile(source):
     driver = AeonDriver(AeonConfig("gp", SilentSynthesisUI(), 0))
-    errors = list(driver.parse(aeon_code="open Array;\n" + source))
+    errors = list(driver.parse(filename="callback_test.ae", aeon_code="open Array;\n" + source))
     return driver, errors
 
 
@@ -46,7 +47,15 @@ def test_callback_preconditions(signature, body, expression, expected, value):
     expression = expression.replace("VALUE", str(value))
     driver, errors = _compile(f"def callback {signature} := {body};\ndef main (_:Int):Int := {expression};")
     if value == 0:
-        assert any(isinstance(error, LiquidTypeCheckingFailedRelation) for error in errors), errors
+        failures = [error for error in errors if isinstance(error, LiquidTypeCheckingFailedRelation)]
+        assert failures, errors
+        for error in failures:
+            loc = error.position()
+            assert isinstance(loc, FileLocation)
+            assert loc.file == "callback_test.ae"
+            assert loc.start[0] == loc.end[0] == 3
+            assert error.source_excerpt
+            assert error.source_excerpt in str(error)
     else:
         assert not errors, errors
         assert driver.run() == expected

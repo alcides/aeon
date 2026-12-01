@@ -313,6 +313,11 @@ def compile_program(
     type_errors: list[AeonError] = []
     if export_prefix is None or theorem_names:
         type_errors = list(check_type_errors(linked_ctx, linked_core, top))
+        from aeon.errors import LiquidTypeCheckingFailedRelation
+
+        for error in type_errors:
+            if isinstance(error, LiquidTypeCheckingFailedRelation):
+                error.attach_source(aeon_code, filename)
     source_metadata: Metadata = dict(desugared.metadata)
     if type_errors and not is_main:
         return _placeholder_unit(path, digest, dep_module_paths), type_errors
