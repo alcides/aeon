@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Dict, List, TextIO, cast
 
 import requests
-from lark.exceptions import UnexpectedCharacters, UnexpectedInput, UnexpectedToken
+from lark.exceptions import UnexpectedInput
 from lsprotocol.types import Diagnostic, DiagnosticSeverity, DiagnosticRelatedInformation, Location as LSPLocation
 from lsprotocol.types import Position, Range
 
@@ -334,60 +334,13 @@ async def parse(
     return parse_result
 
 
-def _unexpected_token_diagnostic(e: UnexpectedToken) -> Diagnostic:
-    token_length = 1
-    try:
-        token_length = len(str(e.token.value))
-    except Exception:
-        pass
-
-    token_type = e.token.type if e.token.type else "unknown"
-    token_value = e.token.value if e.token.value else str(e.token)
-
-    error_message = (
-        f"Unexpected {token_type} '{token_value}' at line {e.line}, column {e.column}.\n"
-        f"Expected: {', '.join(e.expected)}"
-    )
-
-    error_range = Range(
-        start=Position(line=e.line - 1, character=e.column - 1),
-        end=Position(line=e.line - 1, character=e.column - 1 + token_length),
-    )
-
-    return Diagnostic(
-        message=error_message,
-        range=error_range,
-        source="aeon",
-        severity=DiagnosticSeverity.Error,
-    )
-
-
 def _unexpected_input_diagnostic(e: UnexpectedInput) -> Diagnostic:
-    if isinstance(e, UnexpectedCharacters):
-        char = e.char or ""
-        token_length = max(len(char), 1)
-        char_display = repr(char)[1:-1] if char else "character"
-        allowed = sorted(e.allowed) if e.allowed else []
-        error_message = (
-            f"Unexpected character '{char_display}' at line {e.line}, column {e.column}.\n"
-            f"Expected: {', '.join(allowed)}"
-        )
-        error_range = Range(
-            start=Position(line=e.line - 1, character=e.column - 1),
-            end=Position(line=e.line - 1, character=e.column - 1 + token_length),
-        )
-    else:
-        error_message = str(e)
-        line = getattr(e, "line", 1) or 1
-        column = getattr(e, "column", 1) or 1
-        error_range = Range(
-            start=Position(line=line - 1, character=column - 1),
-            end=Position(line=line - 1, character=column),
-        )
+    from aeon.errors.syntax import syntax_diagnostic
 
+    detail = syntax_diagnostic(e)
     return Diagnostic(
-        message=error_message,
-        range=error_range,
+        message=detail.message,
+        range=_loc_to_range(detail.location),
         source="aeon",
         severity=DiagnosticSeverity.Error,
     )
@@ -510,8 +463,6 @@ async def _parse(
             holes = find_holes_in_source(content)
             return ParseResult(diagnostics, holes)
 
-    except UnexpectedToken as e:
-        diagnostics.append(_unexpected_token_diagnostic(e))
     except UnexpectedInput as e:
         diagnostics.append(_unexpected_input_diagnostic(e))
     except Z3Exception as e:

@@ -1122,7 +1122,15 @@ def mk_parser(rule="start", start_counter: int = 0, filename: str = ""):
     def parse(s: str):
         from aeon.sugar.proof_layout import proof_layout
 
-        tree = parser.parse(proof_layout(s))
+        from lark.exceptions import UnexpectedInput
+        from aeon.errors.syntax import syntax_diagnostic
+
+        try:
+            tree = parser.parse(proof_layout(s))
+        except UnexpectedInput as error:
+            spellings = {t.name: t.pattern.value for t in parser.terminals if t.pattern.type == "str"}
+            error.aeon_diagnostic = syntax_diagnostic(error, s, filename, spellings)
+            raise
         from lark.exceptions import VisitError
         from aeon.errors import AeonError
 
