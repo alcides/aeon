@@ -402,6 +402,10 @@ class LiquidTypeCheckingFailedRelation(CoreTypeCheckingError):
     type: Type
     vc: Constraint
     loc: Location | None = None
+    source_excerpt: str | None = field(default=None, repr=False)
+
+    def attach_source(self, source: str, filename: str) -> None:
+        self.source_excerpt = _source_excerpt(self.position(), source, filename)
 
     def __str__(self) -> str:
         from aeon.core.liquid import LiquidLiteralBool
@@ -419,6 +423,11 @@ class LiquidTypeCheckingFailedRelation(CoreTypeCheckingError):
         cex = self.counterexample()
         if cex is not None:
             base += f"\n    counterexample: {cex}"
+        if self.source_excerpt:
+            expression = self.source_excerpt
+            if len(expression) > 120:
+                expression = expression[:117] + "..."
+            base = f"Required while checking `{expression}`.\n    {base}"
         return base
 
     def failed_predicate(self) -> LiquidTerm | None:

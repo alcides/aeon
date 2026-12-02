@@ -313,6 +313,19 @@ def compile_program(
     type_errors: list[AeonError] = []
     if export_prefix is None or theorem_names:
         type_errors = list(check_type_errors(linked_ctx, linked_core, top))
+        from aeon.errors import LiquidTypeCheckingFailedRelation
+
+        for error in type_errors:
+            if isinstance(error, LiquidTypeCheckingFailedRelation):
+                error.attach_source(aeon_code, filename)
+                location = error.position()
+                # Imported bodies are checked when linked into the main
+                # program. Read their own source, including editor overrides.
+                if isinstance(location, FileLocation) and location.file in current_session().source_paths:
+                    try:
+                        error.attach_source(current_session().read_source(location.file), location.file)
+                    except (OSError, UnicodeError):
+                        pass
     source_metadata: Metadata = dict(desugared.metadata)
     if type_errors and not is_main:
         return _placeholder_unit(path, digest, dep_module_paths), type_errors

@@ -296,13 +296,15 @@ def base_subtype_constraint(
                             Name("relation", fresh_counter.fresh()),
                             TypeConstructor(Name("Bool", 0)),
                             lp,
-                            LiquidConstraint(rp),
+                            LiquidConstraint(rp, loc=loc),
+                            loc=loc,
                         ),
                         Implication(
                             Name("relation", fresh_counter.fresh()),
                             TypeConstructor(Name("Bool", 0)),
                             rp,
-                            LiquidConstraint(lp),
+                            LiquidConstraint(lp, loc=loc),
+                            loc=loc,
                         ),
                     )
                     for parameter, domain in reversed(bindings):

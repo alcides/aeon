@@ -50,6 +50,7 @@ from aeon.verification.vcs import LiquidConstraint
 from aeon.verification.vcs import ReflectedFunctionDeclaration
 from aeon.verification.vcs import UninterpretedFunctionDeclaration
 from aeon.utils.name import Name, fresh_counter
+from aeon.utils.location import Location
 
 Assignment = dict[Name, list[LiquidTerm]]
 
@@ -530,8 +531,8 @@ def split(c: Constraint) -> list[Constraint]:
             return [c]
         case Conjunction(c1, c2):
             return split(c1) + split(c2)
-        case Implication(name, base, pre, post):
-            return [Implication(name, base, pre, cp) for cp in split(post)]
+        case Implication(seq=post):
+            return [replace(c, seq=cp) for cp in split(post)]
         case UninterpretedFunctionDeclaration(seq=seq):
             return [replace(c, seq=part) for part in split(seq)]
         case ReflectedFunctionDeclaration(name, type, params, body, seq):
@@ -544,6 +545,7 @@ def build_forall_implication(
     vs: list[tuple[Name, Type]],
     p: LiquidTerm,
     c: Constraint,
+    locations: tuple[Location | None, ...] = (),
 ) -> Constraint:
     if not vs:
         return c
@@ -552,19 +554,25 @@ def build_forall_implication(
             assert isinstance(name, Name)
     lastEl = vs[-1]
     assert isinstance(lastEl[1], TypeConstructor)
-    cf = Implication(lastEl[0], lastEl[1], p, c)
-    for n, t in vs[-2::-1]:
+    locs = (None,) * (len(vs) - len(locations)) + locations
+    cf = Implication(lastEl[0], lastEl[1], p, c, loc=locs[-1])
+    for (n, t), loc in zip(vs[-2::-1], locs[-2::-1]):
         assert isinstance(t, TypeConstructor)
         assert isinstance(n, Name)
-        cf = Implication(n, t, LiquidLiteralBool(True), cf)
+        cf = Implication(n, t, LiquidLiteralBool(True), cf, loc=loc)
     return cf
 
 
-def simpl(vs: list[tuple[Name, Type]], p: LiquidTerm, c: Constraint) -> Constraint:
+def simpl(
+    vs: list[tuple[Name, Type]],
+    p: LiquidTerm,
+    c: Constraint,
+    locations: tuple[Location | None, ...] = (),
+) -> Constraint:
     if isinstance(c, Implication):
-        return simpl(vs + [(c.name, c.base)], mk_liquid_and(p, c.pred), c.seq)
+        return simpl(vs + [(c.name, c.base)], mk_liquid_and(p, c.pred), c.seq, locations + (c.loc,))
     else:
-        return build_forall_implication(vs, p, c)
+        return build_forall_implication(vs, p, c, locations)
 
 
 def flat(c: Constraint) -> list[Constraint]:
@@ -590,18 +598,18 @@ def has_k_head(c: Constraint) -> bool:
 def apply_constraint(assign: Assignment, c: Constraint) -> Constraint:
     match c:
         case LiquidConstraint(e):
-            return LiquidConstraint(apply_liquid(assign, e))
+            return replace(c, expr=apply_liquid(assign, e))
         case Conjunction(c1, c2):
-            return Conjunction(
-                apply_constraint(assign, c1),
-                apply_constraint(assign, c2),
+            return replace(
+                c,
+                c1=apply_constraint(assign, c1),
+                c2=apply_constraint(assign, c2),
             )
         case Implication(name, base, pre, post):
-            return Implication(
-                name,
-                base,
-                apply_liquid(assign, pre),
-                apply_constraint(assign, post),
+            return replace(
+                c,
+                pred=apply_liquid(assign, pre),
+                seq=apply_constraint(assign, post),
             )
         case UninterpretedFunctionDeclaration(seq=post):
             return replace(c, seq=apply_constraint(assign, post))

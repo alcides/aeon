@@ -25,7 +25,7 @@ from aeon.verification.vcs import Implication
 from aeon.verification.vcs import LiquidConstraint
 from aeon.verification.vcs import ReflectedFunctionDeclaration
 from aeon.verification.vcs import UninterpretedFunctionDeclaration
-from aeon.utils.location import Location
+from aeon.utils.location import FileLocation, Location
 from aeon.utils.name import Name, fresh_counter
 
 
@@ -294,15 +294,15 @@ def _propagate_loc(c: Constraint, loc: Location | None) -> Constraint:
         return c
     match c:
         case LiquidConstraint(expr, loc=existing):
-            if existing is None:
+            if existing is None or (isinstance(loc, FileLocation) and not isinstance(existing, FileLocation)):
                 return LiquidConstraint(expr, loc=loc)
             return c
         case Implication(name, base, pred, seq, loc=existing):
-            if existing is None:
+            if existing is None or (isinstance(loc, FileLocation) and not isinstance(existing, FileLocation)):
                 return Implication(name, base, pred, seq, loc=loc)
             return c
         case Conjunction(c1, c2, loc=existing):
-            if existing is None:
+            if existing is None or (isinstance(loc, FileLocation) and not isinstance(existing, FileLocation)):
                 return Conjunction(c1, c2, loc=loc)
             return c
         case _:
@@ -627,7 +627,7 @@ def simplify_constraint(c: Constraint, *, preserve_goal: bool = False) -> Constr
                 return right
             if isinstance(right, LiquidConstraint) and right.expr == LiquidLiteralBool(True):
                 return left
-            return Conjunction(left, right)
+            return replace(c, c1=left, c2=right)
         case Implication(name=iname, base=base, pred=pred, seq=seq, loc=iloc):
             if pred == LiquidLiteralBool(True) and seq == LiquidConstraint(LiquidLiteralBool(True)):
                 return seq
@@ -684,7 +684,7 @@ def simplify_constraint(c: Constraint, *, preserve_goal: bool = False) -> Constr
 
             other_used_vars = [x for x in used_variables(s) if x != iname]
             if not iname_used_in_original and not other_used_vars:
-                return cont
+                return _propagate_loc(cont, iloc)
 
             return Implication(iname, base, s, cont, loc=iloc)
         case UninterpretedFunctionDeclaration(seq=useq):
