@@ -100,7 +100,6 @@ from aeon.verification.helpers import (
     is_implication_true,
     prepare_vc_for_display,
     split_and_in_conclusion,
-    split_or_in_conclusion,
 )
 
 ctrue = LiquidConstraint(LiquidLiteralBool(True))
@@ -1645,26 +1644,22 @@ def constraint_to_parts(
     for cons in conjunctive_normal_form(c):
         if not is_implication_true(cons):
             if not solve(cons, typing_ctx=typing_ctx, qualifier_atoms=atoms):
-                or_vcs = split_or_in_conclusion(cons)
-                for or_vc in or_vcs:
-                    if not solve(or_vc, typing_ctx=typing_ctx, qualifier_atoms=atoms):
-                        and_vcs = split_and_in_conclusion(or_vc)
-                        failing = [
-                            part for part in and_vcs if not solve(part, typing_ctx=typing_ctx, qualifier_atoms=atoms)
-                        ]
-                        if not failing:
-                            failing = [or_vc]
-                        for part in failing:
-                            prepared = prepare_vc_for_display(part)
-                            # Keep the original goal span before display pruning
-                            # drops context or substitutes imported binders.
-                            goal_loc = goal_location(part)
-                            if not isinstance(goal_loc, FileLocation):
-                                goal_loc = constraint_location(prepared)
-                                if not isinstance(goal_loc, FileLocation):
-                                    goal_loc = constraint_location(part)
-                            yield prepared, goal_loc
-                        break
+                # Every conjunct is required, but a disjunction requires only
+                # one alternative. Splitting OR invents a stronger contract
+                # and can show a witness that satisfies another alternative.
+                failing = [
+                    part
+                    for part in split_and_in_conclusion(cons)
+                    if not solve(part, typing_ctx=typing_ctx, qualifier_atoms=atoms)
+                ] or [cons]
+                for part in failing:
+                    prepared = prepare_vc_for_display(part, preserve_goal=True)
+                    goal_loc = goal_location(part)
+                    if not isinstance(goal_loc, FileLocation):
+                        goal_loc = constraint_location(prepared)
+                        if not isinstance(goal_loc, FileLocation):
+                            goal_loc = constraint_location(part)
+                    yield prepared, goal_loc
 
 
 def check_type_errors(
