@@ -494,9 +494,9 @@ def main() -> None:
     try:
         errors = driver.parse(args.filename)
     except UnexpectedInput as e:
-        # Lark's parse errors carry their own position rendering.
-        print(">>> Syntax error:")
-        print(f"    {e}")
+        from aeon.errors.syntax import syntax_diagnostic
+
+        print(syntax_diagnostic(e).render())
         sys.exit(ExitCode.SYNTAX_ERROR)
     except LiquefactionException as e:
         print(">>> Invalid refinement predicate:")
