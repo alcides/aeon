@@ -32,7 +32,7 @@ dependencies = [
     'numpy==2.2.6; python_version < "3.14"',
     'numpy==2.3.4; python_version >= "3.14"',
     'pydantic==2.14.4',
-    'pygls==2.1.1',
+    'pygls==3.0.0',
     'requests',
     'types-requests',
     'sympy',
