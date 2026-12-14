@@ -30,7 +30,7 @@ dependencies = [
     'psutil>=6,<8',
     # NumPy 2.2 has no CPython 3.14 wheels; keep older interpreters unchanged.
     'numpy==2.2.6; python_version < "3.14"',
-    'numpy==2.3.4; python_version >= "3.14"',
+    'numpy==2.5.5; python_version >= "3.14"',
     'pydantic==2.14.4',
     'pygls==2.1.1',
     'requests',
