@@ -32,6 +32,7 @@ def input_candidates(
     skip: Callable[[Name], bool],
     seed: int,
     max_depth: int,
+    check_sketch: Callable[[Term], bool] | None = None,
 ) -> Iterator[Term | None]:
     """Construct a bounded stream without restarting search for each input.
 
@@ -55,7 +56,10 @@ def input_candidates(
     if backend in ("tdsyn", "tdsyn_enumerative", "tdsyn_random", "tdsyn_backward"):
         mode = "random" if backend == "tdsyn_random" else "enumerative"
         direction = "backward" if backend == "tdsyn_backward" else "both"
-        yield from TDSynSynthesizer(mode, seed, direction=direction).iter_input_candidates(ctx, target, skip, max_depth)
+        initial = initial_partial(ctx, target, check_sketch=check_sketch)
+        yield from TDSynSynthesizer(mode, seed, direction=direction).iter_input_candidates(
+            ctx, target, skip, max_depth, initial=initial
+        )
         return
 
     action = backend
@@ -63,9 +67,9 @@ def input_candidates(
         raise ValueError(f"Unsupported PBT input synthesizer: {backend}")
     if action == "backward_abs":
         term, hole = fresh_hole(target, ctx)
-        initial = PartialAST(term, [hole], 0)
+        initial = PartialAST(term, [hole], 0, check_sketch=check_sketch)
     else:
-        initial = initial_partial(ctx, target)
+        initial = initial_partial(ctx, target, check_sketch=check_sketch)
         hole = initial.holes[0]
     search = TDSynSynthesizer("enumerative", seed)
     for replacement, holes in ONE_STEP_ACTIONS[action](hole, skip):

@@ -1,0 +1,41 @@
+# Constructor-only BST input benchmark adapted from Etna and LiquidHaskell.
+# python -m aeon --test --input-synthesizer tdsyn examples/benchmarks/etna/bst_inputs.ae
+inductive Tree
+| empty : {t:Tree | isBST t && size t = 0}
+| node (key:Int) (value:Int)
+       (left:{l:Tree | isBST l && size l >= 0 && (size l = 0 || (smallest l <= largest l && largest l < key))})
+       (right:{r:Tree | isBST r && size r >= 0 && (size r = 0 || (key < smallest r && smallest r <= largest r))}) :
+    {t:Tree | isBST t && size t = 1 + size left + size right &&
+        (size left = 0 || smallest t = smallest left) &&
+        (size left > 0 || smallest t = key) &&
+        (size right = 0 || largest t = largest right) &&
+        (size right > 0 || largest t = key)}
++ isBST (t:Tree) : Bool
++ size (t:Tree) : Int
++ smallest (t:Tree) : Int
++ largest (t:Tree) : Int
+
+# Check the actual data independently of the logical measures.
+def countNodes (t:Tree) : Int :=
+    match t with
+    | empty => 0
+    | node k v l r => 1 + countNodes l + countNodes r;
+
+def allBelow (k:Int) (t:Tree) : Bool :=
+    match t with
+    | empty => true
+    | node x v l r => x < k && allBelow k l && allBelow k r;
+
+def allAbove (k:Int) (t:Tree) : Bool :=
+    match t with
+    | empty => true
+    | node x v l r => k < x && allAbove k l && allAbove k r;
+
+def ordered (t:Tree) : Bool :=
+    match t with
+    | empty => true
+    | node k v l r => allBelow k l && allAbove k r && ordered l && ordered r;
+
+@property(6)
+def prop_tree (t:{u:Tree | isBST u && size u = 5}) : Bool :=
+    countNodes t = 5 && ordered t;

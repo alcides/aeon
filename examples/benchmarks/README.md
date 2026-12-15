@@ -22,6 +22,7 @@ of the original grammar, inputs, search, or evaluation protocol; consult its pro
 | [denser/](denser/) | 4 | DENSER | Architecture/grammar adaptations; see `provenance.json` and README. |
 | [dreamcoder/](dreamcoder/) | 220 | DreamCoder (PLDI 2021) | Generated artifact ports; see [paper-port documentation](PAPER_PORTS.md). |
 | [equational_reasoning/](equational_reasoning/) | 8 | Theorem Proving for All (Haskell 2018) | Proof ports, helpers, and negative controls; see manifest. |
+| [etna/](etna/) | 1 | Etna (ICFP 2023) | Constructor-based generation of refined binary search trees. |
 | [fandango/](fandango/) | 9 | Fandango-inspired constrained input generation | Local refinement-based examples; see suite README for scope. |
 | [grover/](grover/) | 1 | Grover circuit evolution | Paper-derived circuit grammar and simulator; see source header. |
 | [guide/](guide/) | 80 | GuideSyn (ICSE 2026) | Generated artifact ports; see [paper-port documentation](PAPER_PORTS.md). |

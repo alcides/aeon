@@ -239,3 +239,29 @@ def test_inapplicable_variant_reports_generation_failure():
 def test_invalid_backend_configuration_is_rejected(names):
     with pytest.raises(ValueError, match="Unsupported PBT"):
         TypeSampler(build_base_context(), t_int, Name("property"), {}, synthesizers=names)
+
+
+@pytest.mark.parametrize("backend", ["tdsyn", "tdsyn_random"])
+def test_tdsyn_generates_nested_bst_inputs_without_helpers(backend):
+    driver = AeonDriver(AeonConfig("none", SilentSynthesisUI(), 0, no_main=True))
+    assert not list(driver.parse(filename="examples/benchmarks/etna/bst_inputs.ae"))
+    with driver.session.activate():
+        results = run_properties(
+            driver.typing_ctx,
+            driver.evaluation_ctx,
+            driver.core,
+            driver.metadata,
+            constructor_names=driver.constructor_names,
+            input_synthesizers=(backend,),
+        )
+    (result,) = results
+    assert result.passed and result.trials == 6, result.summary()
+
+
+def test_tdsyn_can_expand_past_default_input_depth():
+    from pathlib import Path
+
+    source = Path("examples/benchmarks/etna/bst_inputs.ae").read_text()
+    driver = AeonDriver(AeonConfig("none", SilentSynthesisUI(), 0, no_main=True))
+    assert not list(driver.parse(aeon_code=source.replace("= 5", "= 8").replace("@property(6)", "@property(1)")))
+    assert not driver.run_tests(input_synthesizers=("tdsyn",), input_depth=8)

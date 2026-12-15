@@ -266,12 +266,8 @@ def _shrinkable_flags(arg_specs: tuple[tuple[Name, Type], ...]) -> list[bool]:
     return flags
 
 
-def _input_validator(core: Term, ectx: EvaluationContext, timeout: float) -> Callable[[Term], bool]:
-    """Check input construction separately from the property, with a time limit.
-
-    Include only the input's transitive dependencies so unrelated unfinished
-    synthesis targets are never evaluated while building a fixed corpus.
-    """
+def _input_linker(core: Term) -> Callable[[Term], Term]:
+    """Link only the definitions needed by an input, including partial sketches."""
     bindings: list[Let | Rec] = []
     current = core
     while isinstance(current, (Let, Rec, Annotation)):
@@ -280,12 +276,9 @@ def _input_validator(core: Term, ectx: EvaluationContext, timeout: float) -> Cal
         else:
             bindings.append(current)
             current = current.body
-    cache: dict[Term, bool] = {}
     dependencies = {binding.var_name: _term_references(binding.var_value) for binding in bindings}
 
-    def valid(term: Term) -> bool:
-        if term in cache:
-            return cache[term]
+    def link(term: Term) -> Term:
         needed = _term_references(term)
         pending = list(needed)
         # Mutual functions can refer forward to later siblings. Compute the
@@ -296,10 +289,24 @@ def _input_validator(core: Term, ectx: EvaluationContext, timeout: float) -> Cal
             added = dependencies.get(name, set()) - needed
             needed.update(added)
             pending.extend(added)
-        program: Term = Let(Name("__pbt_input"), term, Literal(True, t_bool))
+        program = term
         for binding in reversed(bindings):
             if binding.var_name in needed:
                 program = dc_replace(binding, body=program)
+        return program
+
+    return link
+
+
+def _input_validator(core: Term, ectx: EvaluationContext, timeout: float) -> Callable[[Term], bool]:
+    """Evaluate the input separately from the property, with a time limit."""
+    link = _input_linker(core)
+    cache: dict[Term, bool] = {}
+
+    def valid(term: Term) -> bool:
+        if term in cache:
+            return cache[term]
+        program = link(Let(Name("__pbt_input"), term, Literal(True, t_bool)))
         ok = _eval_bool(program, ectx, timeout)[0] is True
         cache[term] = ok
         return ok
@@ -308,26 +315,28 @@ def _input_validator(core: Term, ectx: EvaluationContext, timeout: float) -> Cal
 
 
 _GeneratedCases = list[tuple[list[Term], list[Type]]]
-_CaseCache = dict[tuple[tuple[Type, ...], int, int, tuple[str, ...]], _GeneratedCases]
+_CaseCache = dict[tuple[tuple[Type, ...], int, int, tuple[str, ...], int | None], _GeneratedCases]
 
 
 def _generate_property_cases(
     spec: PropertySpec,
-    _typing_ctx: TypingContext,
+    typing_ctx: TypingContext,
     adt_ctx: TypingContext,
     metadata: Metadata,
     seed: int,
     input_synthesizers: tuple[str, ...] = ("random_search",),
     runtime_valid: Callable[[Term], bool] | None = None,
     case_cache: _CaseCache | None = None,
+    core: Term | None = None,
+    input_depth: int | None = None,
 ) -> list[tuple[list[Term], list[Type]]]:
     """Generate a property's inputs once, preserving dependent argument types."""
-    from aeon.synthesis.pbt.generators import TypeSampler, build_base_context, is_base_type
+    from aeon.synthesis.pbt.generators import DEFAULT_MAX_DEPTH, TypeSampler, build_base_context, is_base_type
     from aeon.synthesis.modules.native_search import make_skip
 
     # Unrefined independent argument names do not affect the sampled domain.
     # Refined/dependent types retain their bound IDs in this exact type key.
-    key = (tuple(ty for _, ty in spec.arg_specs), spec.samples, seed, input_synthesizers)
+    key = (tuple(ty for _, ty in spec.arg_specs), spec.samples, seed, input_synthesizers, input_depth)
     if case_cache is not None and key in case_cache:
         skip = make_skip(spec.name, metadata)
         cached = case_cache[key]
@@ -340,6 +349,11 @@ def _generate_property_cases(
     # trial (an earlier choice is substituted in), yielding a fresh key each time.
     sampler_cache: dict[str, TypeSampler] = {}
     base_ctx = build_base_context()
+    # TDSyn checks partial applications for ownership. Constructor signatures
+    # alone can look like factories returning owning closures. Include their
+    # implementations, just as when checking an entire synthesis sketch.
+    use_sketch = any(backend not in ("random_search", "enumerative") for backend in input_synthesizers)
+    link = _input_linker(core) if core is not None and use_sketch else None
 
     def sampler_for(ty: Type, idx: int) -> TypeSampler:
         key = f"{idx}:{ty!r}"
@@ -349,13 +363,22 @@ def _generate_property_cases(
             # ADTs can use all available program functions and values, not
             # just constructors.
             ctx = base_ctx if is_base_type(ty) else adt_ctx
+
+            def check_sketch(term: Term) -> bool:
+                from aeon.typechecking.linearity import check_linearity
+
+                assert link is not None
+                return not check_linearity(link(Annotation(term, ty)), typing_ctx)
+
             sampler = TypeSampler(
                 ctx,
                 ty,
                 spec.name,
                 metadata,
                 seed=seed + idx * 7919,
+                max_depth=DEFAULT_MAX_DEPTH if input_depth is None else input_depth,
                 validation_ctx=adt_ctx,
+                check_sketch=check_sketch if link is not None and not is_base_type(ty) else None,
                 synthesizers=input_synthesizers,
                 runtime_valid=runtime_valid,
             )
@@ -399,6 +422,7 @@ def _check_property(
     input_synthesizers: tuple[str, ...] = ("random_search",),
     runtime_valid: Callable[[Term], bool] | None = None,
     case_cache: _CaseCache | None = None,
+    input_depth: int | None = None,
 ) -> PropertyResult:
     def evaluate(arg_terms: list[Term]) -> tuple[bool | None, str | None]:
         call: Term = Var(spec.name)
@@ -409,7 +433,7 @@ def _check_property(
     runtime_valid = runtime_valid or _input_validator(core, evaluation_ctx, timeout)
     try:
         cases = _generate_property_cases(
-            spec, typing_ctx, adt_ctx, metadata, seed, input_synthesizers, runtime_valid, case_cache
+            spec, typing_ctx, adt_ctx, metadata, seed, input_synthesizers, runtime_valid, case_cache, core, input_depth
         )
     except RuntimeError as generation_error:
         return PropertyResult(spec.name, passed=False, trials=0, error=f"input generation failed: {generation_error}")
@@ -644,7 +668,9 @@ def property_corpora_for_targets(
         references = dependencies(spec.name)
         if not references & targets or references & other_targets:
             continue
-        cases = _generate_property_cases(spec, typing_ctx, adt_ctx, metadata, seed, input_synthesizers, runtime_valid)
+        cases = _generate_property_cases(
+            spec, typing_ctx, adt_ctx, metadata, seed, input_synthesizers, runtime_valid, core=core
+        )
         if not cases:
             raise UnsupportedSynthesisGoal(f"Cannot check property {spec.name}: no input cases could be generated")
         corpora.append(PropertyCorpus(spec, tuple(tuple(terms) for terms, _ in cases)))
@@ -706,6 +732,7 @@ def run_properties(
     timeout: float = DEFAULT_TIMEOUT,
     constructor_names: set[str] | None = None,
     input_synthesizers: tuple[str, ...] = ("random_search",),
+    input_depth: int | None = None,
 ) -> list[PropertyResult]:
     """Check every ``@property`` function and return one result per property."""
     from aeon.synthesis.pbt.generators import build_adt_context
@@ -735,6 +762,7 @@ def run_properties(
                 input_synthesizers=input_synthesizers,
                 runtime_valid=runtime_valid,
                 case_cache=case_cache,
+                input_depth=input_depth,
             )
         )
     return results
