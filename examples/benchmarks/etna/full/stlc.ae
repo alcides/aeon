@@ -1,0 +1,21 @@
+# Closed terms are elaborated from syntax plans. Binder selectors are
+# nonnegative. No structural bound is part of the input contract.
+inductive Ty
+| base : Ty
+| arrow (domain:Ty) (range:Ty) : Ty
+
+inductive Plan
+| reference (i:{v:Int | v >= 0}) : {p:Plan | syntax p}
+| literal (b:Bool) : {p:Plan | syntax p}
+| apply (f:Plan) (a:Plan) : {p:Plan | syntax p}
+| lambdaTerm (t:Ty) (body:Plan) : {p:Plan | syntax p}
++ syntax (p:Plan) : Bool
+
+def preserves (p:Plan) (steps:Int) : Bool :=
+    native "__import__('examples.benchmarks.etna.full.calculus', fromlist=['preserve']).preserve(p, False, steps)";
+
+@property(12)
+def prop_SinglePreserve (e:{p:Plan | syntax p}) : Bool := preserves e 1;
+
+@property(12)
+def prop_MultiPreserve (e:{p:Plan | syntax p}) : Bool := preserves e 40;

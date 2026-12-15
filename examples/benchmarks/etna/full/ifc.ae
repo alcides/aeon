@@ -1,0 +1,12 @@
+# The observer and each security label range over the four-point diamond.
+# A case executes every opcode with the same variation of visible inputs.
+inductive Variation
+| pair (obs:{x:Int | 0 <= x && x < 4}) (pc:{x:Int | 0 <= x && x < 4})
+       (a:{x:Int | 0 <= x && x < 4}) (b:{x:Int | 0 <= x && x < 4})
+       (c:{x:Int | 0 <= x && x < 4}) (d:{x:Int | 0 <= x && x < 4})
+       (v:Int) (w:{x:Int | x != v}) : {p:Variation | variation p}
++ variation (p:Variation) : Bool
+
+@property(5)
+def prop_SSNI (p:{x:Variation | variation x}) : Bool :=
+    native "__import__('examples.benchmarks.etna.full.ifc', fromlist=['ssni']).ssni(p)";

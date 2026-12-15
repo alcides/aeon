@@ -1,0 +1,217 @@
+# Ordered maps, with strict bounds on the extrema of each nonempty subtree.
+inductive Tree
+| empty : {t:Tree | valid t && vacant t}
+| node (k:Int) (v:Bool)
+       (l:{s:Tree | valid s && (vacant s || hi s < k)})
+       (r:{s:Tree | valid s && (vacant s || k < lo s)}) :
+    {t:Tree | valid t && vacant t = false &&
+        (vacant l || lo t = lo l) && (vacant l = false || lo t = k) &&
+        (vacant r || hi t = hi r) && (vacant r = false || hi t = k)}
++ valid (t:Tree) : Bool
++ vacant (t:Tree) : Bool
++ lo (t:Tree) : Int
++ hi (t:Tree) : Int
+
+# Operations return unrestricted data so a faulty implementation can
+# violate the invariant. Compare maps extensionally via an inorder model.
+inductive Map
+| tip : Map
+| branch (k:Int) (v:Bool) (b:Bool) (l:Map) (r:Map) : Map
+
+def unpack (t:Tree) : Map :=
+    match t with
+    | empty => Map.tip
+    | node k v  l r => Map.branch k v true (unpack l) (unpack r);
+
+inductive Entries
+| done : Entries
+| item (k:Int) (v:Bool) (rest:Entries) : Entries
+
+def flatten (t:Map) (tail:Entries) : Entries :=
+    match t with
+    | tip => tail
+    | branch k v b l r => flatten l (Entries.item k v (flatten r tail));
+
+def entries (t:Map) : Entries := flatten t Entries.done;
+
+def same (t:Map) (u:Map) : Bool := entries t = entries u;
+
+def put (k:Int) (v:Bool) (xs:Entries) : Entries :=
+    match xs with
+    | done => Entries.item k v Entries.done
+    | item x w rest =>
+        if k < x then Entries.item k v xs
+        else if k = x then Entries.item k v rest
+        else Entries.item x w (put k v rest);
+
+def remove (k:Int) (xs:Entries) : Entries :=
+    match xs with
+    | done => Entries.done
+    | item x w rest => if k = x then rest else Entries.item x w (remove k rest);
+
+def increasing (xs:Entries) : Bool :=
+    match xs with
+    | done => true
+    | item k v rest =>
+        (match rest with
+         | done => true
+         | item x w more => k < x && increasing rest);
+
+inductive Result
+| absent : Result
+| found (v:Bool) : Result
+
+def find (k:Int) (t:Map) : Result :=
+    match t with
+    | tip => Result.absent
+    | branch x w b l r =>
+        if k < x then find k l else if k > x then find k r else Result.found w;
+
+def wellFormed (t:Map) : Bool := increasing (entries t);
+
+def insert (k:Int) (v:Bool) (t:Map) : Map :=
+    match t with
+    | tip => Map.branch k v true Map.tip Map.tip
+    | branch x w b l r =>
+        if k < x then Map.branch x w b (insert k v l) r
+        else if k > x then Map.branch x w b l (insert k v r)
+        else Map.branch x v b l r;
+
+def join (t:Map) (u:Map) : Map :=
+    match t with
+    | tip => u
+    | branch x v b l r =>
+        (match u with
+         | tip => t
+         | branch y w c a d => Map.branch x v b l (Map.branch y w c (join r a) d));
+
+def delete (k:Int) (t:Map) : Map :=
+    match t with
+    | tip => Map.tip
+    | branch x w b l r =>
+        if k < x then Map.branch x w b (delete k l) r
+        else if k > x then Map.branch x w b l (delete k r)
+        else join l r;
+
+def below (k:Int) (t:Map) : Map :=
+    match t with
+    | tip => Map.tip
+    | branch x w b l r => if k <= x then below k l else Map.branch x w b l (below k r);
+
+def above (k:Int) (t:Map) : Map :=
+    match t with
+    | tip => Map.tip
+    | branch x w b l r => if k >= x then above k r else Map.branch x w b (above k l) r;
+
+def union (t:Map) (u:Map) : Map :=
+    match t with
+    | tip => u
+    | branch k v b l r => Map.branch k v b (union l (below k u)) (union r (above k u));
+
+def merge (xs:Entries) (ys:Entries) : Entries :=
+    match xs with
+    | done => ys
+    | item k v rest => put k v (merge rest ys);
+
+def prefer (x:Result) (y:Result) : Result :=
+    match x with
+    | absent => y
+    | found v => x;
+
+@property(8)
+def prop_InsertValid (rawt:{s:Tree | valid s}) (k:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    wellFormed (insert k v t);
+
+@property(8)
+def prop_DeleteValid (rawt:{s:Tree | valid s}) (k:Int) : Bool :=
+    let t := unpack rawt in
+    wellFormed (delete k t);
+
+@property(8)
+def prop_UnionValid (rawt:{s:Tree | valid s}) (rawu:{s:Tree | valid s}) : Bool :=
+    let t := unpack rawt in
+    let u := unpack rawu in
+    wellFormed (union t u);
+
+@property(8)
+def prop_InsertPost (rawt:{s:Tree | valid s}) (k:Int) (j:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    find j (insert k v t) = (if k = j then Result.found v else find j t);
+
+@property(8)
+def prop_DeletePost (rawt:{s:Tree | valid s}) (k:Int) (j:Int) : Bool :=
+    let t := unpack rawt in
+    find j (delete k t) = (if k = j then Result.absent else find j t);
+
+@property(8)
+def prop_UnionPost (rawt:{s:Tree | valid s}) (rawu:{s:Tree | valid s}) (k:Int) : Bool :=
+    let t := unpack rawt in
+    let u := unpack rawu in
+    find k (union t u) = prefer (find k t) (find k u);
+
+@property(8)
+def prop_InsertModel (rawt:{s:Tree | valid s}) (k:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    entries (insert k v t) = put k v (entries t);
+
+@property(8)
+def prop_DeleteModel (rawt:{s:Tree | valid s}) (k:Int) : Bool :=
+    let t := unpack rawt in
+    entries (delete k t) = remove k (entries t);
+
+@property(8)
+def prop_UnionModel (rawt:{s:Tree | valid s}) (rawu:{s:Tree | valid s}) : Bool :=
+    let t := unpack rawt in
+    let u := unpack rawu in
+    entries (union t u) = merge (entries t) (entries u);
+
+@property(8)
+def prop_InsertInsert (rawt:{s:Tree | valid s}) (k:Int) (j:Int) (v:Bool) (w:Bool) : Bool :=
+    let t := unpack rawt in
+    same (insert k v (insert j w t)) (if k = j then insert k v t else insert j w (insert k v t));
+
+@property(8)
+def prop_InsertDelete (rawt:{s:Tree | valid s}) (k:Int) (j:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    same (insert k v (delete j t)) (if k = j then insert k v t else delete j (insert k v t));
+
+@property(8)
+def prop_InsertUnion (rawt:{s:Tree | valid s}) (rawu:{s:Tree | valid s}) (k:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    let u := unpack rawu in
+    same (insert k v (union t u)) (union (insert k v t) u);
+
+@property(8)
+def prop_DeleteInsert (rawt:{s:Tree | valid s}) (k:Int) (j:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    same (delete k (insert j v t)) (if k = j then delete k t else insert j v (delete k t));
+
+@property(8)
+def prop_DeleteDelete (rawt:{s:Tree | valid s}) (k:Int) (j:Int) : Bool :=
+    let t := unpack rawt in
+    same (delete k (delete j t)) (delete j (delete k t));
+
+@property(8)
+def prop_DeleteUnion (rawt:{s:Tree | valid s}) (rawu:{s:Tree | valid s}) (k:Int) : Bool :=
+    let t := unpack rawt in
+    let u := unpack rawu in
+    same (delete k (union t u)) (union (delete k t) (delete k u));
+
+@property(8)
+def prop_UnionDeleteInsert (rawt:{s:Tree | valid s}) (rawu:{s:Tree | valid s}) (k:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    let u := unpack rawu in
+    same (union (delete k t) (insert k v u)) (insert k v (union t u));
+
+@property(8)
+def prop_UnionUnionIdem (rawt:{s:Tree | valid s}) : Bool :=
+    let t := unpack rawt in
+    same (union t t) t;
+
+@property(8)
+def prop_UnionUnionAssoc (rawt:{s:Tree | valid s}) (rawu:{s:Tree | valid s}) (rawz:{s:Tree | valid s}) : Bool :=
+    let t := unpack rawt in
+    let u := unpack rawu in
+    let z := unpack rawz in
+    union (union t u) z = union t (union u z);

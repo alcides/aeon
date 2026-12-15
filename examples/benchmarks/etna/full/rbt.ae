@@ -1,0 +1,143 @@
+# The root is black. Internal subtrees may have red roots, but their
+# children must be black and both paths must have equal black counts.
+inductive Tree
+| empty : {t:Tree | valid t && vacant t && black t && blacks t = 0}
+| node (k:Int) (v:Bool) (b:Bool)
+       (l:{s:Tree | valid s && (b || black s) && (vacant s || hi s < k)})
+       (r:{s:Tree | valid s && (b || black s) && (vacant s || k < lo s) && blacks s = blacks l}) :
+    {t:Tree | valid t && vacant t = false && black t = b &&
+        (b || blacks t = blacks l) && (b = false || blacks t = blacks l + 1) &&
+        (vacant l || lo t = lo l) && (vacant l = false || lo t = k) &&
+        (vacant r || hi t = hi r) && (vacant r = false || hi t = k)}
++ valid (t:Tree) : Bool
++ vacant (t:Tree) : Bool
++ lo (t:Tree) : Int
++ hi (t:Tree) : Int
++ black (t:Tree) : Bool
++ blacks (t:Tree) : Int
+
+# Operations return unrestricted data so a faulty implementation can
+# violate the invariant. Compare maps extensionally via an inorder model.
+inductive Map
+| tip : Map
+| branch (k:Int) (v:Bool) (b:Bool) (l:Map) (r:Map) : Map
+
+def unpack (t:Tree) : Map :=
+    match t with
+    | empty => Map.tip
+    | node k v b l r => Map.branch k v b (unpack l) (unpack r);
+
+inductive Entries
+| done : Entries
+| item (k:Int) (v:Bool) (rest:Entries) : Entries
+
+def flatten (t:Map) (tail:Entries) : Entries :=
+    match t with
+    | tip => tail
+    | branch k v b l r => flatten l (Entries.item k v (flatten r tail));
+
+def entries (t:Map) : Entries := flatten t Entries.done;
+
+def same (t:Map) (u:Map) : Bool := entries t = entries u;
+
+def put (k:Int) (v:Bool) (xs:Entries) : Entries :=
+    match xs with
+    | done => Entries.item k v Entries.done
+    | item x w rest =>
+        if k < x then Entries.item k v xs
+        else if k = x then Entries.item k v rest
+        else Entries.item x w (put k v rest);
+
+def remove (k:Int) (xs:Entries) : Entries :=
+    match xs with
+    | done => Entries.done
+    | item x w rest => if k = x then rest else Entries.item x w (remove k rest);
+
+def increasing (xs:Entries) : Bool :=
+    match xs with
+    | done => true
+    | item k v rest =>
+        (match rest with
+         | done => true
+         | item x w more => k < x && increasing rest);
+
+inductive Result
+| absent : Result
+| found (v:Bool) : Result
+
+def find (k:Int) (t:Map) : Result :=
+    match t with
+    | tip => Result.absent
+    | branch x w b l r =>
+        if k < x then find k l else if k > x then find k r else Result.found w;
+
+def isBlack (t:Map) : Bool :=
+    match t with
+    | tip => true
+    | branch k v b l r => b;
+
+def blackCount (t:Map) : Int :=
+    match t with
+    | tip => 0
+    | branch k v b l r =>
+        let h := blackCount l in
+        if h < 0 || h != blackCount r then 0 - 1
+        else if b then h + 1 else if isBlack l && isBlack r then h else 0 - 1;
+
+def wellFormed (t:Map) : Bool := increasing (entries t) && isBlack t && blackCount t >= 0;
+
+def insert (k:Int) (v:Bool) (t:Map) : Map :=
+    native "__import__('examples.benchmarks.etna.full.redblack', fromlist=['insert']).insert(k, v, t)";
+
+def delete (k:Int) (t:Map) : Map :=
+    native "__import__('examples.benchmarks.etna.full.redblack', fromlist=['delete']).delete(k, t)";
+
+@property(8)
+def prop_InsertValid (rawt:{s:Tree | valid s && black s}) (k:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    wellFormed (insert k v t);
+
+@property(8)
+def prop_DeleteValid (rawt:{s:Tree | valid s && black s}) (k:Int) : Bool :=
+    let t := unpack rawt in
+    wellFormed (delete k t);
+
+@property(8)
+def prop_InsertPost (rawt:{s:Tree | valid s && black s}) (k:Int) (j:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    find j (insert k v t) = (if k = j then Result.found v else find j t);
+
+@property(8)
+def prop_DeletePost (rawt:{s:Tree | valid s && black s}) (k:Int) (j:Int) : Bool :=
+    let t := unpack rawt in
+    find j (delete k t) = (if k = j then Result.absent else find j t);
+
+@property(8)
+def prop_InsertModel (rawt:{s:Tree | valid s && black s}) (k:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    entries (insert k v t) = put k v (entries t);
+
+@property(8)
+def prop_DeleteModel (rawt:{s:Tree | valid s && black s}) (k:Int) : Bool :=
+    let t := unpack rawt in
+    entries (delete k t) = remove k (entries t);
+
+@property(8)
+def prop_InsertInsert (rawt:{s:Tree | valid s && black s}) (k:Int) (j:Int) (v:Bool) (w:Bool) : Bool :=
+    let t := unpack rawt in
+    same (insert k v (insert j w t)) (if k = j then insert k v t else insert j w (insert k v t));
+
+@property(8)
+def prop_InsertDelete (rawt:{s:Tree | valid s && black s}) (k:Int) (j:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    same (insert k v (delete j t)) (if k = j then insert k v t else delete j (insert k v t));
+
+@property(8)
+def prop_DeleteInsert (rawt:{s:Tree | valid s && black s}) (k:Int) (j:Int) (v:Bool) : Bool :=
+    let t := unpack rawt in
+    same (delete k (insert j v t)) (if k = j then delete k t else insert j v (delete k t));
+
+@property(8)
+def prop_DeleteDelete (rawt:{s:Tree | valid s && black s}) (k:Int) (j:Int) : Bool :=
+    let t := unpack rawt in
+    same (delete k (delete j t)) (delete j (delete k t));

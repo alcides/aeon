@@ -1,0 +1,38 @@
+# The identifier and string alphabets are safe by construction. The syntax
+# category measure keeps mutually recursive lists and expressions separate.
+inductive Lua
+| nilVal : {s:Lua | kindOf s = 0}
+| boolVal (v:Bool) : {s:Lua | kindOf s = 0}
+| intVal (v:{x:Int | x >= 0}) : {s:Lua | kindOf s = 0}
+| stringVal (text:{x:String | x = "" || x = "a" || x = "x 2" || x = "!"}) : {s:Lua | kindOf s = 0}
+| value (v:{s:Lua | kindOf s = 0}) : {s:Lua | kindOf s = 1}
+| variable (v:{s:Lua | kindOf s = 2}) : {s:Lua | kindOf s = 1}
+| unary (op:{x:Int | 0 <= x && x < 3}) (e:{s:Lua | kindOf s = 1}) : {s:Lua | kindOf s = 1}
+| binary (l:{s:Lua | kindOf s = 1}) (op:{x:Int | 0 <= x && x < 11}) (r:{s:Lua | kindOf s = 1}) : {s:Lua | kindOf s = 1}
+| table (fields:{s:Lua | kindOf s = 3}) : {s:Lua | kindOf s = 1}
+| ident (i:{x:Int | x >= 0}) : {s:Lua | kindOf s = 2}
+| dot (e:{s:Lua | kindOf s = 1}) (i:{x:Int | x >= 0}) : {s:Lua | kindOf s = 2}
+| index (e:{s:Lua | kindOf s = 1}) (k:{s:Lua | kindOf s = 1}) : {s:Lua | kindOf s = 2}
+| noFields : {s:Lua | kindOf s = 3}
+| named (i:{x:Int | x >= 0}) (e:{s:Lua | kindOf s = 1}) (rest:{s:Lua | kindOf s = 3}) : {s:Lua | kindOf s = 3}
+| keyed (k:{s:Lua | kindOf s = 1}) (e:{s:Lua | kindOf s = 1}) (rest:{s:Lua | kindOf s = 3}) : {s:Lua | kindOf s = 3}
+| skip : {s:Lua | kindOf s = 4}
+| assign (v:{s:Lua | kindOf s = 2}) (e:{s:Lua | kindOf s = 1}) : {s:Lua | kindOf s = 4}
+| branch (e:{s:Lua | kindOf s = 1}) (a:{s:Lua | kindOf s = 5}) (b:{s:Lua | kindOf s = 5}) : {s:Lua | kindOf s = 4}
+| loop (e:{s:Lua | kindOf s = 1}) (a:{s:Lua | kindOf s = 5}) : {s:Lua | kindOf s = 4}
+| repeatBlock (a:{s:Lua | kindOf s = 5}) (e:{s:Lua | kindOf s = 1}) : {s:Lua | kindOf s = 4}
+| stop : {s:Lua | kindOf s = 5}
+| sequence (stmt:{s:Lua | kindOf s = 4}) (rest:{s:Lua | kindOf s = 5}) : {s:Lua | kindOf s = 5}
++ kindOf (s:Lua) : Int
+
+def roundtrip (ast:Lua) (category:String) : Bool :=
+    native "__import__('examples.benchmarks.etna.full.lua', fromlist=['roundtrip']).roundtrip(ast, category)";
+
+@property(8)
+def prop_roundtrip_val (v:{s:Lua | kindOf s = 0}) : Bool := roundtrip v "val";
+
+@property(8)
+def prop_roundtrip_exp (e:{s:Lua | kindOf s = 1}) : Bool := roundtrip e "expr";
+
+@property(8)
+def prop_roundtrip_stat (s:{v:Lua | kindOf v = 4}) : Bool := roundtrip s "stmt";
