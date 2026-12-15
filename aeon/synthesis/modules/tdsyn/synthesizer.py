@@ -515,6 +515,35 @@ class TDSynSynthesizer(Synthesizer):
             terms = [substitute_holes_map(partial.term, solution) for solution in solve_literals(partial.holes)]
             return [term for term in terms if replace(partial, term=term, holes=[]).qtt_feasible()]
 
+        seen: set[Term] = set()
+        # First try constructor shapes for refined data. Keep scalar siblings
+        # symbolic until all constructor equations are available to one query.
+        # Reserve half the expansion budget for ordinary terms (e.g. helpers).
+        if has_refinement(target) and not all_leaf_holes(initial.holes):
+            rng = self._rng if self.mode == "random" else None
+            shapes = [initial]
+            for _ in range(max_expansions // 2):
+                if not shapes:
+                    break
+                partial = shapes.pop()
+                max_expansions -= 1
+                hole = _select_hole(partial.holes)
+                children = []
+                for expanded in self._iter_expansions(partial, hole, skip, max_depth, rng=rng, constructors_only=True):
+                    if not all_leaf_holes(expanded.holes):
+                        children.append(expanded)
+                        continue
+                    models = [expanded.term] if expanded.is_complete() else completions(expanded)
+                    if rng is not None:
+                        rng.shuffle(models)
+                    for candidate in models:
+                        if candidate not in seen:
+                            seen.add(candidate)
+                            yield candidate
+                if len(shapes) + len(children) > max_worklist:
+                    break
+                shapes.extend(reversed(children))
+
         if self.mode == "random":
             for _ in range(max_expansions):
                 partial = replace(initial, holes=list(initial.holes), depth=0)
@@ -540,7 +569,6 @@ class TDSynSynthesizer(Synthesizer):
             return
 
         worklist = deque([initial])
-        seen: set[Term] = set()
         for _ in range(max_expansions):
             if not worklist:
                 return

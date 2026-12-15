@@ -85,6 +85,7 @@ class TypeSampler:
         validation_ctx: TypingContext | None = None,
         synthesizers: str | Sequence[str] = ("random_search",),
         runtime_valid: Callable[[Term], bool] | None = None,
+        check_sketch: Callable[[Term], bool] | None = None,
     ):
         self.runtime_valid = runtime_valid
         self.rng = random.Random(seed)
@@ -105,6 +106,7 @@ class TypeSampler:
         self._ctx = ctx
         self.validation_ctx = ctx if validation_ctx is None else validation_ctx
         self.initial = initial_partial(ctx, ty)
+        self.check_sketch = check_sketch
         skip = make_skip(fun_name, metadata)
         executable = {entry.name for entry in ctx.entries if isinstance(entry, VariableBinder)}
         logical_only = {
@@ -150,6 +152,7 @@ class TypeSampler:
                             self.skip,
                             self._seed,
                             self.max_depth,
+                            self.check_sketch,
                         )
                     try:
                         term = next(self._streams[backend])

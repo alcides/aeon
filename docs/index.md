@@ -781,6 +781,7 @@ The generated [stdlib index](stdlib/) is the authoritative per-symbol catalogue 
 | --test | Runs every `@property` and `@example` as a test and reports pass/fail        |
 | --seed | Random seed for `--test` input generation (reproducible for a fixed seed)    |
 | --input-synthesizer | PBT input backend; repeat to mix backends round-robin (default: `random_search`) |
+| --input-depth | Positive PBT expansion limit per candidate (default 5). A binary tree with eight nodes needs at least eight constructor expansions. |
 | --doc  | Generates HTML documentation from the source file                            |
 | --doc-output | Output path (file or directory) for the generated `--doc` HTML          |
 | -s, --synthesizer | Selects a synthesizer — see [Synthesizers](synthesizers) for a full list and descriptions |

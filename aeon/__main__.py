@@ -187,6 +187,11 @@ def _parse_common_arguments(parser: ArgumentParser):
     from aeon.synthesis.pbt.backends import INPUT_SYNTHESIZERS
 
     parser.add_argument(
+        "--input-depth",
+        type=_positive_int,
+        help="Maximum number of nonterminal expansions per generated PBT input (default: 5).",
+    )
+    parser.add_argument(
         "--input-synthesizer",
         action="append",
         choices=INPUT_SYNTHESIZERS,
@@ -536,7 +541,9 @@ def main() -> None:
                     print("No @property functions found.")
                     sys.exit(0)
                 failures = driver.run_tests(
-                    seed=args.seed, input_synthesizers=tuple(args.input_synthesizer or ["random_search"])
+                    seed=args.seed,
+                    input_synthesizers=tuple(args.input_synthesizer or ["random_search"]),
+                    input_depth=args.input_depth,
                 )
                 sys.exit(ExitCode.TESTS_FAILED_OR_CRASH if failures else ExitCode.SUCCESS)
             if synthesis_requested() and not driver.has_synth():
