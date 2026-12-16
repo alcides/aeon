@@ -1,0 +1,37 @@
+# Etna requires a black root. Palamedes only disallows consecutive reds.
+inductive ColorTree
+| empty : {s:ColorTree | vacant s && black s && bh s = 0 && ordered s && validColors s}
+| branch (k:{n:Int | n >= 0}) (b:Bool) (l:{s:ColorTree | b || black s})
+         (r:{s:ColorTree | (b || black s) && bh s = bh l}) :
+    {s:ColorTree | vacant s = false && black s = b && validColors s = (validColors l && validColors r && bh l = bh r && (b || (black l && black r))) &&
+        (b || bh s = bh l) && (b = false || bh s = bh l + 1) &&
+        (vacant l || lo s = lo l) && (vacant l = false || lo s = k) &&
+        (vacant r || hi s = hi r) && (vacant r = false || hi s = k) &&
+        ordered s = (ordered l && ordered r && (vacant l || hi l < k) && (vacant r || k < lo r))}
++ validColors (s:ColorTree) : Bool
++ vacant (s:ColorTree) : Bool
++ black (s:ColorTree) : Bool
++ bh (s:ColorTree) : Int
++ ordered (s:ColorTree) : Bool
++ lo (s:ColorTree) : Int
++ hi (s:ColorTree) : Int
+
+def colors (t:ColorTree) (parentBlack:Bool) (h:Int) : Bool :=
+    match t with
+    | empty => h = 0
+    | branch k b l r =>
+        let next := if b then h - 1 else h in (parentBlack || b) && colors l b next && colors r b next;
+def inRange (t:ColorTree) (a:Int) (b:Int) : Bool :=
+    match t with | empty => true | branch k c l r => a <= k && k <= b && inRange l a (k - 1) && inRange r (k + 1) b;
+
+@property(1)
+def p28_color (h:{i:Int | i >= 0 && i <= 2}) (t:{s:ColorTree | bh s = h}) : Bool := colors t true h;
+@property(1)
+def p29_red_black (h:{i:Int | i >= 0 && i <= 2}) (a:{x:Int | x >= 0}) (b:{y:Int | y >= a + 2})
+    (t:{s:ColorTree | ordered s && bh s = h && (vacant s || (lo s >= a && hi s <= b))}) : Bool :=
+    colors t true h && inRange t a b;
+
+def blackHeight (t:ColorTree) : Int :=
+    match t with | empty => 0 | branch k b l r => (if b then 1 else 0) + blackHeight l;
+@property(2)
+def color_only (t:{v:ColorTree | validColors v}) : Bool := colors t true (blackHeight t);

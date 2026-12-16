@@ -1,0 +1,16 @@
+inductive Heap
+| tip : {h:Heap | nodes h = 0 && rank h = 0 && leftist h}
+| fork (k:Int) (l:{h:Heap | nodes h = 0 || k <= root h}) (r:{h:Heap | nodes h = 0 || k <= root h}) :
+    {h:Heap | root h = k && nodes h = 1 + nodes l + nodes r &&
+        rank h = rank r + 1 && leftist h = (rank l >= rank r && leftist l && leftist r)}
++ nodes (h:Heap) : Int
++ rank (h:Heap) : Int
++ root (h:Heap) : Int
++ leftist (h:Heap) : Bool
+
+@property(1)
+def sized_heap (n:{i:Int | i >= 0 && i <= 4}) (h:{t:Heap | nodes t = n}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.structures', fromlist=['heap']).heap(h,n,False)";
+@property(1)
+def leftist_heap (h:{t:Heap | leftist t}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.structures', fromlist=['heap']).heap(h,None,True)";

@@ -1,0 +1,10 @@
+method,seconds,generated,distinct,patterns,repeats,restarts
+tdsyn,18.0,295,97,23,198,0
+tdsyn_backward,18.0,313,95,23,218,0
+tdsyn_random,18.0,321,305,137,16,0
+random_search,18.0,220,21,7,199,0
+enumerative,18.0,39,11,6,28,0
+pbt_gp,18.0,508,285,45,223,27
+pbt_fta,18.0,540,125,71,415,18
+pbt_mcts,18.0,571,290,27,281,31
+tdsyn_diverse,18.0,376,196,27,180,23

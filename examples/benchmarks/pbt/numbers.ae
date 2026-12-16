@@ -1,0 +1,26 @@
+@property(1)
+def p01_two (x:{v:Int | v = 2}) : Bool := x = 2;
+@property(1)
+def p02_reverse (x:{v:Int | 2 = v}) : Bool := x = 2;
+@property(1)
+def p03_choice (x:{v:Int | v = 2 || v = 5}) : Bool := (x - 2) * (x - 5) = 0;
+@property(1)
+def p04_conjunction (x:{v:Int | v = 2 || (v = 5 && true)}) : Bool := x = 2 || x = 5;
+# Expose the existential witness as a dependent argument.
+@property(1)
+def p05_successor (a:{n:Int | n = 3}) (x:{v:Int | v = a + 1}) : Bool := x = 4;
+@property(1)
+def p06_fixed_range (x:{v:Int | 5 <= v && v <= 10}) : Bool := x >= 5 && x < 11;
+@property(1)
+def p07_above (x:{v:Int | v > 5}) : Bool := x >= 6;
+@property(1)
+def p08_between (lo:{i:Int | i >= 0}) (hi:{j:Int | j >= lo}) (x:{v:Int | lo <= v && v <= hi}) : Bool :=
+    (x - lo) * (hi - x) >= 0;
+@property(1)
+def p09_zero_or_between (lo:{i:Int | i >= 0}) (hi:{j:Int | j >= 0}) (x:{v:Int | v = 0 || (lo <= v && v <= hi)}) : Bool :=
+    x = 0 || (x >= lo && x <= hi);
+@property(1)
+def maximum (a:Int) (b:Int) : Bool :=
+    let m := if a > b then a else b in m >= a && m >= b && (m = a || m = b);
+@property(1)
+def five_symbols (n:{x:Int | 0 <= x && x < 5}) : Bool := n >= 0 && n <= 4;

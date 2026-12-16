@@ -1684,7 +1684,10 @@ def _translate_liq(t: LiquidTerm, variables: dict[str, Any], memo: dict[int, tup
             elif fun_name.id == 0 and fun_name.name in _array_functions:
                 fun = _array_functions[fun_name.name]
             else:
-                fun = base_functions.get(fun_name.name, variables.get(str(fun_name), None))
+                fun = base_functions.get(fun_name.name)
+                if fun is None:
+                    encodings = current_session().state(VerificationState).predicate_encodings
+                    fun = encodings.get(fun_name.name, variables.get(str(fun_name)))
                 if fun is None:
                     fun = variables.get(strip_binder_id(str(fun_name)))
                 if fun is None:

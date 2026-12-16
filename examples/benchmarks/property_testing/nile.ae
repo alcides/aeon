@@ -135,3 +135,26 @@ def test_kills_at_most_one_book : Bool :=
 @property(1)
 def test_kills_at_most_one_pair : Bool :=
     assertTrue (recDiffers (recommendPairs dbP2) (atMostOnePair dbP2));
+
+# Recursive Unicode scalar sequences, including the empty string.
+inductive Text
+| blank : Text
+| letter (code:{i:Int | 0 <= i && i <= 1114111 && (i < 55296 || i > 57343)}) (tail:Text) : Text
+
+inductive Tokens
+| empty : Tokens
+| word (label:Text) (rest:Tokens) : Tokens
+
+inductive Collections
+| none : Collections
+| row (books:Tokens) (rest:Collections) : Collections
+
+def collections (d:Collections) : DB :=
+    native "__import__('examples.benchmarks.pbt.teaching', fromlist=['database']).database(d)"
+def reversedRows (d:Collections) : DB :=
+    native "__import__('examples.benchmarks.pbt.teaching', fromlist=['database']).database(d)[::-1]"
+
+@property(3)
+def generated_recommendations (d:Collections) : Bool :=
+    recSame (recommendBooks (collections d)) (recommendBooks (reversedRows d)) &&
+    recSame (recommendPairs (collections d)) (recommendPairs (reversedRows d));

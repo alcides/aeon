@@ -1,0 +1,216 @@
+# A typed identifier is a sort and an arbitrary natural number. State is
+# a finite map with default values. New bindings shadow earlier ones.
+inductive State
+| initial : {s:State | validState s}
+| number (key:{v:Int | v >= 0}) (value:Int) (rest:State) : {s:State | validState s = (value >= 0 && validState rest)}
+| flag (key:{v:Int | v >= 0}) (value:Bool) (rest:State) : {s:State | validState s = validState rest}
++ validState (s:State) : Bool
+
+def getN (s:State) (key:Int) : Int :=
+    match s with
+    | initial => 0
+    | number k n t => if k = key then n else getN t key
+    | flag k b t => getN t key;
+
+def getB (s:State) (key:Int) : Bool :=
+    match s with
+    | initial => false
+    | number k n t => getB t key
+    | flag k b t => if k = key then b else getB t key;
+
+inductive Expr
+| lit (i:{n:Int | n >= 0}) : Expr
+| var (key:{n:Int | n >= 0}) : Expr
+| plus (a:Expr) (b:Expr) : Expr
+| minus (a:Expr) (b:Expr) : Expr
+| times (a:Expr) (b:Expr) : Expr
+
+inductive Test
+| truth (b:Bool) : Test
+| read (key:{n:Int | n >= 0}) : Test
+| le (a:Expr) (b:Expr) : Test
+| eq (a:Expr) (b:Expr) : Test
+| neg (t:Test) : Test
+| both (a:Test) (b:Test) : Test
+
+inductive Command
+| skip : Command
+| assign (key:{n:Int | n >= 0}) (e:Expr) : Command
+| setFlag (key:{n:Int | n >= 0}) (t:Test) : Command
+| seq (a:Command) (b:Command) : Command
+| branch (t:Test) (a:Command) (b:Command) : Command
+| loop (t:Test) (c:Command) : Command
+
+def subtract (a:Int) (b:Int) : Int := if a < b then 0 else a - b;
+def evalA (e:Expr) (s:State) : Int :=
+    match e with
+    | lit i => i
+    | var k => getN s k
+    | plus l r => evalA l s + evalA r s
+    | minus l r => subtract (evalA l s) (evalA r s)
+    | times l r => evalA l s * evalA r s;
+
+def evalB (t:Test) (s:State) : Bool :=
+    match t with
+    | truth flag => flag
+    | read k => getB s k
+    | le l r => evalA l s <= evalA r s
+    | eq l r => evalA l s = evalA r s
+    | neg u => ! (evalB u s)
+    | both u v => evalB u s && evalB v s;
+
+inductive Tasks
+| end : Tasks
+| run (cmd:Command) (next:Tasks) : Tasks
+
+inductive Config
+| config (work:Tasks) (store:State) : Config
+
+# One real transition. The runner iterates externally to avoid a call-stack
+# or fuel bound on the number of loop iterations.
+def tick (conf:Config) : Config :=
+    match conf with
+    | config todo s => (match todo with
+        | end => conf
+        | run cmd rest => (match cmd with
+            | skip => Config.config rest s
+            | assign k e => Config.config rest (State.number k (evalA e s) s)
+            | setFlag k t => Config.config rest (State.flag k (evalB t s) s)
+            | seq a b => Config.config (Tasks.run a (Tasks.run b rest)) s
+            | branch t a b => Config.config (Tasks.run (if evalB t s then a else b) rest) s
+            | loop t body => Config.config (if evalB t s then Tasks.run body todo else rest) s));
+
+def optimize (e:Expr) : Expr :=
+    match e with
+    | lit i => e
+    | var k => e
+    | plus a b => if a = Expr.lit 0 then optimize b else
+        if b = Expr.lit 0 then optimize a else Expr.plus (optimize a) (optimize b)
+    | minus a b => if b = Expr.lit 0 then optimize a else Expr.minus (optimize a) (optimize b)
+    | times a b => Expr.times (optimize a) (optimize b);
+
+# Boolean results are represented by 0 and 1 on the natural stack.
+inductive Code
+| halt : Code
+| push (i:{v:Int | v >= 0}) (k:Code) : Code
+| load (i:{v:Int | v >= 0}) (k:Code) : Code
+| loadFlag (i:{v:Int | v >= 0}) (k:Code) : Code
+| add (k:Code) : Code
+| sub (k:Code) : Code
+| mul (k:Code) : Code
+| equalTo (k:Code) : Code
+| atMost (k:Code) : Code
+| invert (k:Code) : Code
+| andOp (k:Code) : Code
+
+def bit (b:Bool) : Int := if b then 1 else 0;
+
+def compile (e:Expr) (k:Code) : Code :=
+    match e with
+    | lit i => Code.push i k
+    | var i => Code.load i k
+    | plus l r => compile l (compile r (Code.add k))
+    | minus l r => compile l (compile r (Code.sub k))
+    | times l r => compile l (compile r (Code.mul k));
+
+def compileB (e:Test) (k:Code) : Code :=
+    match e with
+    | truth b => Code.push (bit b) k
+    | read i => Code.loadFlag i k
+    | eq l r => compile l (compile r (Code.equalTo k))
+    | le l r => compile l (compile r (Code.atMost k))
+    | neg t => compileB t (Code.invert k)
+    | both l r => compileB l (compileB r (Code.andOp k));
+
+inductive Values
+| empty : {s:Values | naturalStack s}
+| cons (n:Int) (tail:Values) : {s:Values | naturalStack s = (n >= 0 && naturalStack tail)}
++ naturalStack (s:Values) : Bool
+
+def binary (op:Int) (s:Values) : Values :=
+    match s with
+    | empty => s
+    | cons r xs => (match xs with
+        | empty => s
+        | cons l rest => Values.cons
+           (if op = 0 then l + r else if op = 1 then subtract l r else if op = 2 then l * r
+            else if op = 3 then bit (l = r) else if op = 4 then bit (l <= r)
+            else bit (l != 0 && r != 0)) rest);
+
+def invertTop (s:Values) : Values :=
+    match s with | empty => s | cons a t => Values.cons (bit (a = 0)) t;
+
+def machine (code:Code) (s:Values) (env:State) : Values :=
+    match code with
+    | halt => s
+    | push n k => machine k (Values.cons n s) env
+    | load i k => machine k (Values.cons (getN env i) s) env
+    | loadFlag i k => machine k (Values.cons (bit (getB env i)) s) env
+    | add k => machine k (binary 0 s) env
+    | sub k => machine k (binary 1 s) env
+    | mul k => machine k (binary 2 s) env
+    | equalTo k => machine k (binary 3 s) env
+    | atMost k => machine k (binary 4 s) env
+    | invert k => machine k (invertTop s) env
+    | andOp k => machine k (binary 5 s) env;
+
+def noLoops (cmd:Command) : Bool :=
+    match cmd with
+    | skip => true
+    | assign k e => true
+    | setFlag k t => true
+    | seq u v => noLoops u && noLoops v
+    | branch t u v => noLoops u && noLoops v
+    | loop t body => false;
+
+@property(3)
+def compiler (e:Expr) (t:Test) (env:{v:State | validState v}) (s:{v:Values | naturalStack v}) (k:Code) : Bool :=
+    machine (compile e k) s env = machine k (Values.cons (evalA e env) s) env &&
+    machine (compileB t k) s env = machine k (Values.cons (bit (evalB t env)) s) env;
+
+@property(3)
+def optimization (e:Expr) (s:{v:State | validState v}) : Bool := evalA (optimize e) s = evalA e s;
+
+@property(3)
+def plus2_spec (s:{v:State | validState v}) (i:{n:Int | n >= 0}) : Bool :=
+    tick (Config.config (Tasks.run (Command.assign i (Expr.plus (Expr.var i) (Expr.lit 2))) Tasks.end) s) =
+        Config.config Tasks.end (State.number i (getN s i + 2) s);
+
+@property(3)
+def times_spec (s:{v:State | validState v}) (a:{n:Int | n >= 0}) (b:{n:Int | n >= 0}) (dst:{n:Int | n >= 0}) : Bool :=
+    tick (Config.config (Tasks.run (Command.assign dst (Expr.times (Expr.var a) (Expr.var b))) Tasks.end) s) =
+        Config.config Tasks.end (State.number dst (getN s a * getN s b) s);
+
+@property(3)
+def no_whiles (cmd:Command) : Bool :=
+    let result := noLoops cmd in
+    native "__import__('examples.benchmarks.pbt.semantics', fromlist=['loop_free']).loop_free(cmd) == result";
+
+@property(3)
+def loop_never_stops (s:{v:State | validState v}) : Bool :=
+    let start := Config.config (Tasks.run (Command.loop (Test.truth true) Command.skip) Tasks.end) s in
+    tick start != start && tick (tick start) = start;
+
+@property(3)
+def aeval_relation (e:Expr) (s:{v:State | validState v}) : Bool :=
+    let result := evalA e s in
+    native "__import__('examples.benchmarks.pbt.semantics', fromlist=['derive']).derive(e,s) == result";
+
+@property(3)
+def beval_relation (t:Test) (s:{v:State | validState v}) : Bool :=
+    let result := evalB t s in
+    native "__import__('examples.benchmarks.pbt.semantics', fromlist=['derive']).derive(t,s) == result";
+
+@property(3)
+def ceval_deterministic (cmd:Command) (s:{v:State | validState v}) : Bool :=
+    let transition := tick in
+    native "__import__('examples.benchmarks.pbt.semantics', fromlist=['command']).command(cmd,s,transition)";
+
+@property(3)
+def step_deterministic (e:Expr) (s:{v:State | validState v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.semantics', fromlist=['deterministic']).deterministic(e,s)";
+
+@property(3)
+def stack_step_deterministic (code:Code) (s:{v:State | validState v}) (initial:{v:Values | naturalStack v}) : Bool :=
+    let result := machine code initial s in
+    native "__import__('examples.benchmarks.pbt.semantics', fromlist=['stack']).stack(code,s,initial,result)";

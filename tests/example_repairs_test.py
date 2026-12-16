@@ -188,5 +188,5 @@ def test_stable_matching_example_compiles_and_checks_all_fixtures():
     d = driver(check=False)
     assert not d.parse(aeon_code=path.read_text(), filename=str(path))
     results = run_properties(d.typing_ctx, d.evaluation_ctx, d.core, d.metadata, seed=0)
-    assert len(results) == 5
+    assert len(results) == 6
     assert all(result.passed for result in results), results

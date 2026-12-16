@@ -129,3 +129,22 @@ def test_kills_always_one : Bool :=
 @property(1)
 def test_kills_rounds : Bool :=
     assertTrue (differs (overlap (dE1 unit) (dE2 unit)) (rounds (dE1 unit) (dE2 unit)));
+
+# Recursive Unicode scalar sequences, including the empty string.
+inductive Text
+| blank : Text
+| letter (code:{i:Int | 0 <= i && i <= 1114111 && (i < 55296 || i > 57343)}) (tail:Text) : Text
+
+inductive Tokens
+| empty : Tokens
+| word (label:Text) (rest:Tokens) : Tokens
+
+def words (t:Tokens) : (Array String) :=
+    native "__import__('examples.benchmarks.pbt.teaching', fromlist=['tokens']).tokens(t)"
+
+@property(3)
+def generated_overlap (x:Tokens) (y:Tokens) : Bool :=
+    let score := overlap (words x) (words y) in
+    let selfScore := match x with | empty => 0.0 | word a b => 1.0 in
+    score >= 0.0 && score <= 1.0 && score = overlap (words y) (words x) &&
+    overlap (words x) (words x) = selfScore;

@@ -1,38 +1,418 @@
-# The identifier and string alphabets are safe by construction. The syntax
-# category measure keeps mutually recursive lists and expressions separate.
-inductive Lua
-| nilVal : {s:Lua | kindOf s = 0}
-| boolVal (v:Bool) : {s:Lua | kindOf s = 0}
-| intVal (v:{x:Int | x >= 0}) : {s:Lua | kindOf s = 0}
-| stringVal (text:{x:String | x = "" || x = "a" || x = "x 2" || x = "!"}) : {s:Lua | kindOf s = 0}
-| value (v:{s:Lua | kindOf s = 0}) : {s:Lua | kindOf s = 1}
-| variable (v:{s:Lua | kindOf s = 2}) : {s:Lua | kindOf s = 1}
-| unary (op:{x:Int | 0 <= x && x < 3}) (e:{s:Lua | kindOf s = 1}) : {s:Lua | kindOf s = 1}
-| binary (l:{s:Lua | kindOf s = 1}) (op:{x:Int | 0 <= x && x < 11}) (r:{s:Lua | kindOf s = 1}) : {s:Lua | kindOf s = 1}
-| table (fields:{s:Lua | kindOf s = 3}) : {s:Lua | kindOf s = 1}
-| ident (i:{x:Int | x >= 0}) : {s:Lua | kindOf s = 2}
-| dot (e:{s:Lua | kindOf s = 1}) (i:{x:Int | x >= 0}) : {s:Lua | kindOf s = 2}
-| index (e:{s:Lua | kindOf s = 1}) (k:{s:Lua | kindOf s = 1}) : {s:Lua | kindOf s = 2}
-| noFields : {s:Lua | kindOf s = 3}
-| named (i:{x:Int | x >= 0}) (e:{s:Lua | kindOf s = 1}) (rest:{s:Lua | kindOf s = 3}) : {s:Lua | kindOf s = 3}
-| keyed (k:{s:Lua | kindOf s = 1}) (e:{s:Lua | kindOf s = 1}) (rest:{s:Lua | kindOf s = 3}) : {s:Lua | kindOf s = 3}
-| skip : {s:Lua | kindOf s = 4}
-| assign (v:{s:Lua | kindOf s = 2}) (e:{s:Lua | kindOf s = 1}) : {s:Lua | kindOf s = 4}
-| branch (e:{s:Lua | kindOf s = 1}) (a:{s:Lua | kindOf s = 5}) (b:{s:Lua | kindOf s = 5}) : {s:Lua | kindOf s = 4}
-| loop (e:{s:Lua | kindOf s = 1}) (a:{s:Lua | kindOf s = 5}) : {s:Lua | kindOf s = 4}
-| repeatBlock (a:{s:Lua | kindOf s = 5}) (e:{s:Lua | kindOf s = 1}) : {s:Lua | kindOf s = 4}
-| stop : {s:Lua | kindOf s = 5}
-| sequence (stmt:{s:Lua | kindOf s = 4}) (rest:{s:Lua | kindOf s = 5}) : {s:Lua | kindOf s = 5}
-+ kindOf (s:Lua) : Int
+# The benchmark driver binds these two predicates to the character classes
+# and reserved words from Etna's Spec.hs.
+def nameIsParsable : (s:String) -> Bool := uninterpreted
+def doesNotContainQuotes : (s:String) -> Bool := uninterpreted
 
-def roundtrip (ast:Lua) (category:String) : Bool :=
-    native "__import__('examples.benchmarks.etna.full.lua', fromlist=['roundtrip']).roundtrip(ast, category)";
+inductive Block
+| Block (ss:StatementList) : Block
+
+inductive StatementList
+| Nil : StatementList
+| Cons (s:Statement) (ss:StatementList) : StatementList
+
+inductive Statement
+| Assign (v:Var) (e:Expression) : {s:Statement | statementIsParsable s}
+| If (e:Expression) (b1:Block) (b2:Block) : {s:Statement | statementIsParsable s}
+| While (e:Expression) (b:Block) : {s:Statement | statementIsParsable s}
+| Empty : {s:Statement | statementIsParsable s}
+| Repeat (b:Block) (e:Expression) : {s:Statement | statementIsParsable s}
++ statementIsParsable (s:Statement) : Bool
+
+inductive Expression
+| Var (v:Var) : {e:Expression | expressionIsParsable e}
+| Val (v:Value) : {e:Expression | expressionIsParsable e}
+| Op1 (op:Uop) (e:Expression) : {r:Expression | expressionIsParsable r}
+| Op2 (l:Expression) (op:Bop) (r:Expression) : {e:Expression | expressionIsParsable e}
+| TableConst (xs:TableFieldList) : {e:Expression | expressionIsParsable e}
++ expressionIsParsable (e:Expression) : Bool
+
+inductive Value
+| NilVal : {v:Value | valueIsParsable v}
+| IntVal (i:{x:Int | (0 - 9223372036854775808) <= x && x <= 9223372036854775807}) : {v:Value | valueIsParsable v}
+| BoolVal (b:Bool) : {v:Value | valueIsParsable v}
+| StringVal (text:{x:String | doesNotContainQuotes x}) : {v:Value | valueIsParsable v}
++ valueIsParsable (v:Value) : Bool
+
+inductive Uop
+| Neg : Uop
+| Not : Uop
+| Len : Uop
+
+inductive Bop
+| Plus : Bop
+| Minus : Bop
+| Times : Bop
+| Divide : Bop
+| Modulo : Bop
+| Eq : Bop
+| Gt : Bop
+| Ge : Bop
+| Lt : Bop
+| Le : Bop
+| Concat : Bop
+
+inductive VarName
+| VarName (name:{x:String | nameIsParsable x}) : VarName
+
+inductive Var
+| Name (n:VarName) : Var
+| Dot (e:Expression) (n:VarName) : Var
+| Proj (e:Expression) (k:Expression) : Var
+
+inductive TableField
+| FieldName (n:VarName) (e:Expression) : TableField
+| FieldKey (k:Expression) (e:Expression) : TableField
+
+inductive TableFieldList
+| Nil : TableFieldList
+| Cons (f:TableField) (xs:TableFieldList) : TableFieldList
+
+# String primitives. Keep the printer and parser over immutable strings.
+def cat (a:String) (b:String) : String := native "a + b";
+def join3 (a:String) (b:String) (c:String) : String := cat a (cat b c);
+def spaced (a:String) (b:String) : String := join3 a " " b;
+def parens (a:String) : String := join3 "(" a ")";
+def quote (a:String) : String := native "chr(34) + a + chr(34)";
+def decimal (i:Int) : String := native "str(i)";
+# NUL cannot occur in a valid literal. Use it for layout breaks so nesting
+# never indents the contents of a string containing a literal newline.
+def line (a:String) (b:String) : String := native "a + chr(0) + b";
+def nest (padding:String) (s:String) : String :=
+    native "padding + s.replace(chr(0), chr(0) + padding)";
+def render (s:String) : String := native "s.replace(chr(0), chr(10))";
+def fits (s:String) : Bool := native "chr(0) not in s and len(s) <= 67";
+
+def prettyValue (v:Value) : String :=
+    match v with
+    | NilVal => "nil"
+    | IntVal i => decimal i
+    | BoolVal b => if b then "true" else "false"
+    | StringVal s => quote s;
+
+def prettyName (n:VarName) : String := match n with | VarName s => s;
+def prettyUnary (op:Uop) : String :=
+    match op with | Neg => "-" | Not => "not" | Len => "#";
+
+def prettyBinary (op:Bop) : String :=
+    match op with
+    | Plus => "+" | Minus => "-" | Times => "*" | Divide => "//" | Modulo => "%"
+    | Eq => "==" | Gt => ">" | Ge => ">=" | Lt => "<" | Le => "<=" | Concat => "..";
+
+# Level.hs puts modulo in the comparison group.
+def level (op:Bop) : Int :=
+    match op with
+    | Plus => 5 | Minus => 5 | Times => 7 | Divide => 7 | Modulo => 3
+    | Eq => 3 | Gt => 3 | Ge => 3 | Lt => 3 | Le => 3 | Concat => 4;
+
+mutual
+    def exprDoc (e:Expression) (prec:Int) : String :=
+        match e with
+        | Var v => prettyVar v
+        | Val v => prettyValue v
+        | Op1 op x => spaced (prettyUnary op) (exprDoc x 8)
+        | Op2 a op b =>
+            let p := level op in
+            let body := spaced (exprDoc a p) (spaced (prettyBinary op) (exprDoc b (p + 1))) in
+            if p < prec then parens body else body
+        | TableConst fs =>
+            let flat := join3 "{" (prettyFields fs false) "}" in
+            if fits flat then flat else join3 "{" (prettyFields fs true) "}";
+
+    def prettyPrefix (e:Expression) : String :=
+        match e with
+        | Var v => prettyVar v
+        | Val v => parens (prettyValue v)
+        | Op1 op x => parens (exprDoc e 0)
+        | Op2 a op b => parens (exprDoc e 0)
+        | TableConst fs => parens (exprDoc e 0);
+
+    def prettyVar (v:Var) : String :=
+        match v with
+        | Name n => prettyName n
+        | Dot e n => join3 (prettyPrefix e) "." (prettyName n)
+        | Proj e k => cat (prettyPrefix e) (join3 "[" (exprDoc k 0) "]");
+
+    def prettyField (f:TableField) : String :=
+        match f with
+        | FieldName n e => join3 (prettyName n) " = " (exprDoc e 0)
+        | FieldKey k e => join3 (join3 "[" (exprDoc k 0) "]") " = " (exprDoc e 0);
+
+    def prettyFields (fs:TableFieldList) (vertical:Bool) : String :=
+        match fs with
+        | TableFieldList.Nil => ""
+        | TableFieldList.Cons f rest =>
+            (match rest with
+             | TableFieldList.Nil => prettyField f
+             | TableFieldList.Cons x xs =>
+                let more := prettyFields rest vertical in
+                if vertical then line (cat (prettyField f) ",") (cat " " more)
+                else join3 (prettyField f) ", " more);
+end
+
+mutual
+    def statementDoc (s:Statement) : String :=
+        match s with
+        | Empty => ";"
+        | Assign v e => join3 (prettyVar v) " = " (exprDoc e 0)
+        | While e b => line (hang (join3 "while " (exprDoc e 0) " do") b) "end"
+        | Repeat b e => line (hang "repeat" b) (cat "until " (exprDoc e 0))
+        | If e a b => line (hang (join3 "if " (exprDoc e 0) " then") a)
+                        (line (hang "  else" b) "end");
+
+    def hang (prefix:String) (b:Block) : String :=
+        match b with
+        | Block ss => (match ss with
+            | Nil => prefix
+            | Cons s rest =>
+                let body := statementsDoc ss in
+                let flat := spaced prefix body in
+                if prefix != "  else" && fits flat then flat
+                else line prefix (nest "  " body));
+
+    def statementsDoc (ss:StatementList) : String :=
+        match ss with
+        | Nil => ""
+        | Cons s rest => (match rest with
+            | Nil => statementDoc s
+            | Cons x xs => line (statementDoc s) (statementsDoc rest));
+end
+
+def prettyExpr (e:Expression) : String := render (exprDoc e 0);
+def prettyStatement (s:Statement) : String := render (statementDoc s);
+
+# A parser returns its result and the unconsumed suffix. Like Parser.parse,
+# the properties compare the first successful result without requiring EOF.
+inductive ParsedValue
+| BadValue : ParsedValue
+| GotValue (v:Value) (rest:String) : ParsedValue
+
+inductive ParsedExpr
+| BadExpr : ParsedExpr
+| GotExpr (e:Expression) (rest:String) : ParsedExpr
+
+inductive ParsedFields
+| BadFields : ParsedFields
+| GotFields (fs:TableFieldList) (rest:String) : ParsedFields
+
+inductive ParsedStatement
+| BadStatement : ParsedStatement
+| GotStatement (s:Statement) (rest:String) : ParsedStatement
+
+inductive ParsedBlock
+| BadBlock : ParsedBlock
+| GotBlock (ss:StatementList) (rest:String) : ParsedBlock
+
+def first (s:String) : String := native "s[:1]";
+def pair (s:String) : String := native "s[:2]";
+def tailText (s:String) : String := native "s[1:]";
+def after (s:String) (t:String) : String := native "s[len(t):].lstrip()";
+def isQuote (s:String) : Bool := native "s == chr(34)";
+def quotedText (s:String) : String := native "s[:s.find(chr(34), 1)+1]";
+def unquote (s:String) : String := native "s[1:-1]";
+def digits (s:String) : String := native "s[:len(s)-len(s.lstrip('0123456789'))]";
+def word (s:String) : String :=
+    native "''.join(__import__('itertools').takewhile(lambda c: not c.isspace() and c not in '(){}[];.,=+*%/-<>#' and c != chr(34), s))";
+def isName (s:String) : {v:Bool | v = nameIsParsable s} :=
+    native "__import__('examples.benchmarks.etna.full.lua', fromlist=['valid_name']).valid_name(s)";
+def isLiteral (s:String) : {v:Bool | v = doesNotContainQuotes s} :=
+    native "__import__('examples.benchmarks.etna.full.lua', fromlist=['valid_literal']).valid_literal(s)";
+def readInt (s:String) : Int := native "int(s)";
+
+def token (s:String) : String :=
+    let a := first s in
+    let b := pair s in
+    if b = "==" || b = ">=" || b = "<=" || b = "//" || b = ".." then b
+    else if isQuote a then quotedText s
+    else if digits s != "" then digits s
+    else if word s != "" then word s else a;
+
+def integerP (s:String) (text:String) : ParsedValue :=
+    let i := readInt text in
+    if (0 - 9223372036854775808) <= i && i <= 9223372036854775807
+    then ParsedValue.GotValue (Value.IntVal i) (after s text)
+    else ParsedValue.BadValue;
+
+def valueP (s:String) : ParsedValue :=
+    let t := token s in
+    let r := after s t in
+    if t = "nil" then ParsedValue.GotValue Value.NilVal r
+    else if t = "true" || t = "false" then ParsedValue.GotValue (Value.BoolVal (t = "true")) r
+    else if isQuote (first t) then
+        let text := unquote t in
+        if isLiteral text then ParsedValue.GotValue (Value.StringVal text) r else ParsedValue.BadValue
+    else if digits s != "" then integerP s t
+    else if t = "-" && digits (tailText s) != "" then integerP s (cat "-" (digits (tailText s)))
+    else ParsedValue.BadValue;
+
+inductive Operator
+| Stop : Operator
+| Binary (op:Bop) : Operator
+
+def binaryP (t:String) : Operator :=
+    if t = "+" then Operator.Binary Bop.Plus
+    else if t = "-" then Operator.Binary Bop.Minus
+    else if t = "*" then Operator.Binary Bop.Times
+    else if t = "//" then Operator.Binary Bop.Divide
+    else if t = "%" then Operator.Binary Bop.Modulo
+    else if t = "==" then Operator.Binary Bop.Eq
+    else if t = ">" then Operator.Binary Bop.Gt
+    else if t = ">=" then Operator.Binary Bop.Ge
+    else if t = "<" then Operator.Binary Bop.Lt
+    else if t = "<=" then Operator.Binary Bop.Le
+    else if t = ".." then Operator.Binary Bop.Concat
+    else Operator.Stop;
+
+# Precedence climbing implements the four left-associative chainl1 levels.
+mutual
+    def expP (s:String) (prec:Int) : ParsedExpr :=
+        match atomP s with
+        | BadExpr => ParsedExpr.BadExpr
+        | GotExpr e r => chainP e r prec;
+
+    def chainP (lhs:Expression) (s:String) (prec:Int) : ParsedExpr :=
+        let t := token s in
+        match binaryP t with
+        | Stop => ParsedExpr.GotExpr lhs s
+        | Binary op =>
+            if level op < prec then ParsedExpr.GotExpr lhs s
+            else (match expP (after s t) (level op + 1) with
+                | BadExpr => ParsedExpr.GotExpr lhs s
+                | GotExpr rhs r => chainP (Expression.Op2 lhs op rhs) r prec);
+
+    def atomP (s:String) : ParsedExpr :=
+        let t := token s in
+        let r := after s t in
+        if t = "(" then
+            (match expP r 0 with
+             | BadExpr => ParsedExpr.BadExpr
+             | GotExpr x rest => if token rest = ")" then indexP x (after rest ")") else ParsedExpr.BadExpr)
+        else if t = "{" then
+            (match fieldsP r true with
+             | BadFields => ParsedExpr.BadExpr
+             | GotFields fs rest => ParsedExpr.GotExpr (Expression.TableConst fs) rest)
+        else if isName t then indexP (Expression.Var (Var.Name (VarName.VarName t))) r
+        else (match valueP s with
+            | GotValue v rest => ParsedExpr.GotExpr (Expression.Val v) rest
+            | BadValue =>
+                if t = "-" || t = "#" || t = "not" then
+                    let op := if t = "-" then Uop.Neg else if t = "#" then Uop.Len else Uop.Not in
+                    (match atomP r with
+                     | BadExpr => ParsedExpr.BadExpr
+                     | GotExpr x rest => ParsedExpr.GotExpr (Expression.Op1 op x) rest)
+                else ParsedExpr.BadExpr);
+
+    def indexP (e:Expression) (s:String) : ParsedExpr :=
+        if token s = "." then
+            let r := tailText s in
+            let n := token r in
+            if isName n then indexP (Expression.Var (Var.Dot e (VarName.VarName n))) (after r n)
+            else ParsedExpr.BadExpr
+        else if token s = "[" then
+            (match expP (after s "[") 0 with
+             | BadExpr => ParsedExpr.BadExpr
+             | GotExpr k r => if token r = "]" then indexP (Expression.Var (Var.Proj e k)) (after r "]")
+                              else ParsedExpr.BadExpr)
+        else ParsedExpr.GotExpr e s;
+
+    def fieldsP (s:String) (allowEmpty:Bool) : ParsedFields :=
+        let t := token s in
+        let r := after s t in
+        if allowEmpty && t = "}" then ParsedFields.GotFields TableFieldList.Nil r
+        else if t = "[" then
+            (match expP r 0 with
+             | BadExpr => ParsedFields.BadFields
+             | GotExpr k rest =>
+                let more := after rest "]" in
+                if token rest = "]" && token more = "=" then
+                    (match expP (after more "=") 0 with
+                     | BadExpr => ParsedFields.BadFields
+                     | GotExpr v endText => moreFields (TableField.FieldKey k v) endText)
+                else ParsedFields.BadFields)
+        else if isName t && token r = "=" then
+            (match expP (after r "=") 0 with
+             | BadExpr => ParsedFields.BadFields
+             | GotExpr v rest => moreFields (TableField.FieldName (VarName.VarName t) v) rest)
+        else ParsedFields.BadFields;
+
+    def moreFields (f:TableField) (s:String) : ParsedFields :=
+        if token s = "}" then ParsedFields.GotFields (TableFieldList.Cons f TableFieldList.Nil) (after s "}")
+        else if token s = "," then
+            (match fieldsP (after s ",") false with
+             | BadFields => ParsedFields.BadFields
+             | GotFields fs rest => ParsedFields.GotFields (TableFieldList.Cons f fs) rest)
+        else ParsedFields.BadFields;
+end
+
+def assignmentP (s:String) : ParsedStatement :=
+    match atomP s with
+    | BadExpr => ParsedStatement.BadStatement
+    | GotExpr lhs r =>
+        (match lhs with
+         | Val x => ParsedStatement.BadStatement
+         | Op1 op x => ParsedStatement.BadStatement
+         | Op2 a op b => ParsedStatement.BadStatement
+         | TableConst fs => ParsedStatement.BadStatement
+         | Var v => if token r = "=" then
+                (match expP (after r "=") 0 with
+                 | BadExpr => ParsedStatement.BadStatement
+                 | GotExpr e rest => ParsedStatement.GotStatement (Statement.Assign v e) rest)
+            else ParsedStatement.BadStatement);
+
+mutual
+    def statementP (s:String) : ParsedStatement :=
+        let t := token s in
+        let r := after s t in
+        if t = ";" then ParsedStatement.GotStatement Statement.Empty r
+        else if t = "repeat" then
+            (match blockP r "until" with
+             | BadBlock => ParsedStatement.BadStatement
+             | GotBlock ss rest =>
+                (match expP rest 0 with
+                 | BadExpr => ParsedStatement.BadStatement
+                 | GotExpr e more => ParsedStatement.GotStatement (Statement.Repeat (Block.Block ss) e) more))
+        else if t = "while" || t = "if" then
+            (match expP r 0 with
+             | BadExpr => ParsedStatement.BadStatement
+             | GotExpr e rest =>
+                if t = "while" && token rest = "do" then
+                    (match blockP (after rest "do") "end" with
+                     | BadBlock => ParsedStatement.BadStatement
+                     | GotBlock ss more => ParsedStatement.GotStatement (Statement.While e (Block.Block ss)) more)
+                else if t = "if" && token rest = "then" then
+                    (match blockP (after rest "then") "else" with
+                     | BadBlock => ParsedStatement.BadStatement
+                     | GotBlock a more =>
+                        (match blockP more "end" with
+                         | BadBlock => ParsedStatement.BadStatement
+                         | GotBlock b lastText =>
+                            ParsedStatement.GotStatement (Statement.If e (Block.Block a) (Block.Block b)) lastText))
+                else ParsedStatement.BadStatement)
+        else assignmentP s;
+
+    def blockP (s:String) (terminator:String) : ParsedBlock :=
+        if token s = terminator then ParsedBlock.GotBlock StatementList.Nil (after s terminator)
+        else (match statementP s with
+            | BadStatement => ParsedBlock.BadBlock
+            | GotStatement x r =>
+                (match blockP r terminator with
+                 | BadBlock => ParsedBlock.BadBlock
+                 | GotBlock xs rest => ParsedBlock.GotBlock (StatementList.Cons x xs) rest));
+end
 
 @property(8)
-def prop_roundtrip_val (v:{s:Lua | kindOf s = 0}) : Bool := roundtrip v "val";
+def prop_roundtrip_val (v:{x:Value | valueIsParsable x}) : Bool :=
+    match valueP (prettyValue v) with
+    | BadValue => false
+    | GotValue parsed rest => parsed = v;
 
 @property(8)
-def prop_roundtrip_exp (e:{s:Lua | kindOf s = 1}) : Bool := roundtrip e "expr";
+def prop_roundtrip_exp (e:{x:Expression | expressionIsParsable x}) : Bool :=
+    match expP (prettyExpr e) 0 with
+    | BadExpr => false
+    | GotExpr parsed rest => parsed = e;
 
 @property(8)
-def prop_roundtrip_stat (s:{v:Lua | kindOf v = 4}) : Bool := roundtrip s "stmt";
+def prop_roundtrip_stat (s:{x:Statement | statementIsParsable x}) : Bool :=
+    match statementP (prettyStatement s) with
+    | BadStatement => false
+    | GotStatement parsed rest => parsed = s;

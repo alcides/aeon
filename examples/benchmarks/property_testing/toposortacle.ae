@@ -20,7 +20,7 @@
 # and an *error subproperty* (2022, §3) used to catch a common mistake:
 #   Same-Num-Vertices |vertices(I)| = len(O)   (checking size, not contents)
 #
-# Run with:  aeon --test examples/benchmarks/property_testing/toposortacle.ae
+# Run with:  python -m examples.benchmarks.pbt.run --suite toposortacle
 
 open List
 open Testing
@@ -226,3 +226,20 @@ def test_same_num_vertices_error : Bool :=
            (assertFalse (noneDropped g o))
            (assertFalse (uniqueInt o))
            (assertFalse (isValid g o));
+
+# Arbitrary integer endpoints in any order. An edge closes a cycle iff its
+# destination already reaches its source in the rest of the graph.
+inductive Dag
+| noEdges : Dag
+| arc (a:Int) (b:Int) (rest:Dag) : Dag
+
+def acyclic : (g:Dag) -> Bool := uninterpreted
+
+def edges (dag:Dag) : (List Edge) :=
+    match dag with
+    | noEdges => nil
+    | arc a b rest => cons (Edge.edge a b) (edges rest);
+
+@property(5)
+def generated_toposort (dag:{v:Dag | acyclic v}) : Bool :=
+    let graph := edges dag in isValid graph (toposort graph);

@@ -20,6 +20,8 @@ class VerificationState:
     timeout_ms: int = field(default_factory=lambda: current_session().options.smt_timeout_ms)
     smt_rlimit: int | None = field(default_factory=lambda: current_session().options.smt_rlimit)
     solver: Solver | None = field(default=None, init=False, repr=False)
+    # Optional SMT interpretations of external refinement predicates.
+    predicate_encodings: dict[str, Any] = field(default_factory=dict)
     validity: dict[str, bool] = field(default_factory=dict)
     proved_clauses: dict[str, bool] = field(default_factory=dict)
     statuses: dict[str, tuple[Status, str | None]] = field(default_factory=dict)

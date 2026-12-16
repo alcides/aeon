@@ -1,0 +1,26 @@
+inductive Flags
+| empty : Flags
+| more (b:Bool) (s:Flags) : Flags
+
+def flip (s:Flags) : Flags :=
+    match s with | empty => s | more b t => Flags.more (! b) (flip t);
+@property(2)
+def boolean_list (s:Flags) : Bool := flip (flip s) = s;
+
+inductive Colored
+| leaf : Colored
+| node (b:Bool) (l:Colored) (r:Colored) : Colored
+
+def mirror (t:Colored) : Colored :=
+    match t with | leaf => t | node b l r => Colored.node b (mirror r) (mirror l);
+@property(2)
+def colored_tree (t:Colored) : Bool := mirror (mirror t) = t;
+
+inductive Ternary
+| tip : Ternary
+| fork (l:Ternary) (m:Ternary) (r:Ternary) : Ternary
+
+def rotate (t:Ternary) : Ternary :=
+    match t with | tip => t | fork l m r => Ternary.fork (rotate m) (rotate r) (rotate l);
+@property(2)
+def ternary_tree (t:Ternary) : Bool := rotate (rotate (rotate t)) = t;

@@ -1,0 +1,44 @@
+# Finite state models. Index and length are separate to include wraparound.
+@property(2)
+def ring_queue (cap:{v:Int | 1 <= v && v <= 32}) (start:{i:Int | 0 <= i && i < cap})
+    (size:{n:Int | 0 <= n && n < cap}) (value:Int) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['ring']).ring(cap,start,size,value)";
+
+@property(2)
+def runway (arrivals:{n:Int | 0 <= n && n <= 16}) (departures:{n:Int | 0 <= n && n <= 16})
+    (slots:{n:Int | 0 <= n && n <= 32}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['dispatch']).dispatch(arrivals,departures,slots)";
+
+# Opaque identifiers only. Revocation overrides a matching mission.
+@property(2)
+def mission_keys (owner:{n:Int | n >= 0}) (requester:{n:Int | n >= 0}) (revoked:Bool) (keyId:{n:Int | n >= 0}) : Bool :=
+    let result := if owner = requester && ! revoked then keyId else 0 - 1 in
+    if revoked || owner != requester then result < 0 else result = keyId;
+
+inductive Blocks
+| end : {s:Blocks | capacity s = 0 && largest s = 0 && compact s && freeHead s = false}
+| block (size:{v:Int | 0 < v && v <= 32}) (available:Bool) (tail:Blocks) :
+    {s:Blocks | capacity s = size + capacity tail && freeHead s = available &&
+      compact s = (compact tail && (available = false || freeHead tail = false)) &&
+      (available = false || size <= largest tail || largest s = size) &&
+      ((available && size > largest tail) || largest s = largest tail)}
++ capacity (s:Blocks) : Int
++ largest (s:Blocks) : Int
++ compact (s:Blocks) : Bool
++ freeHead (s:Blocks) : Bool
+
+@property(2)
+def explicit_coalescing (b:{s:Blocks | largest s > 0 && compact s}) (n:{i:Int | i > 0 && i <= largest b}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['allocate']).allocate(b,n,True,True)";
+
+@property(2)
+def explicit_split (b:{s:Blocks | largest s > 0}) (n:{i:Int | i > 0 && i <= largest b}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['allocate']).allocate(b,n,True,False)";
+
+@property(2)
+def implicit_coalescing (b:{s:Blocks | largest s > 0 && compact s}) (n:{i:Int | i > 0 && i <= largest b}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['allocate']).allocate(b,n,False,True)";
+
+@property(2)
+def implicit_split (b:{s:Blocks | largest s > 0}) (n:{i:Int | i > 0 && i <= largest b}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['allocate']).allocate(b,n,False,False)";

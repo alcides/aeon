@@ -1,0 +1,82 @@
+# The shortest and longest paths distinguish perfect trees, the paper's
+# global height predicate, and local AVL balance. Only p23/24/27 request h.
+inductive Tree
+| leaf : {v:Tree | count v = 0 && high v = 0 && low v = 0 && twos v && bst v && steps v && balanced v && weight v}
+| node (k:{i:Int | i >= 0}) (l:Tree) (r:Tree) :
+    {v:Tree | count v = 1 + count l + count r && root v = k &&
+      (high l < high r || high v = high l + 1) && (high r <= high l || high v = high r + 1) &&
+      (low l > low r || low v = low l + 1) && (low r >= low l || low v = low r + 1) &&
+      (count l = 0 || leftmost v = leftmost l) && (count l != 0 || leftmost v = k) &&
+      (count r = 0 || rightmost v = rightmost r) && (count r != 0 || rightmost v = k) &&
+      twos v = (k = 2 && twos l && twos r) &&
+      bst v = (bst l && bst r && (count l = 0 || rightmost l < k) && (count r = 0 || k < leftmost r)) &&
+      steps v = (steps l && steps r && (count l = 0 || root l = k + 1) && (count r = 0 || root r = k + 1)) &&
+      weight v = (weight l && weight r && (count l + count r <= 1 ||
+        (count l <= 3 * count r && count r <= 3 * count l))) &&
+      balanced v = (balanced l && balanced r && high l <= high r + 1 && high r <= high l + 1)}
++ count (v:Tree) : Int
++ high (v:Tree) : Int
++ low (v:Tree) : Int
++ root (v:Tree) : Int
++ leftmost (v:Tree) : Int
++ rightmost (v:Tree) : Int
++ twos (v:Tree) : Bool
++ bst (v:Tree) : Bool
++ steps (v:Tree) : Bool
++ weight (v:Tree) : Bool
++ balanced (v:Tree) : Bool
+
+def everyTwo (t:Tree) : Bool := match t with | leaf => true | node k l r => k = 2 && everyTwo l && everyTwo r;
+def ordered (t:Tree) (a:Int) (b:Int) : Bool :=
+    match t with | leaf => true | node k l r => a <= k && k <= b && ordered l a (k - 1) && ordered r (k + 1) b;
+def paths (t:Tree) (a:Int) (b:Int) : Bool :=
+    match t with | leaf => a <= 0 && b >= 0 | node k l r => paths l (a - 1) (b - 1) && paths r (a - 1) (b - 1);
+def increases (t:Tree) (n:Int) : Bool :=
+    match t with | leaf => true | node k l r => k = n && increases l (n + 1) && increases r (n + 1);
+def nodes (t:Tree) : Int := match t with | leaf => 0 | node k l r => 1 + nodes l + nodes r;
+
+@property(1)
+def p21_twos (t:{v:Tree | twos v}) : Bool := everyTwo t;
+@property(1)
+def p22_bounded_bst (lo:{i:Int | i >= 0}) (hi:{j:Int | j >= lo})
+    (t:{v:Tree | bst v && (count v = 0 || (lo <= leftmost v && rightmost v <= hi))}) : Bool := ordered t lo hi;
+@property(1)
+def p23_perfect (h:{n:Int | n >= 0 && n <= 2}) (t:{v:Tree | high v = h && low v = h}) : Bool := paths t h h;
+@property(1)
+def p24_max_depth (h:{n:Int | n >= 0}) (t:{v:Tree | high v <= h}) : Bool := paths t 0 h;
+@property(1)
+def p25_increasing (t:{v:Tree | steps v && (count v = 0 || root v = 1)}) : Bool := increases t 1;
+@property(1)
+def p26_nonempty (t:{v:Tree | count v > 0}) : Bool := nodes t > 0;
+@property(1)
+def p27_paper_avl (h:{n:Int | n >= 0 && n <= 2}) (lo:{i:Int | i >= 0}) (hi:{j:Int | j >= lo + 2})
+    (t:{v:Tree | bst v && high v <= h && low v + 1 >= h &&
+         (count v = 0 || (leftmost v >= lo && rightmost v <= hi))}) : Bool :=
+    ordered t lo hi && paths t (h - 1) h;
+@property(1)
+def sized_tree (n:{i:Int | 0 <= i && i <= 4}) (t:{v:Tree | count v = n}) : Bool := nodes t = n;
+@property(1)
+def sized_bst (n:{i:Int | 0 <= i && i <= 4}) (t:{v:Tree | bst v && count v = n}) : Bool := nodes t = n;
+
+@property(1)
+def avl_insert (t:{v:Tree | balanced v && bst v}) (k:Int) : Bool :=
+    native "__import__('examples.benchmarks.pbt.structures', fromlist=['insert']).insert(t,k,True)";
+@property(1)
+def unbalanced_set (t:{v:Tree | bst v}) (k:Int) : Bool :=
+    native "__import__('examples.benchmarks.pbt.structures', fromlist=['insert']).insert(t,k,False)";
+@property(1)
+def map_delete (t:{v:Tree | bst v && weight v && count v > 0}) (k:Int) : Bool :=
+    native "__import__('examples.benchmarks.pbt.structures', fromlist=['delete']).delete(t,k)";
+@property(1)
+def equal_index_leaf (a:{v:Int | v >= 0}) (b:{v:Int | v = a}) (t:{v:Tree | count v = 0}) : Bool :=
+    a = b && t = Tree.leaf;
+@property(1)
+def half_complete (i:{v:Int | v = 0}) (t:{v:Tree | count v = i}) : Bool := t = Tree.leaf;
+
+@property(2)
+def relative_avl (t:{v:Tree | count v > 0 && bst v && balanced v}) (base:{i:Int | i > 0}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['relocate_tree']).relocate_tree(t,base,True)";
+
+@property(2)
+def relative_bst (t:{v:Tree | count v > 0 && bst v}) (base:{i:Int | i > 0}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['relocate_tree']).relocate_tree(t,base,False)";

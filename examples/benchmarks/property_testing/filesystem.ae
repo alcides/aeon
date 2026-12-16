@@ -247,3 +247,36 @@ def test_kills_dudir_name_length : Bool :=
 @property(1)
 def test_kills_fynd_duplicates : Bool :=
     assertNotEqual (List.length (fynd root "read!")) (List.length (fyndDuplicates root "read!"));
+
+# Recursive Unicode scalar sequences, including the empty string.
+inductive Text
+| blank : Text
+| letter (code:{i:Int | 0 <= i && i <= 1114111 && (i < 55296 || i > 57343)}) (tail:Text) : Text
+
+inductive Layout
+| folder (name:Text) : Layout
+| document (name:Text) (content:Text) (rest:Layout) : Layout
+| subfolder (child:Layout) (rest:Layout) : Layout
+
+def render (t:Text) : String :=
+    native "__import__('examples.benchmarks.pbt.teaching', fromlist=['text']).text(t)"
+
+def directory (t:Layout) : Dir :=
+    match t with
+    | folder name => Dir.dir (render name) List.nil List.nil
+    | document n c rest =>
+        let d := directory rest in
+        Dir.dir (dirName d) (dirSubs d) (List.cons (File.file (render n) (render c)) (dirFiles d))
+    | subfolder child rest =>
+        let d := directory rest in
+        Dir.dir (dirName d) (List.cons (directory child) (dirSubs d)) (dirFiles d);
+
+@property(3)
+def generated_layout (t:Layout) (query:Text) : Bool :=
+    let tree := directory t in
+    let target := render query in
+    let count := howMany tree in
+    let size := duDir tree in
+    let found := canFind tree target in
+    let paths := fynd tree target in
+    native "__import__('examples.benchmarks.pbt.teaching', fromlist=['check_layout']).check_layout(t,target,count,size,found,paths)";

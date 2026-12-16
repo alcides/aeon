@@ -106,55 +106,25 @@ main = getContents >>= mapM_ run . lines
 
 
 def lua_value(node):
-    import json
-
-    tag, *a = node
-    tag = tag.removeprefix("Lua_")
-
-    def ident(i):
-        return f'(VarName "x{i}")'
-
-    if tag in ("noFields", "named", "keyed", "stop", "sequence"):
+    """Encode the original constructors for LuSyntax's derived Read instances."""
+    if isinstance(node, str):
+        # Numeric escapes keep embedded newlines off the line-oriented wire.
+        return '"' + "".join(f"\\{ord(c)}\\&" for c in node) + '"'
+    if isinstance(node, bool):
+        return str(node)
+    if isinstance(node, int):
+        return f"({node})"
+    tag, *args = node
+    ty, constructor = tag.split("_", 1)
+    if ty in ("StatementList", "TableFieldList"):
         items = []
-        block = tag in ("stop", "sequence")
-        while tag not in ("noFields", "stop"):
-            if tag == "sequence":
-                items.append(lua_value(a[0]))
-            elif tag == "named":
-                items.append(f"(FieldName {ident(a[0])} {lua_value(a[1])})")
-            else:
-                items.append(f"(FieldKey {lua_value(a[0])} {lua_value(a[1])})")
-            tag, *a = a[-1]
-            tag = tag.removeprefix("Lua_")
-        fields = "[" + ",".join(items) + "]"
-        return f"(Block {fields})" if block else fields
-    if tag == "ident":
-        return f"(Name {ident(a[0])})"
-    if tag == "dot":
-        return f"(Dot {lua_value(a[0])} {ident(a[1])})"
-    if tag == "unary":
-        op = ("Neg", "Not", "Len")[a[0]]
-        return f"(Op1 {op} {lua_value(a[1])})"
-    if tag == "binary":
-        op = "Plus Minus Times Divide Modulo Eq Gt Ge Lt Le Concat".split()[a[1]]
-        return f"(Op2 {lua_value(a[0])} {op} {lua_value(a[2])})"
-    name = {
-        "nilVal": "NilVal",
-        "intVal": "IntVal",
-        "boolVal": "BoolVal",
-        "stringVal": "StringVal",
-        "index": "Proj",
-        "value": "Val",
-        "variable": "Var",
-        "table": "TableConst",
-        "skip": "Empty",
-        "assign": "Assign",
-        "branch": "If",
-        "loop": "While",
-        "repeatBlock": "Repeat",
-    }[tag]
-    fields = [lua_value(v) if isinstance(v, tuple) else json.dumps(v) if isinstance(v, str) else str(v) for v in a]
-    return "(" + " ".join([name, *fields]) + ")"
+        while node[0] == ty + "_Cons":
+            _, item, node = node
+            items.append(lua_value(item))
+        if tuple(node) != (ty + "_Nil",):
+            raise ValueError(node)
+        return "[" + ",".join(items) + "]"
+    return "(" + " ".join([constructor, *map(lua_value, args)]) + ")"
 
 
 def serialize(w, args):

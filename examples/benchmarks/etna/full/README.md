@@ -1,12 +1,15 @@
 # Etna in Aeon
 
-This suite ports the five workloads from the Etna paper and the LuParser
-workload from [Etna at f22b56b](https://github.com/jwshi21/etna/tree/f22b56be223b88a277f2823fb4c69867ccc53199/workloads).
+This suite adapts the six workloads described in [Etna, §3.2](https://alperenkeles.com/documents/etna-jfp.pdf#page=8),
+using [Etna at f22b56b](https://github.com/jwshi21/etna/tree/f22b56be223b88a277f2823fb4c69867ccc53199/workloads).
 It requires the constructor-aware PBT sampler from [Aeon #744](https://github.com/alcides/aeon/pull/744).
 Run from the Aeon repository root with its Python environment active.
+Normal runs, timed runs and tests work offline without GHC or an Etna checkout.
+Use the suite driver to register the Lua string predicates before synthesis.
 
 ```sh
 python -m examples.benchmarks.etna.full.run --output etna.json
+python -m examples.benchmarks.etna.full.run --workload luparser --output lua.json
 python -m examples.benchmarks.etna.full.run --workload bst --workload rbt --seed 42 --runs 5 --output trees.json
 python -m aeon --test --input-synthesizer tdsyn_random examples/benchmarks/etna/full/bst.ae
 ```
@@ -45,7 +48,8 @@ after elaboration, since many plans can yield the same term.
 
 ## Mutation testing
 
-Install GHC with the pretty package and supply a trusted upstream Git checkout.
+Only the optional `--upstream` replay of original Haskell mutants needs GHC
+with the pretty package and a trusted upstream Git checkout.
 The adapter reads the pinned commit, builds isolated variants in temporary
 directories and replays the exact generated arguments. It checks every law
 against every mutant in its workload. This is a fixed-corpus comparison.
@@ -73,10 +77,23 @@ from falsifications. A failing reference stops the run.
   applications using abstractions. A separate inference pass checks the
   resulting term before and after parallel reduction. Replay uses the
   elaborated term. Plans and typed terms have different distributions.
-* Lua uses syntax category refinements, safe identifiers, nonnegative
-  integers and a small string alphabet. The local printer uses explicit
-  parentheses and an independent Lark parser. Replay uses Etna's printer,
-  parser and preconditions.
+* Lua mirrors LuSyntax, with separate monomorphic lists for statements
+  and table fields. The recursive Spec preconditions reduce to checks at
+  VarName and StringVal. The SMT and runtime predicates share inclusive
+  Unicode intervals in `lua_unicode.json`, captured by evaluating the pinned
+  Spec character predicates over all code points with GHC 9.14.1. The solver
+  checks the entire identifier, including forbidden substrings. String
+  literals allow printable characters and whitespace except double quotes.
+  IntVal uses signed 64-bit bounds. There are no structural bounds in the
+  refinements. Z3 string synthesis can propose characters through U+2FFFF.
+  The input distribution depends on the Aeon backend, with no QuickCheck
+  frequencies, fixed name pool or table-length limit. The Aeon implementation in
+  `luparser.ae` prints each syntax tree, parses the resulting string and
+  compares the reconstructed tree with the input. It targets the refined
+  round-trip domain. As in Etna, parsing accepts a successful prefix.
+  The implementation uses native string primitives and shares character
+  checks with the solver. Input search sees Lua syntax constructors only,
+  excluding the parser's intermediate types and helper functions.
 * IFC is a Python port of the Coq smart SSNI check with the reference and
   mutant rule tables from Machine.v. Each variation instantiates all opcodes
   with a fixed register layout, two initial memory frames, an optional
@@ -89,3 +106,101 @@ from falsifications. A failing reference stops the run.
   The RBT no_balance_insert_2 branch calls the recursive ins helper.
   The Lua tableConstP_1 branch wraps the parsed string in VarName.
   Both repaired variants are included in the counts.
+
+## Comparing input generators
+
+The runner accepts Aeon's registered PBT input generators. All use the
+same refinement checks. The original five full search configurations are
+
+| Backend | Search policy |
+| --- | --- |
+| `enumerative` | Breadth-first traversal of the native grammar |
+| `random_search` | Random walks through the grammar with literal completion |
+| `tdsyn` | TDSyn with forward and backward expansions and joint solving of constructor fields |
+| `tdsyn_backward` | TDSyn restricted to backward expansions |
+| `tdsyn_random` | TDSyn with randomized expansion and model order |
+
+`tdsyn_enumerative` aliases `tdsyn`. Names beginning with `forward_` or
+`backward_` select one initial action and use TDSyn to finish the term.
+For a comparison, use the same draw counts and contracts. Run each
+workload and seed in a fresh process to isolate solver state.
+
+```sh
+for backend in tdsyn tdsyn_backward tdsyn_random random_search enumerative; do
+    for workload in bst rbt stlc fsub luparser ifc; do
+        for seed in 0 1 2; do
+            python -m examples.benchmarks.etna.full.run --backend "$backend" \
+                --workload "$workload" --seed "$seed" --keep-going \
+                --upstream /tmp/etna --output "$backend-$workload-$seed.json"
+        done
+    done
+done
+```
+
+The per-seed `measurements` include time spent generating and validating
+inputs, including cache hits. They exclude parsing, property evaluation and
+mutation replay. Use `--keep-going` to record input generation errors per
+property and continue. A failed batch contributes no cases. Always check
+the error counts before comparing totals. Use the union of mutant names
+within each workload to avoid counting repeated detections across seeds.
+
+### Experimental constructor search policies
+
+These PBT adapters use the existing typed constructor expansions, solve
+scalar fields jointly and submit every proposal to the usual full type and
+execution checks. Separate scalar arguments use enumerative TDSyn.
+The search objective is to generate a stream of valid inputs. The adapters
+do not inspect property outcomes or mutation results.
+
+| Backend | Policy |
+| --- | --- |
+| `pbt_gp` | Genetic programming over codon sequences. A population of eight uses Aeon's tournament selection, crossover and mutation. Fitness rewards solvable shapes and gives a bonus for the first occurrence of each shape. |
+| `pbt_fta` | Bottom-up finite tree automaton using Aeon's FTA component collection and transition products. States retain distinct monomorphic constructor templates, with symbolic scalar fields. Unary integer measure equalities prune incompatible transitions. |
+| `pbt_mcts` | Aeon's UCT search with default guidance and a fresh search for each new solvable shape. Reuses expansions and solver results. No learned policy or training data. |
+| `tdsyn_diverse` | Breadth-first expansion with seeded sibling order. Emits one scalar model per new constructor shape, then cycles through remaining models after eight shapes, 64 visited terminals or exhaustion. |
+
+These policies search constructor applications only. The standalone
+synthesizers have different objectives and may also search general programs.
+For example, the PBT automaton keeps symbolic shapes distinct instead of
+merging programs by their outputs on synthesis examples. A shape supplies
+at most five SMT models. A request can exhaust even when the underlying
+type has more inhabitants. Use `--keep-going` to capture those failures.
+Change the backend list in the loop above to
+`pbt_gp pbt_fta pbt_mcts tdsyn_diverse` to compare them.
+
+### Fixed-time input generation
+
+Run the nine methods under identical wall-clock limits from the repository root.
+Choose a new output path for each run. The summary command checks that every
+method has every expected workload and seed before writing the CSV.
+
+```sh
+python -m examples.benchmarks.etna.full.timed --seconds 6 --workers 6 --output etna-timed.jsonl
+python -m examples.benchmarks.etna.full.timed_summary etna-timed.jsonl
+```
+
+The default gives each method 108 seconds in total. The six workloads
+receive six seconds each for seeds 0, 1 and 2. Lua splits its time equally
+across the three syntax categories. A fresh process samples the first
+property argument for each distinct domain. This counts individual trees,
+elaborated calculus terms, IFC variations and Lua syntax values. It avoids
+counting the same tree again for each law that reuses it. Independent
+key/value arguments and combinations of multiple trees are excluded.
+
+The clock starts after parsing and building the shared typing context.
+It covers sampler setup, search, refinement checks, materialization,
+calculus elaboration and the cost of streaming prior results. There is no
+fixed sample count. Each completed value is timestamped. An external
+watchdog stops a search that crosses the deadline and only values completed
+by the cutoff count. The worker starts a fresh stream with the seed
+incremented by three on bounded exhaustion or a failed attempt batch.
+Retries consume the same budget. The CSV records restart counts. Property
+evaluation and mutant replay are outside this experiment.
+
+Counts pool the three trials. Generated includes repeats. Distinct counts
+use exact input equality within a workload, including all scalar fields.
+Patterns retain ordered tree shapes or syntax constructors and omit scalar
+fields. For IFC they retain the six security labels. Shapes include the
+empty tree. The summary independently checks BST ordering, red-black
+invariants and IFC label and payload constraints. Inspect workload rows
+alongside totals because domains differ greatly in generation cost.

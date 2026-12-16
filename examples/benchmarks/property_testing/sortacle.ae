@@ -167,3 +167,9 @@ def test_accepts_correct : Bool :=
     i := cons a30 (cons a20 (cons a40 nil));
     o := cons a20 (cons a30 (cons a40 nil));
     assertTrue (isValid i o);
+
+# Exercise nonempty lists and ties even when a backend only finds List.nil.
+@property(3)
+def generated_ties (a:Int) (b:Int) (x:Int) (y:{n:Int | n != x}) : Bool :=
+    let people := List.cons (Person.person a x) (List.cons (Person.person b y)
+                  (List.cons (Person.person a y) List.nil)) in isValid people (isort people);

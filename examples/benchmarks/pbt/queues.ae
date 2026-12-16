@@ -1,0 +1,43 @@
+inductive Seq
+| empty : {s:Seq | len s = 0}
+| more (x:Int) (t:Seq) : {s:Seq | len s = len t + 1}
++ len (s:Seq) : Int
+
+inductive Queue
+| queue (front:Seq) (rear:Seq) :
+    {q:Queue | batched q = (len front > 0 || len rear = 0) && banker q = (len front >= len rear)}
++ batched (q:Queue) : Bool
++ banker (q:Queue) : Bool
+
+def rev (s:Seq) (acc:Seq) : Seq :=
+    match s with | empty => acc | more h t => rev t (Seq.more h acc);
+def append (s:Seq) (b:Seq) : Seq :=
+    match s with | empty => b | more h t => Seq.more h (append t b);
+def sizeOf (s:Seq) : Int := match s with | empty => 0 | more h t => 1 + sizeOf t;
+def normalize (f:Seq) (r:Seq) (bank:Bool) : Queue :=
+    if f = Seq.empty || (bank && sizeOf r > sizeOf f)
+    then Queue.queue (append f (rev r Seq.empty)) Seq.empty else Queue.queue f r;
+def drain (q:Queue) (bank:Bool) : Seq :=
+    match q with
+    | queue f r => (match f with
+        | empty => Seq.empty
+        | more h t => Seq.more h (drain (normalize t r bank) bank));
+def fifo (q:Queue) (i:Int) (bank:Bool) : Bool :=
+    match q with
+    | queue f r =>
+        let model := append f (rev r Seq.empty) in
+        let snoc := normalize f (Seq.more i r) bank in
+        drain q bank = model && drain snoc bank = append model (Seq.more i Seq.empty);
+
+@property(1)
+def batched_queue (q:{v:Queue | batched v}) (i:Int) : Bool := fifo q i false;
+@property(1)
+def bankers_queue (q:{v:Queue | banker v}) (i:Int) : Bool := fifo q i true;
+
+def take (n:Int) (s:Seq) : Seq := if n <= 0 then Seq.empty else
+    match s with | empty => Seq.empty | more h t => Seq.more h (take (n - 1) t);
+def drop (n:Int) (s:Seq) : Seq := if n <= 0 then s else
+    match s with | empty => Seq.empty | more h t => drop (n - 1) t;
+@property(1)
+def stream_prefix (s:{v:Seq | len v >= 0}) (n:{i:Int | 0 <= i && i <= len s}) : Bool :=
+    sizeOf (take n s) = n && append (take n s) (drop n s) = s;

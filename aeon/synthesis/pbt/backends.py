@@ -12,6 +12,8 @@ from aeon.synthesis.modules.tdsyn.worklist import PartialAST, expand_at_hole, fr
 from aeon.typechecking.context import TypingContext
 from aeon.utils.name import Name
 
+SHAPE_SEARCH = ("pbt_gp", "pbt_fta", "pbt_mcts", "tdsyn_diverse")
+
 INPUT_SYNTHESIZERS = (
     "random_search",
     "enumerative",
@@ -19,6 +21,7 @@ INPUT_SYNTHESIZERS = (
     "tdsyn_enumerative",
     "tdsyn_random",
     "tdsyn_backward",
+    *SHAPE_SEARCH,
     *(name for name in ONE_STEP_ACTIONS if name != "backward"),
 )
 
@@ -41,6 +44,12 @@ def input_candidates(
     Partial expressions are never inputs.
     ``random_search`` is handled by TypeSampler's existing bounded walks.
     """
+    if backend in SHAPE_SEARCH:
+        from aeon.synthesis.pbt.shape_search import candidates
+
+        initial = initial_partial(ctx, target, check_sketch=check_sketch)
+        yield from candidates(backend, initial, skip, seed, max_depth, fun_name)
+        return
     if backend == "enumerative":
         yield from iter_candidates(
             ctx,

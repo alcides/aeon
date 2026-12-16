@@ -1,0 +1,113 @@
+# All ordered pairs, including diagonal and reversed cases.
+inductive Series
+| end : Series
+| add (x:Int) (xs:Series) : Series
+
+inductive Pair
+| pair (xs:Series) (ys:Series) : Pair
+
+def sortedFirst : (p:Pair) -> Bool := uninterpreted
+def prefixOf : (p:Pair) -> Bool := uninterpreted
+def suffixOf : (p:Pair) -> Bool := uninterpreted
+def subsequence : (p:Pair) -> Bool := uninterpreted
+def permutationOf : (p:Pair) -> Bool := uninterpreted
+
+@property(1)
+def sortedFirst_sortedFirst (p:{v:Pair | sortedFirst v && sortedFirst v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'sortedFirst','sortedFirst')";
+
+@property(1)
+def sortedFirst_prefixOf (p:{v:Pair | sortedFirst v && prefixOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'sortedFirst','prefixOf')";
+
+@property(1)
+def sortedFirst_suffixOf (p:{v:Pair | sortedFirst v && suffixOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'sortedFirst','suffixOf')";
+
+@property(1)
+def sortedFirst_subsequence (p:{v:Pair | sortedFirst v && subsequence v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'sortedFirst','subsequence')";
+
+@property(1)
+def sortedFirst_permutationOf (p:{v:Pair | sortedFirst v && permutationOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'sortedFirst','permutationOf')";
+
+@property(1)
+def prefixOf_sortedFirst (p:{v:Pair | prefixOf v && sortedFirst v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'prefixOf','sortedFirst')";
+
+@property(1)
+def prefixOf_prefixOf (p:{v:Pair | prefixOf v && prefixOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'prefixOf','prefixOf')";
+
+@property(1)
+def prefixOf_suffixOf (p:{v:Pair | prefixOf v && suffixOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'prefixOf','suffixOf')";
+
+@property(1)
+def prefixOf_subsequence (p:{v:Pair | prefixOf v && subsequence v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'prefixOf','subsequence')";
+
+@property(1)
+def prefixOf_permutationOf (p:{v:Pair | prefixOf v && permutationOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'prefixOf','permutationOf')";
+
+@property(1)
+def suffixOf_sortedFirst (p:{v:Pair | suffixOf v && sortedFirst v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'suffixOf','sortedFirst')";
+
+@property(1)
+def suffixOf_prefixOf (p:{v:Pair | suffixOf v && prefixOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'suffixOf','prefixOf')";
+
+@property(1)
+def suffixOf_suffixOf (p:{v:Pair | suffixOf v && suffixOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'suffixOf','suffixOf')";
+
+@property(1)
+def suffixOf_subsequence (p:{v:Pair | suffixOf v && subsequence v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'suffixOf','subsequence')";
+
+@property(1)
+def suffixOf_permutationOf (p:{v:Pair | suffixOf v && permutationOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'suffixOf','permutationOf')";
+
+@property(1)
+def subsequence_sortedFirst (p:{v:Pair | subsequence v && sortedFirst v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'subsequence','sortedFirst')";
+
+@property(1)
+def subsequence_prefixOf (p:{v:Pair | subsequence v && prefixOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'subsequence','prefixOf')";
+
+@property(1)
+def subsequence_suffixOf (p:{v:Pair | subsequence v && suffixOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'subsequence','suffixOf')";
+
+@property(1)
+def subsequence_subsequence (p:{v:Pair | subsequence v && subsequence v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'subsequence','subsequence')";
+
+@property(1)
+def subsequence_permutationOf (p:{v:Pair | subsequence v && permutationOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'subsequence','permutationOf')";
+
+@property(1)
+def permutationOf_sortedFirst (p:{v:Pair | permutationOf v && sortedFirst v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'permutationOf','sortedFirst')";
+
+@property(1)
+def permutationOf_prefixOf (p:{v:Pair | permutationOf v && prefixOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'permutationOf','prefixOf')";
+
+@property(1)
+def permutationOf_suffixOf (p:{v:Pair | permutationOf v && suffixOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'permutationOf','suffixOf')";
+
+@property(1)
+def permutationOf_subsequence (p:{v:Pair | permutationOf v && subsequence v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'permutationOf','subsequence')";
+
+@property(1)
+def permutationOf_permutationOf (p:{v:Pair | permutationOf v && permutationOf v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.relations', fromlist=['law']).law(p,'permutationOf','permutationOf')";

@@ -1,107 +1,116 @@
-"""LuParser round trips with an independent parser over the generated syntax."""
+"""SMT bindings for LuParser, using pinned Unicode intervals from Etna's Spec.
 
+The inclusive ranges capture isUpper/isLower/underscore and the permitted
+literal characters under GHC 9.14.1. Host Python versions have different
+Unicode databases. Keep solver and runtime character checks in sync.
+"""
+
+from bisect import bisect_right
+from contextlib import contextmanager
+from functools import cache
 import json
+from pathlib import Path
 
-from lark import Lark, Transformer
+import z3
 
-UNARY = ("-", "not", "#")
-BINARY = ("+", "-", "*", "//", "%", "==", ">", ">=", "<", "<=", "..")
-PARSER = Lark(
-    r"""
-    ?val: "nil" -> nil_val
-        | "true" -> yes
-        | "false" -> no
-        | INT -> int_val
-        | ESCAPED_STRING -> string_val
-    ?expr: val -> value
-         | var -> variable
-         | "(" UOP expr ")" -> unary
-         | "(" expr BOP expr ")" -> binary
-         | "{" fields "}" -> table
-    ?var: ID -> ident
-        | "(" expr ")" "." ID -> dot
-        | "(" expr ")" "[" expr "]" -> index
-    ?fields: -> no_fields
-           | ID "=" expr tail -> named
-           | "[" expr "]" "=" expr tail -> keyed
-    ?tail: "," fields | -> no_fields
-    ?stmt: ";" -> skip
-         | var "=" expr -> assign
-         | "if" expr "then" block "else" block "end" -> branch
-         | "while" expr "do" block "end" -> loop
-         | "repeat" block "until" expr -> repeat_block
-    ?block: -> stop
-          | stmt block -> sequence
-    ID: /x[0-9]+/
-    UOP: "-" | "not" | "#"
-    BOP: "+" | "-" | "*" | "//" | "%" | "==" | ">" | ">=" | "<" | "<=" | ".."
-    %import common.ESCAPED_STRING
-    %import common.INT
-    %import common.WS
-    %ignore WS
-    """,
-    start=["val", "expr", "stmt"],
+from aeon.compilation.session import current_session
+from aeon.synthesis.modules.tdsyn.constraints import eager_pruning
+from aeon.verification.state import VerificationState
+
+_TABLES = json.loads(Path(__file__).with_name("lua_unicode.json").read_text())
+LETTERS = tuple(map(tuple, _TABLES["letters"]))
+LITERAL = tuple(map(tuple, _TABLES["literal"]))
+RESERVED = (
+    "and",
+    "break",
+    "do",
+    "else",
+    "elseif",
+    "end",
+    "false",
+    "for",
+    "function",
+    "goto",
+    "if",
+    "in",
+    "local",
+    "nil",
+    "not",
+    "or",
+    "repeat",
+    "return",
+    "then",
+    "true",
+    "until",
+    "while",
 )
 
 
-class Build(Transformer):
-    def __default_token__(self, token):
-        if token.type == "ID":
-            return int(token[1:])
-        if token.type == "UOP":
-            return UNARY.index(token)
-        if token.type == "BOP":
-            return BINARY.index(token)
-        return json.loads(token)
-
-    def __default__(self, data, children, meta):
-        if data in ("yes", "no"):
-            return ("Lua_boolVal", data == "yes")
-        head, *rest = str(data).split("_")
-        return ("Lua_" + head + "".join(x.title() for x in rest), *children)
+def member(c, ranges):
+    n = ord(c)
+    i = bisect_right(ranges, (n, 0x110000)) - 1
+    return i >= 0 and n <= ranges[i][1]
 
 
-def pretty(tree):
-    tag, *a = tree
-    tag = tag.removeprefix("Lua_")
-    if tag == "nilVal":
-        return "nil"
-    if tag in ("intVal", "stringVal", "boolVal"):
-        return json.dumps(a[0])
-    if tag in ("value", "variable"):
-        return pretty(a[0])
-    if tag == "unary":
-        return f"({UNARY[a[0]]} {pretty(a[1])})"
-    if tag == "binary":
-        return f"({pretty(a[0])} {BINARY[a[1]]} {pretty(a[2])})"
-    if tag == "table":
-        return "{" + pretty(a[0]) + "}"
-    if tag == "ident":
-        return f"x{a[0]}"
-    if tag == "dot":
-        return f"({pretty(a[0])}).x{a[1]}"
-    if tag == "index":
-        return f"({pretty(a[0])})[{pretty(a[1])}]"
-    if tag in ("stop", "noFields"):
-        return ""
-    if tag in ("named", "keyed"):
-        key = f"x{a[0]}" if tag == "named" else f"[{pretty(a[0])}]"
-        rest = pretty(a[2])
-        return f"{key} = {pretty(a[1])}" + (", " + rest if rest else "")
-    if tag == "skip":
-        return ";"
-    if tag == "assign":
-        return f"{pretty(a[0])} = {pretty(a[1])}"
-    if tag == "branch":
-        return f"if {pretty(a[0])} then {pretty(a[1])} else {pretty(a[2])} end"
-    if tag == "loop":
-        return f"while {pretty(a[0])} do {pretty(a[1])} end"
-    if tag == "repeatBlock":
-        return f"repeat {pretty(a[0])} until {pretty(a[1])}"
-    if tag == "sequence":
-        return f"{pretty(a[0])} {pretty(a[1])}"
-    raise ValueError(tag)
+def valid_name(s):
+    return (
+        bool(s)
+        and member(s[0], LETTERS)
+        and all("0" <= c <= "9" or member(c, LETTERS) for c in s[1:])
+        and not any(word in s for word in RESERVED)
+    )
 
 
-def roundtrip(tree, category):
-    return Build().transform(PARSER.parse(pretty(tree), start=category)) == tree
+def valid_literal(s):
+    return all(member(c, LITERAL) for c in s)
+
+
+@cache
+def alphabet(ranges, digits=False):
+    """Recognize a list of characters using the intervals computed by GHC."""
+    s = z3.String("chars")
+    code = z3.StrToCode(z3.SubString(s, 0, 1))
+    valid = z3.Or(*(z3.And(a <= code, code <= b) for a, b in ranges))
+    if digits:
+        valid = z3.Or(z3.And(48 <= code, code <= 57), valid)
+    check = z3.RecFunction(str(z3.FreshBool("alphabet")), z3.StringSort(), z3.BoolSort())
+    z3.RecAddDefinition(check, s, z3.If(s == "", True, z3.And(valid, check(z3.SubString(s, 1, z3.Length(s))))))
+    return check
+
+
+@contextmanager
+def refinements():
+    name = alphabet(LETTERS, digits=True)
+    string = alphabet(LITERAL)
+
+    def identifier(s):
+        return z3.And(
+            s != "",
+            z3.Not(z3.InRe(z3.SubString(s, 0, 1), z3.Range("0", "9"))),
+            name(s),
+            *(z3.Not(z3.Contains(s, w)) for w in RESERVED),
+        )
+
+    predicates = {"nameIsParsable": identifier, "doesNotContainQuotes": string}
+    state = current_session().state(VerificationState)
+    old = state.predicate_encodings
+    state.predicate_encodings = {**old, **predicates}
+    # Solve string constraints once per complete shape, avoiding repeated
+    # Unicode queries for each partial constructor expansion.
+    token = eager_pruning.set(False)
+    try:
+        yield
+    finally:
+        eager_pruning.reset(token)
+        state.predicate_encodings = old
+
+
+def syntax_binders(driver):
+    """Keep the parser's intermediate results and helper functions out of input search."""
+    from aeon.synthesis.pbt.runner import _collect_constructors
+
+    return [
+        b
+        for b in _collect_constructors(driver.core, driver.constructor_names)
+        if not b.name.name.startswith(("Parsed", "Operator_"))
+    ]

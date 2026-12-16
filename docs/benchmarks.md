@@ -396,6 +396,8 @@ standard libraries. See the suite's [representation notes](../examples/benchmark
 
 ### PBT — `examples/pbt/` (~11)
 
+See the [PBT benchmark inventory and literature survey](benchmarks/pbt.md) for Etna, paper examples, library tests and the complete property index.
+
 **Origin.** Aeon `@assert_property` / `@example` synthesis and testing.
 
 **Timeout.** CI runs many with `--test` (no synth budget). Synth-oriented files

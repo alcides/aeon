@@ -1,0 +1,88 @@
+# Finite fragments of repository examples. No external runtime required.
+inductive Block
+| genesis : {v:Block | level v = 0 && stamp v = 0}
+| next (prev:Block) (time:{i:Int | i > stamp prev}) :
+    {v:Block | level v = level prev + 1 && stamp v = time}
++ level (v:Block) : Int
++ stamp (v:Block) : Int
+
+def earlier (b:Block) (limit:Int) : Bool :=
+    match b with | genesis => limit > 0 | next prev time => time < limit && earlier prev time;
+
+@property(2)
+def tezos_fork (parent:Block) (left:{i:Int | i > stamp parent}) (right:{i:Int | i > left}) : Bool :=
+    earlier (Block.next parent left) right && earlier (Block.next parent right) (right + 1);
+
+# Model an occupied descriptor and a different slot for dup.
+@property(2)
+def xen_descriptor (fd:{n:Int | 0 <= n && n < 32}) (dst:{n:Int | 0 <= n && n < 32 && n != fd})
+    (resource:{i:Int | i >= 0}) : Bool :=
+    native "(lambda table: table.pop(fd) == resource and fd not in table and table[dst] == resource)({fd:resource,dst:resource})";
+
+inductive Bits
+| byte (x:{v:Int | 0 <= v && v < 256}) : {s:Bits | width s = 8}
+| word (x:{v:Int | 0 <= v && v < 65536}) : {s:Bits | width s = 16}
++ width (s:Bits) : Int
+
+def unsigned (a:Bits) : Int := match a with | byte x => x | word x => x;
+
+@property(2)
+def llvm_add (a:Bits) (b:{s:Bits | width s = width a}) : Bool :=
+    let total := unsigned a + unsigned b in
+    match a with
+    | byte x => total % 256 = (if total < 256 then total else total - 256)
+    | word x => total % 65536 = (if total < 65536 then total else total - 65536);
+
+# Boolean and integer syntax shared by the logic, policy and ASL fragments.
+inductive Syntax
+| yes : {v:Syntax | boolean v && valid v}
+| no : {v:Syntax | boolean v && valid v}
+| number (n:Int) : {v:Syntax | boolean v = false && valid v}
+| principal : {v:Syntax | boolean v = false && valid v}
+| owner : {v:Syntax | boolean v = false && valid v}
+| plus (a:Syntax) (b:Syntax) :
+    {v:Syntax | boolean v = false && valid v = (valid a && valid b && boolean a = false && boolean b = false)}
+| equal (a:Syntax) (b:Syntax) :
+    {v:Syntax | boolean v && valid v = (valid a && valid b && boolean a = boolean b)}
+| neg (a:Syntax) : {v:Syntax | boolean v && valid v = (valid a && boolean a)}
+| both (a:Syntax) (b:Syntax) :
+    {v:Syntax | boolean v && valid v = (valid a && valid b && boolean a && boolean b)}
++ boolean (v:Syntax) : Bool
++ valid (v:Syntax) : Bool
+
+def wellTyped (t:Syntax) (wantBool:Bool) : Bool :=
+    match t with
+    | yes => wantBool
+    | no => wantBool
+    | number n => ! wantBool
+    | principal => ! wantBool
+    | owner => ! wantBool
+    | plus a b => ! wantBool && wellTyped a false && wellTyped b false
+    | equal a b => wantBool && ((wellTyped a true && wellTyped b true) || (wellTyped a false && wellTyped b false))
+    | neg a => wantBool && wellTyped a true
+    | both a b => wantBool && wellTyped a true && wellTyped b true;
+
+@property(2)
+def cedar_condition (t:Syntax) : Bool :=
+    let accepted := wellTyped t true in
+    native "(__import__('examples.benchmarks.pbt.fragments', fromlist=['infer']).infer(t) == bool) == accepted";
+
+@property(2)
+def asl_expression (t:{s:Syntax | valid s}) : Bool := wellTyped t true || wellTyped t false;
+
+# Formulas over two propositional variables.
+inductive Formula
+| atom (key:{v:Int | v = 0 || v = 1}) : {f:Formula | vars f = Set_sng key}
+| invert (p:Formula) : {f:Formula | vars f = vars p}
+| conj (p:Formula) (q:Formula) : {f:Formula | vars f = Set_cup (vars p) (vars q)}
++ vars (f:Formula) : Set
+
+def holds (p:Formula) (x:Bool) (y:Bool) : Bool :=
+    match p with
+    | atom k => if k = 0 then x else y
+    | invert a => ! (holds a x y)
+    | conj a b => holds a x y && holds b x y;
+
+@property(2)
+def logical_term (p:{s:Formula | Set_mem 1 (vars s) = false}) (x:Bool) : Bool :=
+    holds p x true = holds p x false;

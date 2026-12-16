@@ -67,11 +67,11 @@ def nthList (l: (List (List Int))) (k: Int) : (List Int) :=
 
 # ── Preferences and partners ─────────────────────────────────────────────────
 
-# Rank of `x` in a preference list (0 = most preferred); a large number when `x`
+# Rank of `x` in a preference list (0 = most preferred); the list length when `x`
 # is absent, so a real option always beats "no partner" (id -1).
 def rankAux (prefs: (List Int)) (x: Int) (idx: Int) : Int :=
     match prefs with
-    | nil => 1000000
+    | nil => idx
     | cons hd tl => if hd = x then idx else rankAux tl x (idx + 1);
 
 def rank (prefs: (List Int)) (x: Int) : Int := rankAux prefs x 0;
@@ -204,3 +204,56 @@ def test_catches_duplicate : Bool :=
     m := cons (MPair.mpair 0 0) (cons (MPair.mpair 1 0) nil);
     both (assertFalse (uniqueMatch m))
          (assertFalse (isValid candPrefs2 compPrefs2 m));
+
+# Each row adds one participant to each side. A rank in [0,n!) indexes
+# a permutation by successive choices from the shrinking partner list.
+inductive Profile
+| vacant : {s:Profile | people s = 0 && permutations s = 1 && largest s = 0}
+| row (a:{i:Int | i >= 0}) (b:{i:Int | i >= 0}) (tail:Profile) :
+    {s:Profile | people s = 1 + people tail && permutations s = (1 + people tail) * permutations tail &&
+        largest s >= a && largest s >= b && largest s >= largest tail &&
+        (largest s = a || largest s = b || largest s = largest tail)}
++ people (s:Profile) : Int
++ permutations (s:Profile) : Int
++ largest (s:Profile) : Int
+
+def preferences (code:Int) (choices:(List Int)) : (List Int) :=
+    let n := length choices in
+    if n = 0 then nil else
+    let pick := nth choices (code % n) in
+    cons pick (preferences (code / n) (List.filter (fun x => x != pick) choices));
+
+def rankings (s:Profile) (left:Bool) (choices:(List Int)) : (List (List Int)) :=
+    match s with
+    | vacant => nil
+    | row a b tail => cons (preferences (if left then a else b) choices) (rankings tail left choices);
+
+def marketSize (s:Profile) : Int := match s with | vacant => 0 | row a b t => 1 + marketSize t;
+
+def unmatched (m:(List MPair)) (i:Int) : Int :=
+    if partnerOf m i < 0 then i else unmatched m (i + 1);
+
+def replacePartner (f:Int) (m:(List MPair)) : (List MPair) :=
+    match m with
+    | nil => nil
+    | cons h t => if compOf h = f then t else cons h (replacePartner f t);
+
+# No pair is attempted twice. Complete preferences ensure termination.
+def propose (cp:(List (List Int))) (fp:(List (List Int)))
+            (m:(List MPair)) (attempts:(List MPair)) : (List MPair) :=
+    if length m = length cp then m else
+    let c := unmatched m 0 in
+    let prefs := nthList cp c in
+    let tried := List.map compOf (List.filter (fun pair => candOf pair = c) attempts) in
+    let f := nth prefs (length tried) in
+    let old := partnerOfComp m f in
+    let next := if old < 0 || prefersOver (nthList fp f) c old
+                then cons (MPair.mpair c f) (replacePartner f m) else m in
+    propose cp fp next (cons (MPair.mpair c f) attempts);
+
+@property(5)
+def generated_matching (s:{v:Profile | largest v < permutations v}) : Bool :=
+    let choices := List.range 0 (marketSize s) in
+    let cp := rankings s true choices in
+    let fp := rankings s false choices in
+    isValid cp fp (propose cp fp nil nil);

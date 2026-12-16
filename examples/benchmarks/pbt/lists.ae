@@ -1,0 +1,101 @@
+# The same natural-list grammar supports all eleven list predicates.
+inductive Nats
+| nil : {s:Nats | len s = 0 && twos s && evens s && increasing s && ordered s &&
+                  distinct s && items s = Set_empty && trivial s}
+| cons (x:{v:Int | v >= 0}) (xs:Nats) :
+    {s:Nats | len s = len xs + 1 && first s = x &&
+       (len xs = 0 || last s = last xs) && (len xs != 0 || last s = x) &&
+       twos s = (x = 2 && twos xs) && evens s = (x % 2 = 0 && evens xs) &&
+       increasing s = (increasing xs && (len xs = 0 || first xs = x + 1)) &&
+       ordered s = (ordered xs && (len xs = 0 || first xs >= x)) &&
+       items s = Set_cup (Set_sng x) (items xs) &&
+       distinct s = (distinct xs && Set_mem x (items xs) = false) && trivial s = trivial xs}
++ len (s:Nats) : Int
++ first (s:Nats) : Int
++ last (s:Nats) : Int
++ twos (s:Nats) : Bool
++ evens (s:Nats) : Bool
++ increasing (s:Nats) : Bool
++ ordered (s:Nats) : Bool
++ trivial (s:Nats) : Bool
++ items (s:Nats) : Set
++ distinct (s:Nats) : Bool
+
+def length (s:Nats) : Int := match s with | nil => 0 | cons x xs => 1 + length xs;
+def onlyTwos (s:Nats) : Bool := match s with | nil => true | cons x xs => x = 2 && onlyTwos xs;
+def evenValues (s:Nats) : Bool := match s with | nil => true | cons x xs => x % 2 = 0 && evenValues xs;
+def fromOne (s:Nats) (n:Int) : Bool := match s with | nil => true | cons x xs => x = n && fromOne xs (n + 1);
+def sortedBetween (s:Nats) (a:Int) (b:Int) : Bool :=
+    match s with | nil => true | cons x xs => a <= x && x <= b && sortedBetween xs x b;
+def member (n:Int) (s:Nats) : Bool := match s with | nil => false | cons x xs => n = x || member n xs;
+def unique (s:Nats) : Bool := match s with | nil => true | cons x xs => ! (member x xs) && unique xs;
+
+@property(1)
+def p10_twos (s:{v:Nats | twos v}) : Bool := onlyTwos s;
+@property(1)
+def p11_twos_even_length (s:{v:Nats | twos v && len v % 2 = 0}) : Bool := onlyTwos s && length s % 2 = 0;
+@property(1)
+def p12_even_length (s:{v:Nats | len v % 2 = 0}) : Bool := length s % 2 = 0;
+@property(1)
+def p13_successors (s:{v:Nats | increasing v && (len v = 0 || first v = 1)}) : Bool := fromOne s 1;
+@property(1)
+def p14_length (k:{n:Int | 0 <= n && n <= 4}) (s:{v:Nats | len v = k}) : Bool := length s = k;
+@property(1)
+def p15_length_twos (k:{n:Int | 0 <= n && n <= 4}) (s:{v:Nats | len v = k && twos v}) : Bool :=
+    length s = k && onlyTwos s;
+@property(1)
+def p16_sorted (lo:{i:Int | i >= 0}) (hi:{j:Int | j >= lo})
+               (s:{v:Nats | ordered v && (len v = 0 || (lo <= first v && last v <= hi))}) : Bool :=
+    sortedBetween s lo hi;
+@property(1)
+def p17_evens (s:{v:Nats | evens v}) : Bool := evenValues s;
+@property(1)
+def p18_true (s:{v:Nats | trivial v}) : Bool := length s >= 0;
+@property(1)
+def p19_unique (s:{v:Nats | distinct v}) : Bool := unique s;
+@property(1)
+def p20_duplicates (s:{v:Nats | distinct v = false}) : Bool := ! (unique s);
+
+def put (x:{v:Int | v >= 0}) (s:Nats) : Nats :=
+    match s with
+    | nil => Nats.cons x Nats.nil
+    | cons h t => if x <= h then Nats.cons x s else Nats.cons h (put x t);
+
+def monotone (s:Nats) (a:Int) : Bool :=
+    match s with | nil => true | cons x xs => a <= x && monotone xs x;
+
+@property(1)
+def sorted_insert (s:{v:Nats | ordered v}) (i:{x:Int | x >= 0}) : Bool :=
+    let result := put i s in monotone result 0 && member i result && length result = length s + 1;
+
+@property(1)
+def list_membership (s:{v:Nats | len v > 0}) (i:{x:Int | Set_mem x (items s)}) : Bool := member i s;
+
+@property(1)
+def sized_set (k:{i:Int | i >= 0 && i <= 4}) (s:{v:Nats | len v = k && distinct v}) : Bool :=
+    unique s && length s = k;
+
+@property(2)
+def relative_single (s:{v:Nats | len v > 0}) (base:{i:Int | i > 0}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['relocate_list']).relocate_list(s,base,'single')";
+
+@property(2)
+def relative_double (s:{v:Nats | len v > 0}) (base:{i:Int | i > 0}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['relocate_list']).relocate_list(s,base,'double')";
+
+@property(2)
+def relative_circular (s:{v:Nats | len v > 0}) (base:{i:Int | i > 0}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['relocate_list']).relocate_list(s,base,'circular')";
+
+@property(2)
+def relative_sorted (s:{v:Nats | len v > 0 && ordered v}) (base:{i:Int | i > 0}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.systems', fromlist=['relocate_list']).relocate_list(s,base,'sorted')";
+
+def reverseOnto (s:Nats) (acc:Nats) : Nats :=
+    match s with | nil => acc | cons x xs => reverseOnto xs (Nats.cons x acc);
+def rotateFocus (s:Nats) : Nats :=
+    match s with | nil => s | cons x xs => reverseOnto (reverseOnto xs Nats.nil) (Nats.cons x Nats.nil);
+@property(2)
+def xmonad_focus (s:{v:Nats | len v > 0 && distinct v}) : Bool :=
+    let next := rotateFocus s in
+    unique next && reverseOnto (rotateFocus (reverseOnto next Nats.nil)) Nats.nil = s;

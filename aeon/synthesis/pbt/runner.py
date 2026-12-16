@@ -14,7 +14,7 @@ from aeon.synthesis.budgets import prepare_deterministically
 
 import signal
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace as dc_replace
 
 from aeon.backend.evaluator import EvaluationContext, eval as aeon_eval
@@ -331,7 +331,6 @@ def _generate_property_cases(
     input_depth: int | None = None,
 ) -> list[tuple[list[Term], list[Type]]]:
     """Generate a property's inputs once, preserving dependent argument types."""
-    from aeon.synthesis.pbt.generators import DEFAULT_MAX_DEPTH, TypeSampler, build_base_context, is_base_type
     from aeon.synthesis.modules.native_search import make_skip
 
     # Unrefined independent argument names do not affect the sampled domain.
@@ -342,6 +341,30 @@ def _generate_property_cases(
         cached = case_cache[key]
         if all(not any(skip(name) for name in _term_references(term)) for terms, _ in cached for term in terms):
             return cached
+
+    cases = list(
+        _iter_property_cases(
+            spec, typing_ctx, adt_ctx, metadata, seed, input_synthesizers, runtime_valid, core, input_depth
+        )
+    )
+    if case_cache is not None:
+        case_cache[key] = cases
+    return cases
+
+
+def _iter_property_cases(
+    spec: PropertySpec,
+    typing_ctx: TypingContext,
+    adt_ctx: TypingContext,
+    metadata: Metadata,
+    seed: int,
+    input_synthesizers: tuple[str, ...] = ("random_search",),
+    runtime_valid: Callable[[Term], bool] | None = None,
+    core: Term | None = None,
+    input_depth: int | None = None,
+) -> Iterator[tuple[list[Term], list[Type]]]:
+    """Stream dependent inputs so a timed benchmark can retain each completed trial."""
+    from aeon.synthesis.pbt.generators import DEFAULT_MAX_DEPTH, TypeSampler, build_base_context, is_base_type
 
     # Cache one sampler per distinct argument type. A non-dependent argument has
     # the same type every trial, so its (expensive) grammar is built once and the
@@ -385,7 +408,6 @@ def _generate_property_cases(
             sampler_cache[key] = sampler
         return sampler
 
-    cases: list[tuple[list[Term], list[Type]]] = []
     for trial in range(spec.samples):
         chosen: list[tuple[Name, Term]] = []
         terms: list[Term] = []
@@ -402,10 +424,7 @@ def _generate_property_cases(
             chosen.append((arg_name, term))
             terms.append(term)
             arg_tys.append(ty)
-        cases.append((terms, arg_tys))
-    if case_cache is not None:
-        case_cache[key] = cases
-    return cases
+        yield terms, arg_tys
 
 
 def _check_property(

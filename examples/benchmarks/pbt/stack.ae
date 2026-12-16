@@ -1,0 +1,14 @@
+inductive Stack
+| empty : {s:Stack | len s = 0}
+| push (x:{v:Int | v = 0 || v = 1}) (secret:Bool) (xs:Stack) : {s:Stack | len s = len xs + 1}
+| ret (pc:{v:Int | v = 0 || v = 1}) (secret:Bool) (xs:Stack) : {s:Stack | len s = len xs + 1}
++ len (s:Stack) : Int
+
+def good (s:Stack) (n:Int) : Bool :=
+    match s with
+    | empty => n = 0
+    | push x b xs => (x = 0 || x = 1) && good xs (n - 1)
+    | ret x b xs => (x = 0 || x = 1) && good xs (n - 1);
+
+@property(1)
+def p30_good_stack (n:{i:Int | 0 <= i && i <= 4}) (s:{v:Stack | len v = n}) : Bool := good s n;

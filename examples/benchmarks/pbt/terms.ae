@@ -1,0 +1,83 @@
+# The suite binds typed and linear to recursive SMT definitions on this
+# exact syntax. Variables use de Bruijn indices. A negative need means closed.
+inductive Ty
+| base : Ty
+| arrow (src:Ty) (dst:Ty) : Ty
+
+inductive Term
+| unit : {e:Term | need e = (0 - 1)}
+| var (index:{n:Int | n >= 0}) : {e:Term | need e = index}
+| abs (a:Ty) (body:Term) : {e:Term | need e = need body - 1}
+| app (f:Term) (arg:Term) :
+    {e:Term | (need f < need arg || need e = need f) && (need f >= need arg || need e = need arg)}
++ need (e:Term) : Int
+
+# The base type denotes unit in Palamedes and Bool in QuickChick.
+inductive Context
+| empty : Context
+| bind (a:Ty) (tail:Context) : Context
+
+inductive Lambda
+| yes : Lambda
+| ref (index:{n:Int | n >= 0}) : Lambda
+| fn (annotation:Ty) (body:Lambda) : Lambda
+| call (f:Lambda) (arg:Lambda) : Lambda
+| no : Lambda
+| cond (guard:Lambda) (a:Lambda) (b:Lambda) : Lambda
+
+def typed : (e:Term) -> (ctx:Context) -> Bool := uninterpreted
+def closedUnit : (e:Term) -> Bool := uninterpreted
+def linear : (e:Term) -> Bool := uninterpreted
+def inContext : (e:Lambda) -> (ctx:Context) -> Bool := uninterpreted
+def closed : (e:Lambda) -> Bool := uninterpreted
+def underBinder : (e:Lambda) -> (arg:Lambda) -> (ctx:Context) -> Bool := uninterpreted
+# Only conditionals and applications have outgoing transitions.
+inductive Source
+| branch (noCase:Lambda) (yesCase:Lambda) (guard:Lambda) : Source
+| apply (f:Lambda) (arg:Lambda) : Source
+
+def typedStep : (e:Source) -> Bool := uninterpreted
+
+@property(1)
+def p31_scoped (e:{v:Term | need v < 0}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.terms', fromlist=['law']).law(e, 'scoped', 0)";
+
+@property(1)
+def p32_typed (ctx:Context) (e:{v:Term | typed v ctx}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.terms', fromlist=['law']).law(e, 'typed', ctx)";
+
+@property(1)
+def linear_typed (e:{v:Term | need v < 0 && closedUnit v && linear v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.terms', fromlist=['law']).law(e, 'linear', 0)";
+
+@property(1)
+def substitution (ctx:Context) (arg:{v:Lambda | inContext v ctx}) (e:{v:Lambda | underBinder v arg ctx}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.terms', fromlist=['law']).law(e, 'substitute', ctx, arg)";
+
+@property(1)
+def weakening (ctx:Context) (e:{v:Lambda | closed v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.terms', fromlist=['law']).law(e, 'weakening', ctx)";
+
+@property(1)
+def unique_types (ctx:Context) (e:{v:Lambda | inContext v ctx}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.terms', fromlist=['law']).law(e, 'unique', ctx)";
+
+@property(1)
+def progress (e:{v:Lambda | closed v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.terms', fromlist=['law']).law(e, 'progress', 0)";
+
+@property(1)
+def preservation (e:{v:Lambda | closed v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.terms', fromlist=['law']).law(e, 'preservation', 0)";
+
+@property(1)
+def type_soundness (e:{v:Lambda | closed v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.terms', fromlist=['law']).law(e, 'soundness', 0)";
+
+@property(3)
+def subject_expansion (e:{v:Source | typedStep v}) : Bool :=
+    native "__import__('examples.benchmarks.pbt.terms', fromlist=['law']).law(e, 'expansion', 0)";
+
+@property(2)
+def raw_term (e:Term) : Bool :=
+    native "__import__('examples.benchmarks.pbt.terms', fromlist=['decode']).decode(e)[0] in ('lit','var','abs','app')";
