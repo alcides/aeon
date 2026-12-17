@@ -8,6 +8,7 @@ from collections import Counter
 from aeon.core.multiplicity import MOmega, Multiplicity
 from aeon.core.types import Kinding
 from aeon.core.types import Kind
+from aeon.sugar.constructor_refinements import check_constructor_result
 from aeon.sugar.ast_helpers import st_bool, st_string
 from aeon.sugar.program import (
     Definition,
@@ -251,6 +252,7 @@ def expand_inductive_decls(p: Program) -> Program:
     tds: list[TypeDecl] = []
     defs: list[Definition] = []
 
+    ranges = {(d.name.name, m.name.name): m.type for d in p.inductive_decls for m in d.measures}
     uninterpreted_lit = SVar(Name("uninterpreted", 0))
 
     for decl in p.inductive_decls:
@@ -314,6 +316,16 @@ def expand_inductive_decls(p: Program) -> Program:
                                 field_skeleton(ty, args, name.name) for (_, ty) in cargs
                             ]
 
+                structural = {
+                    m.name
+                    for m in measures
+                    if _declares_structural_measure(m.name, constructors, field_types, name.name)
+                }
+                for cons in constructors:
+                    skeletons = field_types[key_for(name, cons.name)]
+                    recursive = {x for (x, _), sort in zip(cons.args, skeletons) if sort == name.name}
+                    check_constructor_result(decl, cons, structural, recursive, ranges)
+
                 register_constructors(
                     name.name,
                     [key_for(name, cons.name) for cons in constructors],
@@ -328,7 +340,7 @@ def expand_inductive_decls(p: Program) -> Program:
                         structural=[
                             canonical_measure_name(name, measure.name).name
                             for measure in measures
-                            if _declares_structural_measure(measure.name, constructors, field_types, name.name)
+                            if measure.name in structural
                         ],
                     )
                 for constructor in constructors:

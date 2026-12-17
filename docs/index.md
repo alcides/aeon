@@ -615,6 +615,20 @@ inductive MList a
 + len (m:(MList a)) : Int
 ```
 
+A constructor may define each declared measure once on its result. For
+example, `len z = len y + 1` uses the length of the tail to define the
+length of the new list. Boolean measures can also be written as `present z`
+or `!present z`. Put conditions on constructor inputs in the field types.
+For instance, `mk (n:{x:Int | x = 0}) : Box` requires the caller to supply
+zero. Writing `mk (n:Int) : {b:Box | n = 0}` would let a caller pass any
+integer and then conclude it was zero, so Aeon rejects it.
+
+Aeon checks additional claims after substituting the measure equations.
+When a measure declares a refined range, each constructor must give an
+equation that satisfies that range. The checker may use the declared
+ranges of measures on fields as induction hypotheses. It conservatively
+rejects obligations it cannot establish during inductive expansion.
+
 For conventional structural size measures (`size`, `length`, `len`, or a
 type-qualified form such as `List_size`), Aeon also reflects the datatype in
 the SMT solver and gives the measure its structural equations: an empty

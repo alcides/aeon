@@ -104,7 +104,7 @@ def test_inductive_rforall_sort_may_use_type_parameter():
 def test_infer_inductive_rforall_from_constructor_signature():
     src = """
         inductive Box
-        | mk : {b:Box | r b}
+        | mk (child:{b:Box | r b}) : Box
         def main (args:Int) : Int := 0
     """
     prog = parse_program(src)
