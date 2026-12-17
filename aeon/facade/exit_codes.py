@@ -22,6 +22,7 @@ from enum import IntEnum
 
 from aeon.errors import (
     AeonError,
+    ConstructorRefinementError,
     CoreTypeCheckingError,
     InstanceResolutionError,
     LinearityError,
@@ -86,7 +87,7 @@ def error_exit_code(err: AeonError) -> ExitCode:
             return ExitCode.NON_ORDERABLE_COMPARISON
         case UndecidableRefinementError():
             return ExitCode.UNDECIDABLE_REFINEMENT
-        case RefinementExecutionHoleError():
+        case RefinementExecutionHoleError() | ConstructorRefinementError():
             return ExitCode.INVALID_REFINEMENT
         case LinearityError():
             return ExitCode.LINEARITY_ERROR

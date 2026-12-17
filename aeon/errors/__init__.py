@@ -115,6 +115,22 @@ class AeonError(Exception):
         return _restore_error, (type(self), self.args, self.__dict__)
 
 
+@dataclass
+class ConstructorRefinementError(AeonError):
+    loc: Location
+    constructor: str
+
+    def __str__(self) -> str:
+        return (
+            f"Unsafe result refinement on constructor {self.constructor}. "
+            "Define each measure at most once and prove its declared range from the fields. "
+            "Put restrictions on inputs in their field types."
+        )
+
+    def position(self) -> Location:
+        return self.loc
+
+
 class TypeClassError(AeonError):
     """Malformed class/instance declaration (unknown class, missing method, …)."""
 

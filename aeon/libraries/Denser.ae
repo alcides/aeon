@@ -4,7 +4,7 @@
 inductive Denser
 | input (d:{v:Int | v = 0 || v = 1}) :
     {n:Denser | phase n = 0 && dataset n = d && features n = 0 && hidden n = 0 &&
-        ((d = 0 && side n = 28 && channels n = 1) || (d = 1 && side n = 32 && channels n = 3))}
+        side n = (if d = 0 then 28 else 32) && channels n = (if d = 0 then 1 else 3)}
 | conv (n:{v:Denser | phase v = 0 && features v < 10})
     (filters:{v:Int | 32 <= v && v <= 256}) (kernel:{v:Int | 2 <= v && v <= 5})
     (stride:{v:Int | 1 <= v && v <= 3}) (padding:{v:Int | v = 0 || v = 1})
