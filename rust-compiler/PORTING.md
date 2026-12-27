@@ -20,8 +20,8 @@ metrics. The pipeline and public observables define completion.
 | `utils/persistent.py` | `src/persistent.rs` | Native persistent ordered containers, immutable snapshots; serialization compatibility and shared mutable values need integration |
 | `core/types.py`, `core/liquid.py`, `core/terms.py`, liquid substitution and predicates | `src/ast.rs`, typed test adapter | All declared core syntax variants represented; primitive literal AST, type helpers, source comparison and liquid/predicate substitution differential-tested. Native parser, shared binder renaming, runtime-object values, synthesis extensions and other substitutions pending |
 | `core/aeon_core.lark`, `core/parser.py`, parser-facing term-to-liquid helpers | `src/core_parser.rs`, `src/generated/core_tables.json` | Native core expression/type parsing and contextual lexer; differential 1,562 requests. Surface parser and registry-driven reflection remain separate |
-| `sugar/aeon_sugar.lark`, `sugar/proof_layout.py`, postlexer, `errors/syntax.py` | `src/surface_parser.rs`, `src/proof_layout.rs`, `src/generated/surface_tables.json` | Full native program syntax recognition, layout, position-bearing concrete syntax tree and syntax diagnostics; semantic surface AST transformation pending |
-| `sugar/stypes.py`, `sugar/program.py`, `TreeToSugar` and proof expansion | — | Pending |
+| `sugar/aeon_sugar.lark`, `sugar/proof_layout.py`, postlexer, `errors/syntax.py` | `src/surface_parser.rs`, `src/proof_layout.rs`, `src/generated/surface_tables.json` | Native program, expression and type start rules, layout, position-bearing concrete syntax tree and syntax diagnostics |
+| `sugar/stypes.py`, `sugar/program.py`, `TreeToSugar` and proof expansion | `src/surface_ast.rs`, `src/surface_transform.rs` | Typed surface AST and native parser actions for program/expression/type; source field parity tested, mutable binder identity and remaining AST helpers pending |
 | Binding, desugaring, elaboration and lowering | — | Pending |
 | Type checking, refinement verification, proofs, ownership/termination | — | Pending |
 | Module resolution, linking, interfaces, cache, artifact persistence | — | Pending |
@@ -217,3 +217,71 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   and true file locations; parser-generated proof/desugaring constructs
   must not be discarded. Then move on to binding, import resolution and
   elaboration/lowering as planned.
+
+## Checkpoint 5 — native semantic surface AST and all parser starts
+
+- The typed surface representation includes all declared surface type and
+  term variants (including elaboration-only instance/implicit-refinement
+  holes), branches, imports, opaque/linear types, inductives and measures,
+  decorators, definitions with all binder metadata, classes and instances,
+  namespace/export/reexport handling and mutual recursion. Namespace/group
+  flattening follows the source `Program` transformation. Names and kinds
+  use existing native values, terms/types use immutable typed Arc nodes.
+- Native `surface_transform::parse_program`, `parse_expression` and
+  `parse_type` construct semantic ASTs directly from Rust syntax trees.
+  The expression and type start-rule tables are exported independently from
+  the corresponding frozen reference Lark configurations, not simulated
+  by parsing a dummy definition. Filename and a caller-owned fresh counter
+  are explicit. Reference left-to-right transformation order is preserved,
+  including parser-generated refinement names, instance arguments, mutual
+  IDs, typed-lambda holes, theorem/proof names and synthesized/file spans.
+- Semantic actions preserve reference distinctions: simple builtin and
+  applied constructor names, `Set` default arguments, QTT multiplicities,
+  operator and method desugaring, anonymous/qualified match branches,
+  destructuring lets, proof combinator applications, list constructors,
+  power-of-two array chunk construction and balanced concatenation, axioms
+  and tactic/proof expansion. `calc` checks source equality of adjacent
+  endpoints using the source dataclass comparator, separate from structural
+  Rust identity. In particular annotations ignore type/loc for source
+  comparison, qualified variables include loc, and floating surface literals
+  compare numerically rather than by bits; the AST wire still preserves bits
+  and all fields. Scope/binder sharing and mutation are not yet ported.
+- Syntax diagnostics use the selected real grammar start. Semantic
+  `TypeApplicationSyntaxError` and `ProofElaborationError` preserve
+  reference message and location; transformer `VisitError` compares the
+  original exception class, not its full Python stack/exception prose.
+  The source explicitly empty proof fact list may yield a missing let value
+  (Python None); native `SLet.var_value: Option<STerm>` preserves the
+  invalid absence rather than manufacturing a proof. This is a semantic AST,
+  not a well-typed program or proof, and downstream checking must reject
+  malformed missing values. Lone-surrogate escapes still report
+  UnsupportedScalar. Explicit ResourceLimit guards remain (512 syntax-tree
+  traversal depth, 256 list elements and 512 proof-sequence bindings for
+  recursive semantic expansions); revisit these limits and recursive
+  serialization/comparison before full parity. They are not successful parses
+  or claimed matched Python syntax errors.
+- Independent semantic AST tests compare every dataclass field (including
+  source/synthetic locations, raw IEEE bits and arbitrary-width name/ID/
+  integer strings, order of named decorators, and final fresh-counter
+  state) against the actual Python parser. Actual source strings include
+  933 program, 206 expression and 195 type requests, with actual source
+  tests' literal calls, stratified real example files, malformed fixtures,
+  proof/layout/binder controls, array chunk boundaries and generated noise.
+  All **1,334 new requests, zero observed differences** (714 AST outputs,
+  611 syntax errors and 9 semantic errors). Aggregate **11,013 differential
+  requests; zero mismatches**. Syntax errors compare raw and rendered
+  diagnostic values. Not all elaboration-only node categories are created
+  by the parser, and shared mutable object identities are not compared.
+- Rust build, fmt, Clippy, 25 tests (five new semantic/limit tests) passed.
+  Deterministic grammar regeneration for all start rules verified using
+  differing hash seeds. Repository-wide pre-commit passed. 219 focused
+  existing Python tests passed (parser types/locations, pipelines, method
+  calls, theorem syntax, typeclasses, match/inductives, roundtrips, n-ary
+  refinements and string escapes). A broader run including the heavyweight
+  paper-proof verification test was stopped at the proof test after several
+  minutes; that suite is not claimed to have passed. Python product and
+  default executable unchanged.
+- Next: migrate surface AST helpers/analysis, binding and shared mutable
+  binder identity (including cache and rename behavior); then imports,
+  desugaring, elaboration and lowering, before type/ownership/termination
+  checking and SMT. Parser parity is not compiler parity.

@@ -770,7 +770,7 @@ impl Value {
         }
     }
 }
-fn decode_string(s: &str) -> Result<String, ParseError> {
+pub(crate) fn decode_string(s: &str) -> Result<String, ParseError> {
     let mut out = String::new();
     let mut chars = s[1..s.len() - 1].chars().peekable();
     while let Some(c) = chars.next() {

@@ -42,7 +42,13 @@ def main():
     args = cli.parse_args()
     if unicodedata.unidata_version != "15.0.0":
         raise ValueError("Use the frozen Python 3.12 Unicode reference")
-    parser = _get_cached_parser("program")
+    for start in ("program", "expression", "type"):
+        export(start, args.check)
+
+
+def export(start, check):
+    target = TARGET if start == "program" else TARGET.with_name(f"surface_{start}_tables.json")
+    parser = _get_cached_parser(start)
     regex = sorted((x.name, x.pattern.value) for x in parser.terminals if x.pattern.type == "re")
     digest = hashlib.sha256(json.dumps(regex, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     if digest != "995f7f39eedd1a93804d06547619edbb099b76f85dd9a7a2c413cc07517e4198":
@@ -55,26 +61,32 @@ def main():
         }
         for r in parser.rules
     ]
-    tables = export_parser(parser, "program")
+    tables = export_parser(parser, start)
     result = (
         json.dumps(
             {
                 "table": tables,
                 "tree_rules": tree_rules,
                 "diagnostic_groups": [[sorted(starters), label] for starters, label in grammar_expectations(parser)],
-                "nonprintable": ranges(lambda c: not c.isprintable()),
-                "word": ranges(lambda c: c.isalnum() or c == "_"),
+                **(
+                    {
+                        "nonprintable": ranges(lambda c: not c.isprintable()),
+                        "word": ranges(lambda c: c.isalnum() or c == "_"),
+                    }
+                    if start == "program"
+                    else {}
+                ),
             },
             ensure_ascii=False,
             separators=(",", ":"),
         )
         + "\n"
     )
-    if args.check:
-        if TARGET.read_text(encoding="utf-8") != result:
-            raise SystemExit("surface tables are stale")
+    if check:
+        if target.read_text(encoding="utf-8") != result:
+            raise SystemExit(f"surface {start} tables are stale")
     else:
-        TARGET.write_text(result, encoding="utf-8")
+        target.write_text(result, encoding="utf-8")
 
 
 if __name__ == "__main__":

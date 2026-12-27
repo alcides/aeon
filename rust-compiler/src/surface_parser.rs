@@ -1,6 +1,6 @@
 //! Native full program-grammar parsing: proof layout, contextual scanning,
 //! dot postlexing, LALR recognition and position-bearing syntax tree.
-//! Semantic TreeToSugar actions are a separate phase (not yet implemented).
+//! Semantic TreeToSugar actions live in surface_transform.
 use crate::core_parser::{Cst, ParseError, Point, Table, parse_tree_with};
 use crate::proof_layout;
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,9 @@ struct Tables {
     table: Table,
     tree_rules: Vec<TreeRule>,
     diagnostic_groups: Vec<(Vec<String>, String)>,
+    #[serde(default)]
     nonprintable: Vec<(u32, u32)>,
+    #[serde(default)]
     word: Vec<(u32, u32)>,
 }
 #[derive(Deserialize)]
@@ -26,6 +28,27 @@ fn tables() -> &'static Tables {
         serde_json::from_str(include_str!("generated/surface_tables.json"))
             .expect("generated surface tables")
     })
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SurfaceStart {
+    Program,
+    Expression,
+    Type,
+}
+static EXPRESSION_TABLES: OnceLock<Tables> = OnceLock::new();
+static TYPE_TABLES: OnceLock<Tables> = OnceLock::new();
+fn tables_for(start: SurfaceStart) -> &'static Tables {
+    match start {
+        SurfaceStart::Program => tables(),
+        SurfaceStart::Expression => EXPRESSION_TABLES.get_or_init(|| {
+            serde_json::from_str(include_str!("generated/surface_expression_tables.json"))
+                .expect("generated expression tables")
+        }),
+        SurfaceStart::Type => TYPE_TABLES.get_or_init(|| {
+            serde_json::from_str(include_str!("generated/surface_type_tables.json"))
+                .expect("generated type tables")
+        }),
+    }
 }
 fn contains_scalar(ranges: &[(u32, u32)], c: char) -> bool {
     let n = c as u32;
@@ -93,7 +116,10 @@ impl ProgramSyntax {
     }
 }
 pub fn parse_program(source: &str) -> Result<ProgramSyntax, ParseError> {
-    let tables = tables();
+    parse_syntax(source, SurfaceStart::Program)
+}
+pub fn parse_syntax(source: &str, start: SurfaceStart) -> Result<ProgramSyntax, ParseError> {
+    let tables = tables_for(start);
     let t = &tables.table;
     let layout = proof_layout::expand(source);
     let raw = parse_tree_with(t, &layout, true)?;
@@ -246,6 +272,14 @@ pub fn syntax_diagnostic(
     source: &str,
     filename: &str,
 ) -> Option<SyntaxDiagnostic> {
+    syntax_diagnostic_for(error, source, filename, SurfaceStart::Program)
+}
+pub fn syntax_diagnostic_for(
+    error: &ParseError,
+    source: &str,
+    filename: &str,
+    start: SurfaceStart,
+) -> Option<SyntaxDiagnostic> {
     use crate::location::{Location, Position};
     let context = error.surface_context.as_ref()?;
     let eof = error.token_type.as_deref() == Some("$END");
@@ -292,7 +326,7 @@ pub fn syntax_diagnostic(
         .into_iter()
         .filter(|(k, _)| expected.iter().any(|e| e == k))
         .collect();
-    let tables = tables();
+    let tables = tables_for(start);
     let mut categories = Vec::new();
     for (starters, label) in &tables.diagnostic_groups {
         if starters.iter().all(|s| expected.contains(s)) && !categories.contains(&label.as_str()) {

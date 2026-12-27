@@ -53,6 +53,9 @@ impl fmt::Display for Name {
 #[derive(Debug, Default)]
 pub struct FreshCounter(BigInt);
 impl FreshCounter {
+    pub fn count(&self) -> &BigInt {
+        &self.0
+    }
     pub fn fresh(&mut self) -> BigInt {
         self.0 += 1;
         self.0.clone()

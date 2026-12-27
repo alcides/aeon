@@ -14,3 +14,6 @@ pub mod core_parser;
 
 pub mod proof_layout;
 pub mod surface_parser;
+
+pub mod surface_ast;
+pub mod surface_transform;

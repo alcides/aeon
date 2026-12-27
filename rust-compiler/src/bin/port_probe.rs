@@ -35,6 +35,10 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    ParseSurfaceAst {
+        source: String,
+        domain: Option<String>,
+    },
     ParseSurface {
         source: String,
     },
@@ -130,6 +134,41 @@ fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
         Request::ProofLayout { source } => {
             json!({"value":aeon_compiler::proof_layout::expand(&source)})
+        }
+        Request::ParseSurfaceAst { source, domain } => {
+            use aeon_compiler::surface_parser::SurfaceStart;
+            use aeon_compiler::surface_transform::{
+                SurfaceError, parse_expression, parse_program, parse_type,
+            };
+            let mut fresh = FreshCounter::default();
+            let start = match domain.as_deref().unwrap_or("program") {
+                "program" => SurfaceStart::Program,
+                "expression" => SurfaceStart::Expression,
+                "type" => SurfaceStart::Type,
+                _ => return Err("unknown surface start".into()),
+            };
+            let result = match start {
+                SurfaceStart::Program => {
+                    parse_program(&source, "test.ae", &mut fresh).map(|p| json!(p))
+                }
+                SurfaceStart::Expression => {
+                    parse_expression(&source, "test.ae", &mut fresh).map(|p| json!(p))
+                }
+                SurfaceStart::Type => parse_type(&source, "test.ae", &mut fresh).map(|p| json!(p)),
+            };
+            // The test seam exposes allocation count without mutating production state.
+            let count = fresh.count().to_string();
+            match result {
+                Ok(p) => json!({"ast":p,"fresh":count}),
+                Err(SurfaceError::Semantic(e)) => json!({"semantic":e,"fresh":count}),
+                Err(SurfaceError::Syntax(error)) => {
+                    let diagnostic = aeon_compiler::surface_parser::syntax_diagnostic_for(
+                        &error, &source, "test.ae", start,
+                    );
+                    let rendered = diagnostic.as_ref().map(|d| d.render());
+                    json!({"syntax":{"error":error,"diagnostic":diagnostic,"rendered":rendered}})
+                }
+            }
         }
         Request::ParseSurface { source } => {
             match aeon_compiler::surface_parser::parse_program(&source) {

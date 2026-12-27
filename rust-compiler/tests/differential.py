@@ -24,6 +24,7 @@ from aeon.utils.superscripts import subscript, superscript  # noqa: E402
 import ast_differential  # noqa: E402
 import parser_differential  # noqa: E402
 import surface_differential  # noqa: E402
+import surface_ast_differential  # noqa: E402
 
 
 def kind(value):
@@ -37,6 +38,8 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "parse_surface_ast":
+        return surface_ast_differential.oracle(r)
     if op in ("parse_surface", "proof_layout"):
         return surface_differential.oracle(r)
     if op == "parse_core":
@@ -143,6 +146,7 @@ def main():
         + list(ast_differential.corpus())
         + list(parser_differential.corpus())
         + list(surface_differential.corpus())
+        + list(surface_ast_differential.corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],

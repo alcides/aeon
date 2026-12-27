@@ -135,3 +135,26 @@ entrypoints, imports, elaboration or verification. Native syntax recognition
 alone is not successful compilation. The next seam compares independently
 transformed native and Python surface ASTs, including parser-generated binders,
 proof expansions, synthesized locations, visibility, declarations and metadata.
+
+## Semantic surface parser seam
+
+Compare actual source-language `parse_main_program` and separately configured
+`mk_parser("expression")` / `mk_parser("type")` to native semantic parser
+entrypoints, not a reconstruction from reference ASTs. Reset the reference
+fresh counter for each independent request and observe its final state; the
+native caller threads an explicit fresh counter through parses. Compare all
+typed AST fields (including nullable/optional metadata, order of declarations,
+source vs synthesized locations, qualifiers, literal bits and generated
+binders). Compare the raw and rendered syntax error fields from the actual
+start rule; compare source semantic AeonError category, message and position,
+and transformer VisitError's original exception class. Python traceback
+and full transformer message parity remains outstanding.
+
+Native source equality for `calc` is separate from structural identity,
+honoring the source dataclass compare flags. AST transformation is not
+binding or elaboration: elaboration-only nodes, shared mutable names/aliases,
+caches, source comparator behavior on arbitrarily constructed non-parser
+nodes and arbitrary runtime objects still require characterization. Explicit
+resource and unsupported-scalar boundaries do not count as matched source
+acceptance/rejection. In particular a missing proof fact must not be accepted
+as a valid proof. Keep full compiler semantic/verification gates.
