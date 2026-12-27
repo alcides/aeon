@@ -35,6 +35,12 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    ParseSurface {
+        source: String,
+    },
+    ProofLayout {
+        source: String,
+    },
     ParseCore {
         domain: String,
         source: String,
@@ -122,6 +128,21 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::ProofLayout { source } => {
+            json!({"value":aeon_compiler::proof_layout::expand(&source)})
+        }
+        Request::ParseSurface { source } => {
+            match aeon_compiler::surface_parser::parse_program(&source) {
+                Ok(tree) => json!({"value":tree.entries()}),
+                Err(error) => {
+                    let diagnostic = aeon_compiler::surface_parser::syntax_diagnostic(
+                        &error, &source, "test.ae",
+                    );
+                    let rendered = diagnostic.as_ref().map(|d| d.render());
+                    json!({"error":error,"diagnostic":diagnostic,"rendered":rendered})
+                }
+            }
+        }
         Request::ParseCore { domain, source } => match domain.as_str() {
             "term" => aeon_compiler::core_parser::parse_term(&source)
                 .map(|ast| json!({"ast":ast}))

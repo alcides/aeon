@@ -20,7 +20,8 @@ metrics. The pipeline and public observables define completion.
 | `utils/persistent.py` | `src/persistent.rs` | Native persistent ordered containers, immutable snapshots; serialization compatibility and shared mutable values need integration |
 | `core/types.py`, `core/liquid.py`, `core/terms.py`, liquid substitution and predicates | `src/ast.rs`, typed test adapter | All declared core syntax variants represented; primitive literal AST, type helpers, source comparison and liquid/predicate substitution differential-tested. Native parser, shared binder renaming, runtime-object values, synthesis extensions and other substitutions pending |
 | `core/aeon_core.lark`, `core/parser.py`, parser-facing term-to-liquid helpers | `src/core_parser.rs`, `src/generated/core_tables.json` | Native core expression/type parsing and contextual lexer; differential 1,562 requests. Surface parser and registry-driven reflection remain separate |
-| Surface AST, grammar, parser | — | Pending |
+| `sugar/aeon_sugar.lark`, `sugar/proof_layout.py`, postlexer, `errors/syntax.py` | `src/surface_parser.rs`, `src/proof_layout.rs`, `src/generated/surface_tables.json` | Full native program syntax recognition, layout, position-bearing concrete syntax tree and syntax diagnostics; semantic surface AST transformation pending |
+| `sugar/stypes.py`, `sugar/program.py`, `TreeToSugar` and proof expansion | — | Pending |
 | Binding, desugaring, elaboration and lowering | — | Pending |
 | Type checking, refinement verification, proofs, ownership/termination | — | Pending |
 | Module resolution, linking, interfaces, cache, artifact persistence | — | Pending |
@@ -160,3 +161,59 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   declarations, inductives/typeclasses, imports and proof syntax. Reuse the
   fixture controls listed in PARITY.md, existing `.ae` example corpus and
   source diagnostic tests. No end-to-end Rust compilation yet.
+
+## Checkpoint 4 — native surface program syntax and diagnostics
+
+- The entire program start grammar in `aeon/sugar/aeon_sugar.lark` is now
+  recognized by native Rust (333 grammar productions, 716 LR states). This
+  is the **concrete syntax tree** stage, before `TreeToSugar`, not yet
+  the surface semantic AST. It covers declarations, imports, namespaces,
+  reexports, inductives/abstract refinements, typeclasses, QTT binders,
+  pipelines, proof syntax, list/array literals, pattern matching and holes.
+  No Python runtime is needed to recognize programs. Standalone expression
+  and type start-rule APIs still need dedicated native entrypoints.
+- Share the native contextual scanner and LR state/arena engine with the
+  core grammar; distinguish surface-specific regex priorities and named
+  Unicode operators. Implement `MethodDotPostLex` using adjacent significant
+  token scalar offsets, including method chains, and `proof_layout` including
+  indentation, comments, escaped strings, array brackets, CRLF and Python
+  Unicode word-boundary behavior. The generated deterministic tables
+  include exact Lark tree-filtering/inline/placeholder metadata. Rust builds
+  the native tree, token spans and container spans, including the distinction
+  between parenthesized expression spans and inner expression spans.
+- Native source-oriented syntax diagnostics use grammar-derived FIRST
+  categories and LR continuation acceptance (including reductions), not
+  guesses from the first few tokens. Match raw lexer/parser error class,
+  expected tokens, token kind/text, scalar coordinates, and actual public
+  Python diagnostic message, file location, source excerpt, tab-expanded
+  caret and EOF insertion position. Freeze Python 3.12 Unicode 15 word and
+  printable classifications for proof layout and unexpected-character repr.
+  Source errors from semantic actions are not part of this syntax boundary.
+- Independent source comparisons: 890 distinct program strings (582
+  recognized by Python Lark, 273 UnexpectedToken, 35 UnexpectedCharacters),
+  plus 43 proof-layout requests; **933 new requests, zero differences**.
+  Includes stratified samples of actual `.ae` examples across directories,
+  deterministic malformed-source generation, namespace/class/instance and
+  theorem fixtures, Unicode columns, dot attachment, left associativity,
+  layout and syntax-error controls. Compare all tree nodes and tokens,
+  child counts and full scalar spans/container spans when accepted, or raw
+  and rendered diagnostic values when rejected. The source oracle does not
+  feed Python trees to the Rust parser. Aggregate **9,679 differential
+  requests, zero mismatches**; 20 native Rust tests, build, fmt and Clippy;
+  203 existing Python parser-location, pipeline, syntax-diagnostic,
+  method-call, theorem-syntax and typeclass tests passed; repository-wide
+  pre-commit also passed. Native probe recognized a program with no Python
+  on PATH.
+- CI checks both grammar exports reproducibly; surface table export verified
+  with differing Python hash seeds. Python code remains unchanged. The
+  raw parse operates on the layout-expanded source as in Lark; the error
+  renderer uses original source lines. LSP UTF-16 conversion, semantic
+  AST locations, full `TreeToSugar` transformations, semantic errors,
+  and compiler verification are still outstanding. Native syntax acceptance
+  does not imply semantic AST construction or successful typechecking.
+- Next: use the native program tree to construct typed surface AST
+  (`stypes.py`, `program.py`, `TreeToSugar`, `proofs.py`). Characterize
+  native vs actual Python AST fields with a deterministic fresh counter
+  and true file locations; parser-generated proof/desugaring constructs
+  must not be discarded. Then move on to binding, import resolution and
+  elaboration/lowering as planned.

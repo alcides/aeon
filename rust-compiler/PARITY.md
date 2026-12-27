@@ -113,3 +113,25 @@ parity, not matched source failures. Native `Unliquefiable` is a representation
 of the source parser's `None` refinement, never verified as a valid predicate.
 Full exception text, compiler surface AST spans and syntax diagnostic prose
 remain required at the appropriate surface/compiler boundaries.
+
+## Native surface program syntax seam
+
+The independent comparison now also operates at the full program grammar's
+concrete syntax-tree boundary, including the reference proof-layout expansion,
+contextual lexer/postlexer and Lark tree construction (filtered tokens,
+inlining, generated list nodes and missing optional slots). Complete preorder
+tree entries include token text and kind, child count, scalar token/rule span
+and container span. Match syntax failure class and raw coordinates separately
+from the actual public `syntax_diagnostic` message, original-line excerpt,
+file location and rendered tab-aware caret. Compare Unicode code-point offsets
+before LSP encoding, not byte or UTF-16 offsets. Tree positions are those of
+the layout-expanded source, as in the reference; diagnostic excerpt coordinates
+are clamped to original source lines. Frozen Python 3.12 Unicode data is
+generated at development time, with no Python runtime dependency.
+
+This seam does not measure `TreeToSugar` semantic transformations, semantic
+errors, source-level AST field locations, standalone expression/type start
+entrypoints, imports, elaboration or verification. Native syntax recognition
+alone is not successful compilation. The next seam compares independently
+transformed native and Python surface ASTs, including parser-generated binders,
+proof expansions, synthesized locations, visibility, declarations and metadata.

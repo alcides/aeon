@@ -28,6 +28,10 @@ def export(start):
     actual = hashlib.sha256(json.dumps(regex, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     if actual != "e623c465336ab63c35e0e458d8478209897ca386ea1a131539db309b82c577eb":
         raise ValueError(f"Core regex terminals changed: {actual}; update native lexer first")
+    return export_parser(p, start)
+
+
+def export_parser(p, start):
     t = p.parser.parser._parse_table
     start_id, end_id = t.start_states[start], t.end_states[start]
     symbols = sorted(
@@ -67,14 +71,15 @@ def export(start):
             lexers.append(record)
         return lexer_indices[key]
 
+    contextual = getattr(p.parser.lexer, "lexer", p.parser.lexer)
     rows = []
     for state in order:
         actions = [
             [sym[s], states[arg] + 1 if action is Shift else -rules[arg] - 1]
             for s, (action, arg) in sorted(t.states[state].items())
         ]
-        rows.append([lexer_id(p.parser.lexer.lexers[state]), actions])
-    root_id = lexer_id(p.parser.lexer.root_lexer)
+        rows.append([lexer_id(contextual.lexers[state]), actions])
+    root_id = lexer_id(contextual.root_lexer)
     return {
         "symbols": symbols,
         "literals": {str(sym[x.name]): x.pattern.value for x in p.terminals if x.pattern.type == "str"},

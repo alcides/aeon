@@ -20,19 +20,24 @@ struct TableSet {
     ty: Table,
 }
 #[derive(Deserialize)]
-struct Table {
-    symbols: Vec<String>,
-    literals: BTreeMap<usize, String>,
+pub(crate) struct Table {
+    pub(crate) symbols: Vec<String>,
+    pub(crate) literals: BTreeMap<usize, String>,
     regex: BTreeMap<usize, String>,
     ignored: Vec<usize>,
-    rules: Vec<Rule>,
+    pub(crate) rules: Vec<Rule>,
     end: usize,
     root_lexer: usize,
     lexers: Vec<Lexer>,
     states: Vec<State>,
 }
 #[derive(Deserialize)]
-struct Rule(usize, String, usize, Vec<usize>);
+pub(crate) struct Rule(
+    pub(crate) usize,
+    pub(crate) String,
+    pub(crate) usize,
+    pub(crate) Vec<usize>,
+);
 #[derive(Deserialize)]
 struct Lexer(Vec<usize>, Vec<(usize, usize)>);
 #[derive(Deserialize)]
@@ -53,7 +58,15 @@ pub struct ParseError {
     pub offset: Option<usize>,
     pub token: Option<Box<str>>,
     pub token_type: Option<Box<str>>,
-    pub expected: Vec<String>,
+    pub expected: Box<[String]>,
+    #[serde(skip)]
+    pub(crate) surface_context: Option<Box<SurfaceErrorContext>>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SurfaceErrorContext {
+    pub(crate) accepted: Vec<String>,
+    pub(crate) previous: String,
+    pub(crate) character: Option<char>,
 }
 impl ParseError {
     fn semantic(category: &'static str) -> Self {
@@ -64,7 +77,8 @@ impl ParseError {
             offset: None,
             token: None,
             token_type: None,
-            expected: vec![],
+            expected: Box::default(),
+            surface_context: None,
         }
     }
     fn transform() -> Self {
@@ -85,11 +99,11 @@ impl std::fmt::Display for ParseError {
 }
 impl std::error::Error for ParseError {}
 
-#[derive(Clone, Copy, Debug)]
-struct Point {
-    offset: usize,
-    line: usize,
-    column: usize,
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct Point {
+    pub(crate) offset: usize,
+    pub(crate) line: usize,
+    pub(crate) column: usize,
 }
 impl Default for Point {
     fn default() -> Self {
@@ -101,10 +115,11 @@ impl Default for Point {
     }
 }
 #[derive(Clone, Debug)]
-struct Token<'a> {
-    kind: usize,
-    text: &'a str,
-    point: Point,
+pub(crate) struct Token<'a> {
+    pub(crate) kind: usize,
+    pub(crate) text: &'a str,
+    pub(crate) point: Point,
+    pub(crate) end: Point,
 }
 struct Cursor<'a> {
     source: &'a str,
@@ -234,7 +249,83 @@ fn whitespace(s: &str, python: bool) -> usize {
         .last()
         .unwrap_or(0)
 }
-fn match_len(t: &Table, id: usize, s: &str) -> Option<usize> {
+fn alternatives(s: &str, values: &[&str]) -> Option<usize> {
+    values.iter().find(|x| s.starts_with(**x)).map(|x| x.len())
+}
+fn ident_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+fn cname(s: &str) -> Option<usize> {
+    let first = *s.as_bytes().first()?;
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return None;
+    }
+    Some(s.bytes().take_while(|&b| ident_byte(b)).count())
+}
+fn dotted_name(s: &str, require_dot: bool) -> Option<usize> {
+    let first = cname(s)?;
+    let mut end = first;
+    while let Some(n) = s[end..].strip_prefix('.').and_then(cname) {
+        end += n + 1;
+    }
+    (!require_dot || end > first).then_some(end)
+}
+fn surface_identifier(s: &str) -> Option<usize> {
+    if let Some(n) = cname(s) {
+        return Some(n);
+    }
+    let b = s.as_bytes();
+    if b.first() != Some(&b'(') {
+        return None;
+    }
+    let mut i = 1;
+    while i <= 3 && b.get(i).is_some_and(|c| b"+=><!*-&|$".contains(c)) {
+        i += 1;
+    }
+    (i > 1 && b.get(i) == Some(&b')')).then_some(i + 1)
+}
+fn surface_float(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    let d = digit_run(b, i);
+    if b.get(d) == Some(&b'.') {
+        let after = digit_run(b, d + 1);
+        if after > d + 1 {
+            return Some(exponent(b, after).unwrap_or(after));
+        }
+        if d > i {
+            let end = exponent(b, after).unwrap_or(after);
+            if !b.get(end).is_some_and(|&c| ident_byte(c) || c == b'.') {
+                return Some(end);
+            }
+        }
+        None
+    } else if d > i {
+        exponent(b, d)
+    } else {
+        None
+    }
+}
+fn surface_mult(s: &str) -> Option<usize> {
+    for word in ["borrow", "n"] {
+        if let Some(rest) = s.strip_prefix(word) {
+            let n = rest
+                .bytes()
+                .take_while(|&c| matches!(c, b' ' | b'\t'))
+                .count();
+            if n > 0
+                && rest
+                    .as_bytes()
+                    .get(n)
+                    .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'_')
+            {
+                return Some(word.len());
+            }
+        }
+    }
+    alternatives(s, &["omega", "0", "1", "ω"])
+}
+fn match_len(t: &Table, id: usize, s: &str, surface: bool) -> Option<usize> {
     if let Some(lit) = t.literals.get(&id) {
         return s.starts_with(lit).then_some(lit.len());
     }
@@ -247,10 +338,58 @@ fn match_len(t: &Table, id: usize, s: &str) -> Option<usize> {
     match t.symbols[id].as_str() {
         "BOOLLIT" => ["false", "true"]
             .iter()
-            .find(|x| s.starts_with(**x))
+            .find(|x| {
+                s.starts_with(**x)
+                    && (!surface || !s.as_bytes().get(x.len()).is_some_and(|&c| ident_byte(c)))
+            })
             .map(|x| x.len()),
-        "FLOATLIT" => signed_float(s),
-        "ID" => identifier(s),
+        "MULT" => surface_mult(s),
+        "FLOATLIT" => {
+            if surface {
+                surface_float(s)
+            } else {
+                signed_float(s)
+            }
+        }
+        "ID" => {
+            if surface {
+                surface_identifier(s)
+            } else {
+                identifier(s)
+            }
+        }
+        "CNAME" => cname(s),
+        "TYPENAME" => {
+            let n = s.bytes().take_while(u8::is_ascii_alphanumeric).count();
+            (n > 0).then_some(n)
+        }
+        "MODULE_PATH" | "QUALIFIED_ID" => dotted_name(s, t.symbols[id] == "QUALIFIED_ID"),
+        "DOT_ID" => cname(s.strip_prefix('.')?).map(|n| n + 1),
+        "TACTIC_CMD" => alternatives(
+            s,
+            &[
+                "choose_literal",
+                "constructor",
+                "assumption",
+                "by_cases",
+                "apply?",
+                "split",
+                "inst",
+            ],
+        ),
+        "OPSECTION" => alternatives(
+            s,
+            &[
+                "(==)", "(!=)", "(<=)", "(>=)", "(&&)", "(||)", "(=)", "(≠)", "(≤)", "(≥)", "(<)",
+                "(>)", "(+)", "(-)", "(*)", "(/)", "(%)",
+            ],
+        ),
+        "HOLE" => cname(s.strip_prefix('?')?).map(|n| n + 1),
+        "_ARROW" => alternatives(s, &["->", "→"]),
+        "_FATARROW" => alternatives(s, &["=>", "⇒", "↦"]),
+        "_NEQ" => alternatives(s, &["!=", "≠"]),
+        "_LE" => alternatives(s, &["<=", "≤"]),
+        "_GE" => alternatives(s, &[">=", "≥"]),
         "ESCAPED_STRING" => quoted(s),
         "INTLIT" => {
             let n = digit_run(s.as_bytes(), 0);
@@ -271,7 +410,7 @@ fn match_len(t: &Table, id: usize, s: &str) -> Option<usize> {
         }
         "COMMENT" => {
             let n = whitespace(s, true);
-            if s[n..].starts_with('#') {
+            if s[n..].starts_with('#') && (!surface || !s[n..].starts_with("#[")) {
                 Some(n + s[n..].find('\n').unwrap_or(s.len() - n))
             } else {
                 None
@@ -280,7 +419,12 @@ fn match_len(t: &Table, id: usize, s: &str) -> Option<usize> {
         _ => None,
     }
 }
-fn scan<'a>(t: &Table, lexer: usize, c: &mut Cursor<'a>) -> Result<Option<Token<'a>>, Point> {
+fn scan<'a>(
+    t: &Table,
+    lexer: usize,
+    c: &mut Cursor<'a>,
+    surface: bool,
+) -> Result<Option<Token<'a>>, Point> {
     let Lexer(order, unless) = &t.lexers[lexer];
     loop {
         let s = c.rest();
@@ -289,7 +433,7 @@ fn scan<'a>(t: &Table, lexer: usize, c: &mut Cursor<'a>) -> Result<Option<Token<
         }
         let Some((mut id, len)) = order
             .iter()
-            .find_map(|&id| match_len(t, id, s).map(|len| (id, len)))
+            .find_map(|&id| match_len(t, id, s, surface).map(|len| (id, len)))
         else {
             return Err(c.point);
         };
@@ -310,6 +454,7 @@ fn scan<'a>(t: &Table, lexer: usize, c: &mut Cursor<'a>) -> Result<Option<Token<
             kind: id,
             text,
             point,
+            end: c.point,
         }));
     }
 }
@@ -347,19 +492,81 @@ fn token_error(t: &Table, token: &Token<'_>, expected: Vec<String>) -> ParseErro
         offset: Some(token.point.offset),
         token: Some(token.text.into()),
         token_type: Some(t.symbols[token.kind].as_str().into()),
-        expected,
+        expected: expected.into_boxed_slice(),
+        surface_context: None,
     }
 }
 #[derive(Debug)]
-enum Cst<'a> {
+pub(crate) enum Cst<'a> {
     Token(Token<'a>),
     Node(usize, Vec<usize>),
 }
-struct Tree<'a> {
-    nodes: Vec<Cst<'a>>,
-    root: usize,
+pub(crate) struct Tree<'a> {
+    pub(crate) nodes: Vec<Cst<'a>>,
+    pub(crate) root: usize,
 }
 fn parse_tree<'a>(t: &Table, source: &'a str) -> Result<Tree<'a>, ParseError> {
+    parse_tree_with(t, source, false)
+}
+// Lark's InteractiveParser.accepts() tests each terminal by feeding it
+// without executing tree callbacks. Simulate only the LR state transitions.
+fn accepts(t: &Table, stack: &[usize]) -> Vec<String> {
+    let mut result = vec![];
+    for &(id, _) in &t.states[*stack.last().expect("parse state")].1 {
+        let name = &t.symbols[id];
+        if !is_upper(name) {
+            continue;
+        }
+        let mut states = stack.to_vec();
+        for _ in 0..16384 {
+            let state = *states.last().expect("parse state");
+            let Some((_, action)) = t.states[state].1.iter().find(|(k, _)| *k == id) else {
+                break;
+            };
+            if *action > 0 {
+                result.push(name.clone());
+                break;
+            }
+            let Rule(lhs, _, arity, _) = &t.rules[(-*action - 1) as usize];
+            states.truncate(states.len() - arity);
+            let goto = t.states[*states.last().expect("reduction state")]
+                .1
+                .iter()
+                .find(|(k, _)| k == lhs)
+                .expect("goto")
+                .1;
+            states.push(goto as usize - 1);
+            if name == "$END" && goto as usize - 1 == t.end {
+                result.push(name.clone());
+                break;
+            }
+        }
+    }
+    result.sort();
+    result
+}
+fn with_context(
+    mut error: ParseError,
+    table: &Table,
+    stack: &[usize],
+    previous: &str,
+    character: Option<char>,
+    surface: bool,
+) -> ParseError {
+    if surface {
+        error.surface_context = Some(Box::new(SurfaceErrorContext {
+            accepted: accepts(table, stack),
+            previous: previous.into(),
+            character,
+        }));
+    }
+    error
+}
+pub(crate) fn parse_tree_with<'a>(
+    t: &Table,
+    source: &'a str,
+    surface: bool,
+) -> Result<Tree<'a>, ParseError> {
     let end_token = t
         .symbols
         .iter()
@@ -369,43 +576,102 @@ fn parse_tree<'a>(t: &Table, source: &'a str) -> Result<Tree<'a>, ParseError> {
     let mut states = vec![0usize];
     let mut values: Vec<usize> = vec![];
     let mut arena = Vec::new();
+    let mut previous: Option<Token> = None;
+    let method_dot = t.symbols.iter().position(|x| x == "METHOD_DOT");
     loop {
+        let prior = previous.as_ref().map_or("", |t| t.text);
         let state = *states.last().expect("state stack");
         let lex = t.states[state].0;
-        let token = match scan(t, lex, &mut c) {
+        let mut token = match scan(t, lex, &mut c, surface) {
             Ok(Some(tok)) => tok,
             Ok(None) => Token {
                 kind: end_token,
                 text: "",
                 point: c.last,
+                end: c.last,
             },
             Err(point) => {
                 let expected = expected_lexer(t, lex);
-                match scan(t, t.root_lexer, &mut c) {
-                    Ok(Some(tok)) => return Err(token_error(t, &tok, expected)),
+                match scan(t, t.root_lexer, &mut c, surface) {
+                    Ok(Some(tok)) => {
+                        return Err(with_context(
+                            token_error(t, &tok, expected),
+                            t,
+                            &states,
+                            prior,
+                            None,
+                            surface,
+                        ));
+                    }
                     _ => {
-                        return Err(ParseError {
-                            category: "UnexpectedCharacters",
-                            line: Some(point.line),
-                            column: Some(point.column),
-                            offset: Some(point.offset),
-                            token: None,
-                            token_type: None,
-                            expected,
-                        });
+                        return Err(with_context(
+                            ParseError {
+                                category: "UnexpectedCharacters",
+                                line: Some(point.line),
+                                column: Some(point.column),
+                                offset: Some(point.offset),
+                                token: None,
+                                token_type: None,
+                                expected: expected.into_boxed_slice(),
+                                surface_context: None,
+                            },
+                            t,
+                            &states,
+                            prior,
+                            source.chars().nth(point.offset),
+                            surface,
+                        ));
                     }
                 }
             }
         };
+        if surface {
+            if t.symbols[token.kind] == "DOT_ID"
+                && previous.as_ref().is_some_and(|p| {
+                    p.end.offset == token.point.offset
+                        && matches!(
+                            t.symbols[p.kind].as_str(),
+                            "RPAR"
+                                | "RSQB"
+                                | "RBRACE"
+                                | "INTLIT"
+                                | "FLOATLIT"
+                                | "BOOLLIT"
+                                | "ESCAPED_STRING"
+                                | "ID"
+                                | "HOLE"
+                                | "QUALIFIED_ID"
+                                | "METHOD_DOT"
+                        )
+                })
+            {
+                token.kind = method_dot.expect("surface method dot");
+            }
+            previous = Some(token.clone());
+        }
         loop {
             let state = *states.last().expect("state stack");
             let Some((_, action)) = t.states[state].1.iter().find(|(id, _)| *id == token.kind)
             else {
-                return Err(token_error(t, &token, expected_state(t, state)));
+                return Err(with_context(
+                    token_error(t, &token, expected_state(t, state)),
+                    t,
+                    &states,
+                    prior,
+                    None,
+                    surface,
+                ));
             };
             if *action > 0 {
                 if token.kind == end_token {
-                    return Err(token_error(t, &token, expected_state(t, state)));
+                    return Err(with_context(
+                        token_error(t, &token, expected_state(t, state)),
+                        t,
+                        &states,
+                        prior,
+                        None,
+                        surface,
+                    ));
                 }
                 if states.len() >= 16384 {
                     return Err(ParseError::resource());
