@@ -1,0 +1,156 @@
+"""Run independent Python and Rust implementations of migrated leaf units.
+
+Every request is evaluated by the original Python modules, never by a copied
+expected-results table; a Rust error or unsupported request is a mismatch.
+"""
+
+import argparse
+import itertools
+import json
+from pathlib import Path
+import random
+import subprocess
+import sys
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+
+from aeon.core import multiplicity as m  # noqa: E402
+from aeon.core.types import ArrowKind, Kind, constructor_kind, kind_compatible, kind_to_source  # noqa: E402
+from aeon.utils.location import FileLocation, SynthesizedLocation  # noqa: E402
+from aeon.utils.name import FreshCounter, Name  # noqa: E402
+from aeon.utils.persistent import PersistentMap, PersistentSequence  # noqa: E402
+from aeon.utils.superscripts import subscript, superscript  # noqa: E402
+
+
+def kind(value):
+    if value == "base":
+        return Kind.BASE
+    if value == "star":
+        return Kind.STAR
+    a, b = value["arrow"]
+    return ArrowKind(kind(a), kind(b))
+
+
+def oracle(r):
+    op = r["op"]
+    if op in ("add", "mul", "parse"):
+        try:
+            if op == "parse":
+                value = m.from_token(r["token"])
+            else:
+                value = getattr(m, op)(m.from_token(r["a"]), m.from_token(r["b"]))
+            return {"value": str(value)}
+        except ValueError as exc:
+            return {"error": "ValueError", "kind": "borrow" if str(exc).startswith("Borrowing") else "token"}
+    if op == "scripts":
+        return {"super": superscript(r["text"]), "sub": subscript(r["text"])}
+    if op == "name":
+        a, b = Name(r["text"], int(r["id"])), Name(r["other_text"], int(r["other_id"]))
+        return {"str": str(a), "pretty": a.pretty(), "eq": a == b, "lt": a < b}
+    if op == "kind":
+        a, b = kind(r["actual"]), kind(r["expected"])
+        return {
+            "render": str(a),
+            "source": kind_to_source(a),
+            "compatible": kind_compatible(a, b),
+            "constructor": kind_to_source(constructor_kind([kind(p) for p in r["parameters"]])),
+        }
+    if op == "fresh":
+        counter = FreshCounter()
+        return [str(counter.fresh()) for _ in range(r["count"])]
+    if op in ("file_location", "synthesized_location"):
+        loc = (
+            FileLocation(r["file"], tuple(r["start"]), tuple(r["end"]))
+            if op == "file_location"
+            else SynthesizedLocation(r["reason"])
+        )
+        return {"start": list(loc.get_start()), "end": list(loc.get_end())}
+    if op == "seq":
+        original = seq = PersistentSequence(r["initial"])
+        for v in r["updates"]:
+            seq = seq.append(v)
+        return {"before": list(original), "after": list(seq), "len": len(seq)}
+    if op == "map":
+        original = updated = PersistentMap(dict(r["initial"]))
+        for k, v in r["updates"]:
+            updated = updated.set(k, v)
+
+        def state(x):
+            return {"items": [[k, x[k]] for k in x], "len": len(x), "queries": [x.get(k) for k in r["queries"]]}
+
+        return {"before": state(original), "after": state(updated)}
+    raise AssertionError(f"Unknown test request {op}")
+
+
+def corpus():
+    tokens = ["0", "1", "omega", "ω", "n", "borrow"]
+    for token in tokens + ["", "2", "Omega", "∞", " 1", "borrow ", "借", "\n", "'", "\0"]:
+        yield {"op": "parse", "token": token}
+    for a, b in itertools.product(tokens, repeat=2):
+        for op in ("add", "mul"):
+            yield {"op": op, "a": a, "b": b}
+    texts = ["", "αé🙂", "z9a B_QqY(+)=-", "\n\t", "  nome\u00a0", "\u001cx\u001f", "\u2003x\u202f", "\u200bx"]
+    for text in texts + [chr(i) for i in range(128)]:
+        yield {"op": "scripts", "text": text}
+    ids = [-1, 0, 1, 21, -2, 2**63, 2**100, -(2**100)]
+    for text, i, j in itertools.product(texts, ids, ids):
+        yield {"op": "name", "text": text, "id": str(i), "other_text": text, "other_id": str(j)}
+        yield {"op": "name", "text": text, "id": str(i), "other_text": text + "x", "other_id": str(j)}
+    basics = ["base", "star"]
+    kinds = basics + [{"arrow": [a, b]} for a, b in itertools.product(basics, repeat=2)]
+    kinds += [{"arrow": [a, b]} for a, b in itertools.product(kinds, basics)]
+    for a, b in itertools.product(kinds, repeat=2):
+        yield {"op": "kind", "actual": a, "expected": b, "parameters": [a, b]}
+    yield {"op": "kind", "actual": "base", "expected": "star", "parameters": []}
+    for count in (0, 1, 31, 32, 33, 1000):
+        yield {"op": "fresh", "count": count}
+    for line, col in itertools.product((0, 1, 50), (0, 1, 80)):
+        yield {"op": "file_location", "file": "é/example.ae", "start": [line, col], "end": [line + 1, col + 2]}
+    yield {"op": "synthesized_location", "reason": "generated proof"}
+    rng = random.Random(746)
+    for size, updates in itertools.product((0, 1, 31, 32, 33, 63, 64, 65, 100), (0, 1, 32, 67)):
+        yield {"op": "seq", "initial": list(range(size)), "updates": [rng.randrange(-100, 100) for _ in range(updates)]}
+        yield {
+            "op": "map",
+            "initial": [[str(i), i] for i in range(size)],
+            "updates": [[str(rng.randrange(150)), rng.randrange(-100, 100)] for _ in range(updates)],
+            "queries": ["0", "30", "32", "64", "100", "149", "absent"],
+        }
+    yield {
+        "op": "map",
+        "initial": [["a", 1], ["b", 2], ["a", 3]],
+        "updates": [["b", 4], ["é", 5]],
+        "queries": ["a", "b", "é", "c"],
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--probe", type=Path, required=True)
+    args = parser.parse_args()
+    requests = list(corpus())
+    proc = subprocess.run(
+        [str(args.probe.resolve())],
+        input="".join(json.dumps(r) + "\n" for r in requests),
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+    actual = [json.loads(line) for line in proc.stdout.splitlines()]
+    if len(actual) != len(requests):
+        raise AssertionError(f"Probe returned {len(actual)} responses for {len(requests)} requests")
+    differences = []
+    for i, (request, result) in enumerate(zip(requests, actual, strict=True)):
+        expected = oracle(request)
+        if result != expected:
+            differences.append((i, request, expected, result))
+    for diff in differences[:10]:
+        print(json.dumps(diff, ensure_ascii=False))
+    print(f"Native leaf differential: {len(requests)} requests, {len(differences)} mismatches")
+    return bool(differences)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

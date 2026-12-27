@@ -1,0 +1,8 @@
+//! Native components of the Aeon compiler, migrated and checked against Python.
+//! This crate is not yet a standalone compiler; see PARITY.md and PORTING.md.
+pub mod kind;
+pub mod location;
+pub mod multiplicity;
+pub mod name;
+pub mod persistent;
+pub mod scripts;

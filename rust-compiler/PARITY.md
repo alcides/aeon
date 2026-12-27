@@ -1,0 +1,74 @@
+# Aeon compiler migration parity contract
+
+## Scope and end state
+
+Standalone native Rust compiler (`aeon` executable and Rust compiler library),
+without Python in the compiler's runtime path. The Python compiler is the
+reference during migration, not an implementation hidden behind a Rust CLI.
+Do not remove the Python implementation, change packaging defaults, or claim
+replacement until parity is established and cutover explicitly reviewed.
+Preserve the existing public Python-facing workflow during the transition.
+Separate any permanent binding/API design from this port; do not silently
+remove the Python API. Native Python integrations and third-party synthesis
+backends are tracked separately and cannot count as native compiler coverage.
+
+Baseline: `bec02f84e8492746bb16374dd6a0e058bf59140e` (`master`, 2026-12-27).
+Existing #746 diagnostic-recovery work and Python dependency compatibility
+fixes are independent changes; re-characterize when updating this baseline.
+
+## Units of equivalence
+
+- Compiler CLI invocation: source bytes, arguments, stdin, working directory,
+  module/search paths, options and environment in; exit status, stdout, semantic
+  diagnostics (kind/message, source spans, ordering), generated artifacts out.
+- Module compilation: interface, linked imports, inferred/elaborated/core IR
+  (including binder identity, refinements, multiplicities and source locations),
+  cache behavior, trust and diagnostic results.
+- Verification: accepted/rejected/unknown, proof/VC obligations, counterexamples
+  (validate the witness rather than requiring identical solver model choices),
+  and resource limits. A skipped obligation must never count as a proof.
+- Lowering/evaluation: value, observable effects and error class; LLVM/other
+  compiler outputs tested by executing the supported target, not text similarity.
+- Intermediate native units: typed operation + arguments in, value or error
+  category out, using the Python implementations as independent oracle.
+
+Only checkout-specific absolute paths (canonicalized relative to fixture roots),
+wall-clock duration, incidental logging and nondeterministic solver witness
+selection (when independently validated against the same obligation) may differ.
+Do not normalize a change to inferred types, arithmetic, runtime outputs,
+trust, deadlines, diagnostic class or source position. Freeze seeds and solver
+versions when comparing; treat unknown and timeout separately from rejection.
+Do not turn unsupported input or a fallback into a successful Rust test.
+
+## First milestone: foundational values
+
+The JSON-lines `aeon-port-probe` is a test-only seam, **not** the compiler CLI.
+Its Python oracle directly calls the reference leaf modules. Compare every
+multiplicity pair including borrowing and `n`, canonical/noncanonical token
+spelling, rendering for all superscript/subscript mappings, identifiers with
+unbounded integer IDs and Python Unicode trimming, source positions, and
+persistent collection snapshot/update behavior. Also compare kinds (including
+arrow variance, source display and constructor kind building). The probe reports
+invalid token as a structured `ValueError` category (Python repr formatting of this leaf's
+invalid token is not compared; actual compiler diagnostic text is not waived).
+Names are UTF-8 strings; malformed UTF-8 and Python-only lone surrogate values
+are outside this leaf seam. Positions use `usize` for genuine nonnegative source
+coordinates; arbitrary synthetic negative coordinates are not compiler inputs.
+
+## Measurement and next phases
+
+`python3 rust-compiler/tests/differential.py --probe rust-compiler/target/debug/aeon-port-probe`
+compares both implementations and reports input and mismatch counts; no source
+runtime substitution inside the Rust probe. CI runs this plus Cargo tests,
+format/build/clippy. Add a differential corpus for each new phase before shifting
+production responsibility. Include malformed input, negative integers, large
+integers, Unicode, ghost/refinement cases, recursion, borrowing, typeclasses,
+imports, proof and synthesis holes, and real project examples. Use the existing
+pytest tests and `.ae` examples as input corpora, not just translated assertions.
+
+Sequence: foundational values → full core/surface AST and parser → binding,
+imports, desugar/elaboration/lowering → type inference, ownership/termination →
+SMT/Horn/reflection and proof traces → linking/artifacts and code generation →
+CLI, LSP and integrations → native cutover with complete differential evidence.
+Keep feature-by-feature coverage and failure counts in `PORTING.md` (including
+unported features). Do not cut over or delete the reference early.
