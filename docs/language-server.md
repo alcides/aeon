@@ -37,6 +37,15 @@ or from runtime samples. Cached solver results preserve their original status
 and reason. Syntax errors and document edits clear current proof evidence;
 last-good type information may remain available while editing.
 
+When core type checking raises an error in a top-level definition, the compiler
+recovers at the next definition to report further errors in the same run. It
+stops checking the failed body, keeps its declared signature in scope to avoid
+undefined-name cascades, and does not reflect its implementation. This is a
+best-effort diagnostic pass on a rejected program, not a proof: its partial
+verification results are not published as proof evidence, and the original
+error still prevents execution. The ordinary checking path for valid programs
+and the reporting of multiple failed refinement obligations are unchanged.
+
 ## Native boundaries and runtime verification
 
 ```aeon
