@@ -1,7 +1,7 @@
 //! Kinding, including contravariant domains and covariant codomains.
 use std::fmt;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Kind {
     Base,
     Star,

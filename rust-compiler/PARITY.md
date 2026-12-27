@@ -72,3 +72,28 @@ SMT/Horn/reflection and proof traces → linking/artifacts and code generation �
 CLI, LSP and integrations → native cutover with complete differential evidence.
 Keep feature-by-feature coverage and failure counts in `PORTING.md` (including
 unported features). Do not cut over or delete the reference early.
+
+## Core AST and parser characterization
+
+The AST test adapter accepts a typed, tree-shaped wire solely for the test seam,
+not an artifact format. Serialize the independently constructed source objects
+and compare their fields, including locations, raw literal bits and companion
+metadata. Preserve the source comparison separately from a consistent
+structural Eq/Hash. Data sharing during immutable liquid substitution is tested
+natively; full Python object identity, mutable renaming, caches and runtime
+objects require separate characterization. Source holes without a location and
+nondeterministic object-address repr are explicitly identified; rendering of
+these unstable addresses is not compared at this seam. Constructor shape checks
+are limited to well-formed typed ASTs and actual source assertion cases.
+
+For the native surface parser, reuse `tests/parser_locations_test.py` (nested
+span `(1 + 2) *\n  3`, precedence and associativity), attached versus spaced
+method/anonymous-constructor dots (`f 1.toString`, `f .Ctor`, qualified names),
+and `tests/syntax_diagnostics_test.py` (EOF trailing newlines, comments, tabs,
+imported locations). Additional coordinate control was characterized against Python:
+`def x:String := "é😀" +;` produces `UnexpectedToken`, line 1 column 23 (scalar
+offset 22); `syntax_diagnostic` span (1,23)–(1,24) and message
+``Expected an expression after `+`, but found `;`.`` (semicolon UTF-16 offset
+23, UTF-8 byte offset 26). Compare reference scalar source positions and test
+LSP encoding conversion separately; UTF-8 bytes and UTF-16 code units are not
+source column numbers. No span-normalization shortcut.

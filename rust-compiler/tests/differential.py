@@ -21,6 +21,7 @@ from aeon.utils.location import FileLocation, SynthesizedLocation  # noqa: E402
 from aeon.utils.name import FreshCounter, Name  # noqa: E402
 from aeon.utils.persistent import PersistentMap, PersistentSequence  # noqa: E402
 from aeon.utils.superscripts import subscript, superscript  # noqa: E402
+import ast_differential  # noqa: E402
 
 
 def kind(value):
@@ -34,6 +35,8 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "ast":
+        return ast_differential.oracle(r)
     if op in ("add", "mul", "parse"):
         try:
             if op == "parse":
@@ -129,7 +132,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", type=Path, required=True)
     args = parser.parse_args()
-    requests = list(corpus())
+    requests = list(corpus()) + list(ast_differential.corpus())
     proc = subprocess.run(
         [str(args.probe.resolve())],
         input="".join(json.dumps(r) + "\n" for r in requests),
@@ -148,7 +151,7 @@ def main():
             differences.append((i, request, expected, result))
     for diff in differences[:10]:
         print(json.dumps(diff, ensure_ascii=False))
-    print(f"Native leaf differential: {len(requests)} requests, {len(differences)} mismatches")
+    print(f"Native differential: {len(requests)} requests, {len(differences)} mismatches")
     return bool(differences)
 
 

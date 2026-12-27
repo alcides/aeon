@@ -4,9 +4,11 @@ use crate::scripts::superscript;
 use num_bigint::BigInt;
 use std::{cmp::Ordering, fmt};
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Name {
+    #[serde(deserialize_with = "deserialize_name_text")]
     text: String,
+    #[serde(with = "crate::decimal")]
     id: BigInt,
 }
 
@@ -55,4 +57,9 @@ impl FreshCounter {
         self.0 += 1;
         self.0.clone()
     }
+}
+
+fn deserialize_name_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = <String as serde::Deserialize>::deserialize(d)?;
+    Ok(Name::new(&text, 0).text)
 }

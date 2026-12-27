@@ -1,4 +1,7 @@
 //! Test-only JSON-lines seam; no source-language delegation or fallback.
+#[path = "port_probe/ast_probe.rs"]
+mod ast_probe;
+
 use aeon_compiler::{
     kind::Kind,
     location::{Location, Position},
@@ -32,6 +35,9 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    Ast {
+        request: ast_probe::AstRequest,
+    },
     Parse {
         token: String,
     },
@@ -112,6 +118,7 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::Ast { request } => request.run(),
         Request::Parse { token } => mult_result(token.parse()),
         Request::Add { a, b } => binary(&a, &b, Multiplicity::combine_usage),
         Request::Mul { a, b } => binary(&a, &b, Multiplicity::scale_usage),

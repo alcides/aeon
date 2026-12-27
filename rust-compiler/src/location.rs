@@ -1,5 +1,5 @@
 //! Source coordinates and synthesized origins, kept separate.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Position {
     pub line: usize,
     pub column: usize,
@@ -8,7 +8,7 @@ impl Position {
     pub const ZERO: Self = Self { line: 0, column: 0 };
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Location {
     File {
         file: String,

@@ -1,7 +1,7 @@
 //! Aeon's quantitative type theory semiring and non-semiring markers.
 use std::{fmt, str::FromStr};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Multiplicity {
     Zero,
     One,
