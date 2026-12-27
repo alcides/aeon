@@ -77,6 +77,28 @@ def encode(x):
     raise AssertionError(f"Unrecognized value {type(x)}")
 
 
+def binding_aliases(obj, before, after):
+    groups = {}
+
+    def walk(v, path):
+        if isinstance(v, Name):
+            if before < v.id <= after:
+                groups.setdefault(id(v), []).append(path)
+        elif isinstance(v, dict):
+            for i, (k, item) in enumerate(v.items()):
+                walk(k, f"{path}/{i}/0")
+                walk(item, f"{path}/{i}/1")
+        elif isinstance(v, (list, tuple)):
+            for i, item in enumerate(v):
+                walk(item, f"{path}/{i}")
+        elif is_dataclass(v):
+            for f in fields(v):
+                walk(getattr(v, f.name), f"{path}/{f.name}")
+
+    walk(obj, "")
+    return sorted(sorted(paths) for paths in groups.values())
+
+
 def oracle(r):
     old = fresh_counter.counter
     fresh_counter.counter = 0
@@ -88,7 +110,22 @@ def oracle(r):
                 if domain == "program"
                 else mk_parser(domain, filename="test.ae")(r["source"])
             )
+            if r.get("bind", False):
+                before = fresh_counter.counter
+                from aeon.sugar.bind import bind_program, bind_sterm, bind_stype
+
+                incoming = [(text, Name(n["text"], int(n["id"]))) for text, n in r.get("incoming", [])]
+                try:
+                    p = (
+                        bind_program(p, incoming, expand_classes=False)
+                        if domain == "program"
+                        else (bind_sterm if domain == "expression" else bind_stype)(p, incoming)
+                    )
+                except AssertionError:
+                    return {"binding_error": "AssertionError", "fresh": str(fresh_counter.counter)}
             result = {"ast": encode(p)}
+            if r.get("bind", False):
+                result["aliases"] = binding_aliases(p, before, fresh_counter.counter)
         except (UnexpectedCharacters, UnexpectedToken) as exc:
             tok = getattr(exc, "token", None)
             expected = exc.expected if isinstance(exc, UnexpectedToken) else exc.allowed

@@ -285,3 +285,58 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   binder identity (including cache and rename behavior); then imports,
   desugaring, elaboration and lowering, before type/ownership/termination
   checking and SMT. Parser parity is not compiler parity.
+
+## Checkpoint 6 — native surface/core binding and live name scopes
+
+- `surface_bind.rs`: native term/type/program binding, including definition
+  and mutually recursive group pre-registration, inductive forward references,
+  per-inductive measure scopes, dependent QTT and instance binders, refinement
+  parameters before argument types, leading abstraction scopes for termination
+  metrics, match patterns, holes and decorator traversal. Preserve the source
+  distinction between binder identity and lookup by text (even for an already
+  assigned incoming ID); type declarations for builtins take canonical ID 0.
+  Scope and fresh-allocation order, preserved and reset span fields, and
+  expression/type/program error shapes are compared to the reference.
+  `bind_expanded_program` deliberately implements `expand_classes=False`;
+  actual typeclass expansion is outstanding.
+- `core_bind.rs`: type, liquid and term binding, including predicate scopes,
+  Horn argument sorts, recursive metrics, and post-binding mutual companion
+  reconstruction. Native context entry binding mirrors both core and surface
+  versions including constructor/formal sorts and core builtin reinjection.
+  Source-unsupported existential/invalid liquid nodes and unsupported
+  elaboration AST shapes reject rather than progressing to verification.
+- `name.rs` now shares immutable name allocations across clones, with
+  structural equality/hash unchanged and explicit pointer identity separate.
+  Surface differential traces compare the complete partition of newly
+  minted name occurrences by field path (source actual object identity vs
+  Rust allocation identity). No serialized value-only stand-in for these
+  fresh binder references. Existing parse/global builtin object aliases are
+  not measured by this partition.
+- `bindings.rs`: native shared mutable binder/name handles and persistent
+  scope snapshots, separate raw list mutation, exact first-binding core
+  lookup, latest textual elaboration lookup/method resolution, live types,
+  name mutation/replace epoch invalidation of cached prefix hits and deferred
+  suffix insertion. The context differential corpus includes the #723
+  warmed-cache regression, structure edits, independent and shared name
+  cells, refinement exclusion and 120 generated mutation traces. Type
+  checking and elaboration are not yet integrated with this layer. In
+  particular the bound AST stores immutable Name values (not mutable
+  context handles), so arbitrary later AST name mutations, full context
+  metadata/trust/kinding, constructor registries/instances and artifact
+  persistence remain outstanding. Raw invalid mutation inputs and full
+  assertion diagnostic prose are not covered. No performance claim.
+- Independent comparisons: **4,831 added requests, zero differences**:
+  1,425 surface parse/bind, 1,562 core parse/bind, 1,671 constructed core
+  bind/companion, 121 context mutation traces (including repeated lookups),
+  and 52 context/term binding requests. Aggregate **15,844 differential
+  requests; zero mismatches**. 30 Rust tests, Cargo build/fmt/Clippy and 71
+  focused existing Python tests (indexed bindings, snapshots/linking,
+  scopes, decreasing metrics, mutual recursion and parser types/locations)
+  passed. The native mutual binding probe works without Python on PATH.
+  Python compiler/default entrypoint are unchanged. The previous checkpoint's
+  Rust and Docs workflows passed; its independent Python full-suite and
+  rl_mcts jobs failed. No full compiler parity or cutover is claimed.
+- Next: migrate surface AST analysis/equality/substitutions and typeclass
+  expansion, then imports/resolution/desugaring and elaboration/lowering.
+  As more compiler phases use contexts, complete the registry/instance/trust
+  fields and validate the cross-phase alias behavior on real programs.

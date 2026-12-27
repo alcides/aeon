@@ -9,6 +9,22 @@ use serde_json::{Value, json};
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AstRequest {
+    BindCoreTerm {
+        value: Term,
+        incoming: Vec<(String, Name)>,
+        populate: bool,
+    },
+    BindCoreType {
+        value: Type,
+        incoming: Vec<(String, Name)>,
+    },
+    BindCoreLiquid {
+        value: Liquid,
+        incoming: Vec<(String, Name)>,
+    },
+    PopulateMutual {
+        value: Term,
+    },
     SubstituteLiquid {
         value: Liquid,
         replacement: Liquid,
@@ -45,7 +61,52 @@ fn err(error: AstError) -> Value {
 }
 impl AstRequest {
     pub fn run(self) -> Value {
+        use aeon_compiler::{core_bind, surface_bind::Renamings};
+        let mut fresh = FreshCounter::default();
         match self {
+            Self::BindCoreTerm {
+                value,
+                incoming,
+                populate,
+            } => {
+                if !value.valid() {
+                    return json!({"binding_error":"AssertionError","fresh":"0"});
+                }
+                match core_bind::bind_term(&value, &Renamings::from_entries(incoming), &mut fresh) {
+                    Ok(t) => {
+                        json!({"ast":if populate {core_bind::populate_mutual_companions(&t)} else {t},"fresh":fresh.count().to_string()})
+                    }
+                    Err(_) => {
+                        json!({"binding_error":"AssertionError","fresh":fresh.count().to_string()})
+                    }
+                }
+            }
+            Self::BindCoreType { value, incoming } => {
+                if !value.valid() {
+                    return json!({"binding_error":"AssertionError","fresh":"0"});
+                }
+                match core_bind::bind_type(&value, &Renamings::from_entries(incoming), &mut fresh) {
+                    Ok(t) => json!({"ast":t,"fresh":fresh.count().to_string()}),
+                    Err(_) => {
+                        json!({"binding_error":"AssertionError","fresh":fresh.count().to_string()})
+                    }
+                }
+            }
+            Self::BindCoreLiquid { value, incoming } => {
+                if !value.valid() {
+                    return json!({"binding_error":"AssertionError","fresh":"0"});
+                }
+                match core_bind::bind_liquid(&value, &Renamings::from_entries(incoming), &mut fresh)
+                {
+                    Ok(t) => json!({"ast":t,"fresh":fresh.count().to_string()}),
+                    Err(_) => {
+                        json!({"binding_error":"AssertionError","fresh":fresh.count().to_string()})
+                    }
+                }
+            }
+            Self::PopulateMutual { value } => {
+                json!({"ast":core_bind::populate_mutual_companions(&value)})
+            }
             Self::SubstituteLiquid {
                 value,
                 replacement,

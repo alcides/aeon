@@ -158,3 +158,52 @@ nodes and arbitrary runtime objects still require characterization. Explicit
 resource and unsupported-scalar boundaries do not count as matched source
 acceptance/rejection. In particular a missing proof fact must not be accepted
 as a valid proof. Keep full compiler semantic/verification gates.
+
+## Binding and scope-identity seams
+
+Compare actual source → parse → bind for both semantic surface ASTs and core
+syntax. At the surface-program boundary call the reference
+`bind_program(..., expand_classes=False)` and the corresponding native
+`bind_expanded_program`: typeclass expansion itself is a separate, not-yet
+ported step. Compare declarations, all names and their IDs, kind/multiplicity
+and metadata fields, source vs synthesized spans, and the final allocation
+counter. In the surface seam also compare partitions of node-field paths
+that refer to the **same newly allocated Name object** (IDs minted by the
+binder, not all unrelated parser/global builtin identities). The native
+name value shares an immutable allocation; structural equality and hashing
+remain value-based. A forward reference in a mutual group must point to the
+same prebound sibling identity, not merely a name with plausible spelling.
+Test lexical shadowing, dependent argument/refinement scopes and decreasing
+metrics (including scopes in leading lambdas), predicate parameters before
+argument types, inductive forward references and constructor-scoped measures.
+
+The core seam compares source parsing plus binding, as well as typed fixture
+binding for nodes not emitted by source parsing (liquid predicates/Horn
+arguments, recursive companion metadata). Explicit rejected shapes remain
+rejected: unliquefiable/missing refinements, unsupported existential at this
+binding boundary, and unsupported elaboration-only terms. Binding does not
+verify types or proofs. The core binding phase clears old mutual companions
+and the subsequent explicit population phase reconstructs sibling signatures,
+parameters, metrics and bodies, matching the source.
+
+Binding contexts have a separate executable mutation seam: both real source
+contexts and native scopes use first exact (text, id) lookup for core, share
+binder/name handles, preserve live type edits, distinguish replacing one
+binder's name from mutating a name shared by multiple binders, invalidate
+warmed positive caches when an earlier binder's name changes, and snapshot
+the list structure on extension. Compare query results and alias identity
+checks after ordered mutation traces, including the #723 regression.
+Elaboration lookup is newest matching text, not core lookup. Compare
+core/surface context entry binding plus an actual term, including builtin
+declarations, type variables, constructor arguments and predicate sorts,
+and distinct admissible uninterpreted binder shapes.
+
+Native mutable handles are confined to scope entries; the bound AST
+currently carries immutable shared Name values. Mutable object graph
+identity beyond introduced binding names, propagation of arbitrary later
+AST name edits through a shared name cell, raw invalid input field mutation,
+trusted-name sets, constructor registries/instances and persistence codec
+rebuilds are not yet full parity; do not treat these seams as proof of
+elaboration or typechecking completeness. Test probe records explicit source
+assertion categories, not full Python assertion prose. Full semantic
+diagnostics and resource limits remain separate requirements.

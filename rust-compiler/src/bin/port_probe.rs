@@ -1,6 +1,12 @@
 //! Test-only JSON-lines seam; no source-language delegation or fallback.
 #[path = "port_probe/ast_probe.rs"]
 mod ast_probe;
+#[path = "port_probe/context_bind_probe.rs"]
+mod context_bind_probe;
+#[path = "port_probe/context_probe.rs"]
+mod context_probe;
+#[path = "port_probe/name_graph.rs"]
+mod name_graph;
 
 use aeon_compiler::{
     kind::Kind,
@@ -35,9 +41,19 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    BindContext {
+        domain: String,
+        entries: Vec<context_bind_probe::Entry>,
+        source: String,
+    },
+    BindingContext {
+        steps: Vec<context_probe::Op>,
+    },
     ParseSurfaceAst {
         source: String,
         domain: Option<String>,
+        bind: Option<bool>,
+        incoming: Option<Vec<(String, Name)>>,
     },
     ParseSurface {
         source: String,
@@ -48,6 +64,8 @@ enum Request {
     ParseCore {
         domain: String,
         source: String,
+        bind: Option<bool>,
+        incoming: Option<Vec<(String, Name)>>,
     },
     Ast {
         request: ast_probe::AstRequest,
@@ -132,10 +150,21 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::BindContext {
+            domain,
+            entries,
+            source,
+        } => context_bind_probe::run(&domain, entries, &source)?,
+        Request::BindingContext { steps } => context_probe::run(steps)?,
         Request::ProofLayout { source } => {
             json!({"value":aeon_compiler::proof_layout::expand(&source)})
         }
-        Request::ParseSurfaceAst { source, domain } => {
+        Request::ParseSurfaceAst {
+            source,
+            domain,
+            bind,
+            incoming,
+        } => {
             use aeon_compiler::surface_parser::SurfaceStart;
             use aeon_compiler::surface_transform::{
                 SurfaceError, parse_expression, parse_program, parse_type,
@@ -147,19 +176,51 @@ fn execute(request: Request) -> Result<Value, String> {
                 "type" => SurfaceStart::Type,
                 _ => return Err("unknown surface start".into()),
             };
+            use aeon_compiler::surface_bind::{self, Renamings};
+            let scope = Renamings::from_entries(incoming.unwrap_or_default());
+            let mut bind_result = None;
             let result = match start {
-                SurfaceStart::Program => {
-                    parse_program(&source, "test.ae", &mut fresh).map(|p| json!(p))
-                }
+                SurfaceStart::Program => parse_program(&source, "test.ae", &mut fresh).map(|p| {
+                    if bind.unwrap_or(false) {
+                        let before = fresh.count().clone();
+                        bind_result = Some(surface_bind::bind_expanded_program(&p, &scope, &mut fresh).map(|p| {
+                            json!({"ast":p,"aliases":name_graph::encode(&p,&before,fresh.count())})
+                        }));
+                    }
+                    json!(p)
+                }),
                 SurfaceStart::Expression => {
-                    parse_expression(&source, "test.ae", &mut fresh).map(|p| json!(p))
+                    parse_expression(&source, "test.ae", &mut fresh).map(|p| {
+                        if bind.unwrap_or(false) {
+                            let before = fresh.count().clone();
+                        bind_result = Some(surface_bind::bind_term(&p, &scope, &mut fresh).map(|p| {
+                            json!({"ast":p,"aliases":name_graph::encode(&p,&before,fresh.count())})
+                        }));
+                        }
+                        json!(p)
+                    })
                 }
-                SurfaceStart::Type => parse_type(&source, "test.ae", &mut fresh).map(|p| json!(p)),
+                SurfaceStart::Type => parse_type(&source, "test.ae", &mut fresh).map(|p| {
+                    if bind.unwrap_or(false) {
+                        let before = fresh.count().clone();
+                        bind_result = Some(surface_bind::bind_type(&p, &scope, &mut fresh).map(|p| {
+                            json!({"ast":p,"aliases":name_graph::encode(&p,&before,fresh.count())})
+                        }));
+                    }
+                    json!(p)
+                }),
             };
             // The test seam exposes allocation count without mutating production state.
             let count = fresh.count().to_string();
             match result {
-                Ok(p) => json!({"ast":p,"fresh":count}),
+                Ok(p) => match bind_result {
+                    Some(Ok(mut bound)) => {
+                        bound["fresh"] = json!(count);
+                        bound
+                    }
+                    Some(Err(_)) => json!({"binding_error":"AssertionError","fresh":count}),
+                    None => json!({"ast":p,"fresh":count}),
+                },
                 Err(SurfaceError::Semantic(e)) => json!({"semantic":e,"fresh":count}),
                 Err(SurfaceError::Syntax(error)) => {
                     let diagnostic = aeon_compiler::surface_parser::syntax_diagnostic_for(
@@ -182,15 +243,38 @@ fn execute(request: Request) -> Result<Value, String> {
                 }
             }
         }
-        Request::ParseCore { domain, source } => match domain.as_str() {
-            "term" => aeon_compiler::core_parser::parse_term(&source)
-                .map(|ast| json!({"ast":ast}))
-                .unwrap_or_else(|e| json!({"error":e})),
-            "type" => aeon_compiler::core_parser::parse_type(&source)
-                .map(|ast| json!({"ast":ast}))
-                .unwrap_or_else(|e| json!({"error":e})),
-            _ => return Err("Unknown parser domain".into()),
-        },
+        Request::ParseCore {
+            domain,
+            source,
+            bind,
+            incoming,
+        } => {
+            use aeon_compiler::{core_bind, core_parser, surface_bind::Renamings};
+            let scope = Renamings::from_entries(incoming.unwrap_or_default());
+            let mut fresh = FreshCounter::default();
+            let bind = bind.unwrap_or(false);
+            match domain.as_str() {
+                "term" => core_parser::parse_term(&source).map(|ast| {
+                    if bind {
+                        let result = core_bind::bind_term(&ast, &scope, &mut fresh);
+                        match result {
+                            Ok(value) => json!({"ast":value,"fresh":fresh.count().to_string()}),
+                            Err(_) => json!({"binding_error":"AssertionError","fresh":fresh.count().to_string()}),
+                        }
+                    } else { json!({"ast":ast}) }
+                }).unwrap_or_else(|e| json!({"error":e})),
+                "type" => core_parser::parse_type(&source).map(|ast| {
+                    if bind {
+                        let result = core_bind::bind_type(&ast, &scope, &mut fresh);
+                        match result {
+                            Ok(value) => json!({"ast":value,"fresh":fresh.count().to_string()}),
+                            Err(_) => json!({"binding_error":"AssertionError","fresh":fresh.count().to_string()}),
+                        }
+                    } else { json!({"ast":ast}) }
+                }).unwrap_or_else(|e| json!({"error":e})),
+                _ => return Err("Unknown parser domain".into()),
+            }
+        }
         Request::Ast { request } => request.run(),
         Request::Parse { token } => mult_result(token.parse()),
         Request::Add { a, b } => binary(&a, &b, Multiplicity::combine_usage),

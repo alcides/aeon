@@ -19,6 +19,21 @@ def oracle(r):
     domain = r["domain"]
     try:
         ast = (parse_term if domain == "term" else parse_type)(r["source"])
+        if r.get("bind", False):
+            from aeon.core.bind import bind_term, bind_type
+            from aeon.utils.name import Name, fresh_counter
+
+            old = fresh_counter.counter
+            fresh_counter.counter = 0
+            try:
+                incoming = [(text, Name(n["text"], int(n["id"]))) for text, n in r.get("incoming", [])]
+                try:
+                    bound = (bind_term if domain == "term" else bind_type)(ast, incoming)
+                    return {"ast": encode(domain, bound), "fresh": str(fresh_counter.counter)}
+                except AssertionError:
+                    return {"binding_error": "AssertionError", "fresh": str(fresh_counter.counter)}
+            finally:
+                fresh_counter.counter = old
         return {"ast": encode(domain, ast)}
     except (UnexpectedCharacters, UnexpectedToken) as exc:
         token = getattr(exc, "token", None)

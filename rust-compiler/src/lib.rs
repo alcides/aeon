@@ -17,3 +17,9 @@ pub mod surface_parser;
 
 pub mod surface_ast;
 pub mod surface_transform;
+
+pub mod surface_bind;
+
+pub mod core_bind;
+
+pub mod bindings;

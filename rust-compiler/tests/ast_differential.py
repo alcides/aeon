@@ -280,6 +280,25 @@ def attempt(f):
 def oracle(r):
     r = r["request"]
     codec = r["kind"]
+    if codec in ("bind_core_term", "bind_core_type", "bind_core_liquid", "populate_mutual"):
+        from aeon.core.bind import bind_term, bind_type, bind_lq, populate_mutual_companions
+
+        before = fresh_counter.counter
+        fresh_counter.counter = 0
+        try:
+            if codec == "populate_mutual":
+                return {"ast": encode("term", populate_mutual_companions(decode("term", r["value"])))}
+            domain = codec.removeprefix("bind_core_")
+            val = decode(domain, r["value"])
+            incoming = [(text, decode("name", name)) for text, name in r["incoming"]]
+            result = {"term": bind_term, "type": bind_type, "liquid": bind_lq}[domain](val, incoming)
+            if r.get("populate", False):
+                result = populate_mutual_companions(result)
+            return {"ast": encode(domain, result), "fresh": str(fresh_counter.counter)}
+        except AssertionError:
+            return {"binding_error": "AssertionError", "fresh": str(fresh_counter.counter)}
+        finally:
+            fresh_counter.counter = before
     if codec in ("substitute_liquid", "apply_predicate", "substitute_predicate"):
         before = fresh_counter.counter
         fresh_counter.counter = 0

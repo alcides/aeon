@@ -25,6 +25,8 @@ import ast_differential  # noqa: E402
 import parser_differential  # noqa: E402
 import surface_differential  # noqa: E402
 import surface_ast_differential  # noqa: E402
+import binding_differential  # noqa: E402
+import context_differential  # noqa: E402
 
 
 def kind(value):
@@ -38,6 +40,10 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "bind_context":
+        return context_differential.bind_oracle(r)
+    if op == "binding_context":
+        return context_differential.oracle(r)
     if op == "parse_surface_ast":
         return surface_ast_differential.oracle(r)
     if op in ("parse_surface", "proof_layout"):
@@ -147,6 +153,9 @@ def main():
         + list(parser_differential.corpus())
         + list(surface_differential.corpus())
         + list(surface_ast_differential.corpus())
+        + list(binding_differential.corpus())
+        + list(context_differential.corpus())
+        + list(context_differential.bind_corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],
