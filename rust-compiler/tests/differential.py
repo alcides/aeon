@@ -22,6 +22,7 @@ from aeon.utils.name import FreshCounter, Name  # noqa: E402
 from aeon.utils.persistent import PersistentMap, PersistentSequence  # noqa: E402
 from aeon.utils.superscripts import subscript, superscript  # noqa: E402
 import ast_differential  # noqa: E402
+import parser_differential  # noqa: E402
 
 
 def kind(value):
@@ -35,6 +36,8 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "parse_core":
+        return parser_differential.oracle(r)
     if op == "ast":
         return ast_differential.oracle(r)
     if op in ("add", "mul", "parse"):
@@ -132,7 +135,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", type=Path, required=True)
     args = parser.parse_args()
-    requests = list(corpus()) + list(ast_differential.corpus())
+    requests = list(corpus()) + list(ast_differential.corpus()) + list(parser_differential.corpus())
     proc = subprocess.run(
         [str(args.probe.resolve())],
         input="".join(json.dumps(r) + "\n" for r in requests),

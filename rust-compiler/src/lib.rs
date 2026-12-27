@@ -9,3 +9,5 @@ pub mod scripts;
 
 pub mod ast;
 mod decimal;
+
+pub mod core_parser;

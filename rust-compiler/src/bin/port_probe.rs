@@ -35,6 +35,10 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    ParseCore {
+        domain: String,
+        source: String,
+    },
     Ast {
         request: ast_probe::AstRequest,
     },
@@ -118,6 +122,15 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::ParseCore { domain, source } => match domain.as_str() {
+            "term" => aeon_compiler::core_parser::parse_term(&source)
+                .map(|ast| json!({"ast":ast}))
+                .unwrap_or_else(|e| json!({"error":e})),
+            "type" => aeon_compiler::core_parser::parse_type(&source)
+                .map(|ast| json!({"ast":ast}))
+                .unwrap_or_else(|e| json!({"error":e})),
+            _ => return Err("Unknown parser domain".into()),
+        },
         Request::Ast { request } => request.run(),
         Request::Parse { token } => mult_result(token.parse()),
         Request::Add { a, b } => binary(&a, &b, Multiplicity::combine_usage),

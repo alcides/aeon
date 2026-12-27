@@ -84,6 +84,9 @@ pub struct Liquid {
 #[serde(tag = "tag", rename_all = "snake_case")]
 pub enum LiquidNode {
     Hole,
+    /// A source refinement parsed but not convertible to first-order liquid syntax.
+    /// This is deliberately invalid for checking, representing Python None.
+    Unliquefiable,
     Literal {
         literal: Literal,
     },
@@ -121,7 +124,7 @@ impl Liquid {
     pub fn source_eq(&self, other: &Self) -> bool {
         use LiquidNode::*;
         match (&*self.node, &*other.node) {
-            (Hole, Hole) => true,
+            (Hole, Hole) | (Unliquefiable, Unliquefiable) => true,
             (Literal { literal: a }, Literal { literal: b }) => a.liquid_source_eq(b),
             (Var { name: a }, Var { name: b }) | (Horn { name: a, .. }, Horn { name: b, .. }) => {
                 a == b
@@ -175,7 +178,7 @@ impl Liquid {
             }
         };
         let result = match &*self.node {
-            LiquidNode::Hole => return Err(AstError::AssertionError),
+            LiquidNode::Hole | LiquidNode::Unliquefiable => return Err(AstError::AssertionError),
             LiquidNode::Literal { .. } => self.clone(),
             LiquidNode::Var { name } => {
                 if name == target {
@@ -219,7 +222,9 @@ impl Liquid {
         Ok(result)
     }
     pub fn valid(&self) -> bool {
-        if self.loc.is_none() && !matches!(*self.node, LiquidNode::Hole) {
+        if matches!(*self.node, LiquidNode::Unliquefiable)
+            || (self.loc.is_none() && !matches!(*self.node, LiquidNode::Hole))
+        {
             return false;
         }
         match &*self.node {
@@ -318,6 +323,7 @@ impl fmt::Display for Predicate {
 impl fmt::Display for Liquid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &*self.node {
+            LiquidNode::Unliquefiable => f.write_str("None"),
             LiquidNode::Hole => f.write_str("<liquid hole>"), // source default repr has object address, not semantic text
             LiquidNode::Literal {
                 literal: Literal::Unit,

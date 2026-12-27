@@ -230,6 +230,8 @@ def decode(codec, d):
 
 
 def encode(codec, x):
+    if codec == "liquid" and x is None:
+        return {"node": {"tag": "unliquefiable"}, "loc": None}
     if codec in SCHEMAS:
         loc = encode_location(getattr(x, "loc", None))
         if codec == "liquid" and type(x) is L.LiquidHole:

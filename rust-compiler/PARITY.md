@@ -97,3 +97,19 @@ offset 22); `syntax_diagnostic` span (1,23)–(1,24) and message
 23, UTF-8 byte offset 26). Compare reference scalar source positions and test
 LSP encoding conversion separately; UTF-8 bytes and UTF-16 code units are not
 source column numbers. No span-normalization shortcut.
+
+## Native core source parser seam
+
+For `aeon/core/aeon_core.lark`, compare `parse_term` / `parse_type` on source
+strings using a native Rust contextual lexer, LALR interpreter and AST actions.
+The checked-in static tables are deterministic exports of the existing grammar;
+Python is only a development generator and independent test oracle, not a
+runtime dependency. Compare complete AST values including synthesized locations
+(the existing core parser does not populate file spans), or raw failure class,
+expected token types, offending token text/type and scalar coordinates. No
+surrogate-only strings or resource-bound overflows are silently accepted: those
+return distinct unsupported/resource categories and are tracked as outstanding
+parity, not matched source failures. Native `Unliquefiable` is a representation
+of the source parser's `None` refinement, never verified as a valid predicate.
+Full exception text, compiler surface AST spans and syntax diagnostic prose
+remain required at the appropriate surface/compiler boundaries.

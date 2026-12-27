@@ -19,6 +19,7 @@ metrics. The pipeline and public observables define completion.
 | `utils/name.py` | `src/name.rs` | Native immutable name value, rendering, equality, id ordering, fresh counter; shared mutable binder identity and rename invalidation pending |
 | `utils/persistent.py` | `src/persistent.rs` | Native persistent ordered containers, immutable snapshots; serialization compatibility and shared mutable values need integration |
 | `core/types.py`, `core/liquid.py`, `core/terms.py`, liquid substitution and predicates | `src/ast.rs`, typed test adapter | All declared core syntax variants represented; primitive literal AST, type helpers, source comparison and liquid/predicate substitution differential-tested. Native parser, shared binder renaming, runtime-object values, synthesis extensions and other substitutions pending |
+| `core/aeon_core.lark`, `core/parser.py`, parser-facing term-to-liquid helpers | `src/core_parser.rs`, `src/generated/core_tables.json` | Native core expression/type parsing and contextual lexer; differential 1,562 requests. Surface parser and registry-driven reflection remain separate |
 | Surface AST, grammar, parser | — | Pending |
 | Binding, desugaring, elaboration and lowering | — | Pending |
 | Type checking, refinement verification, proofs, ownership/termination | — | Pending |
@@ -109,3 +110,53 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   must preserve raw core error positions (e.g. `let x = 1` reports EOF at
   line 1 column 9, offset 8), distinct from surface `syntax_diagnostic` insertion
   positions. Also verified the actual Unicode surface error described in PARITY.
+
+## Checkpoint 3 — native core source parser
+
+- `parse_term` and `parse_type` are native Rust entrypoints for the existing
+  **core** grammar (`aeon/core/aeon_core.lark`), not the separate `.ae` surface
+  program grammar. Checked-in deterministic LALR state tables preserve the
+  source grammar's conflict resolution, contextual terminal order and keyword
+  remapping. Development-only `tools/generate_core_tables.py` exports them
+  from the frozen Lark grammar; the runtime Rust lexer, state stack, bounded
+  CST arena and semantic actions do not call Python. CI verifies the tables
+  and regex-terminal assumptions against the source grammar before building.
+- Native semantic actions construct typed Rust core nodes (including curried
+  operators, the reference's right-recursive core arithmetic, signed floats,
+  dependent/refinement types, kinds and lambda/let/rec/type applications).
+  Parser-facing term substitution, beta/let inlining and conversion to liquid
+  syntax support empty-registry refinement parsing. The source sometimes
+  successfully parses a refinement whose conversion gives Python `None`;
+  Rust records an explicit `Unliquefiable` node, invalid for checking, rather
+  than accepting it as a valid liquid proposition. Registry-driven datatype
+  eliminator reflection and the full substitution passes remain to be ported.
+- Native lexing reproduces priority-sensitive signed floats, comments, operator
+  identifiers and contextual keyword recognition. Primitive string escapes
+  include named Unicode characters via pinned Unicode 15 names (Python 3.12
+  reference); lone surrogate escapes cannot be represented in Rust's UTF-8
+  `String` and report `UnsupportedScalar` rather than silently changing the
+  value. Full parity for surrogate-containing runtime strings is outstanding.
+  Explicit resource limits (16,384 LR stack states, 512 semantic/inline depth)
+  report `ResourceLimit`, not a successful parse or syntax rejection; revisit
+  these when moving to the full grammar and downstream iterative transforms.
+- Independent differential input is the actual source string. Compare full AST
+  wire output of Python Lark vs native Rust, or raw `UnexpectedToken`,
+  `UnexpectedCharacters`, `VisitError` category, token kind/text, expected
+  terminals and scalar line/column/offset (core raw EOF uses the last token's
+  start). Source core AST uses synthesized default locations; surface parser
+  must independently preserve real spans and editor diagnostics. Error-message
+  prose from raw transformer exceptions remains a later diagnostic gate.
+- Verification: **8,746 total differential requests, zero mismatches**. New
+  parser seam: 1,562 requests (1,530 distinct domain/source combinations), 895
+  accepted, 609 UnexpectedToken, 53 UnexpectedCharacters, 5 VisitError. Reused
+  138 distinct constant source strings in tests importing the core parser,
+  plus precedence, malformed input, lexer priority, Unicode, generated nested
+  expressions and 600 deterministic token-level noise controls. No Python in Cargo runtime. 16 native tests (6
+  new parser tests), build, fmt and Clippy passed. Focused existing Python
+  backend/typevars/parser types/wellformed/parser locations: 49 passed.
+  Repository-wide pre-commit passed after formatting.
+- Next: migrate **surface AST** and the full surface program grammar, including
+  postlexing (method/constructor dot distinction), actual source-span fields,
+  declarations, inductives/typeclasses, imports and proof syntax. Reuse the
+  fixture controls listed in PARITY.md, existing `.ae` example corpus and
+  source diagnostic tests. No end-to-end Rust compilation yet.
