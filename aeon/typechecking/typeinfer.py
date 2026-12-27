@@ -1408,7 +1408,23 @@ def _check_recursor_branch(
     return c
 
 
-def check(ctx: TypingContext, t: Term, ty: Type) -> Constraint:
+def _check_definition_tail(
+    ctx: TypingContext, term: Term, ty: Type, errors: list[CoreTypeCheckingError] | None
+) -> Constraint:
+    # Recovery follows only the top-level Rec continuation, never the body of
+    # a definition. A failure in the final expression is recorded once too.
+    if errors is None:
+        return check(ctx, term, ty)
+    try:
+        return check(ctx, term, ty, _definition_errors=errors)
+    except CoreTypeCheckingError as error:
+        errors.append(error)
+        return ctrue
+
+
+def check(
+    ctx: TypingContext, t: Term, ty: Type, *, _definition_errors: list[CoreTypeCheckingError] | None = None
+) -> Constraint:
     try:
         assert wellformed(ctx, ty)
     except AssertionError:
@@ -1442,7 +1458,7 @@ def check(ctx: TypingContext, t: Term, ty: Type) -> Constraint:
             if var_name in ctx.trusted_names:
                 t1 = fresh(ctx, var_type)
                 trusted_ctx: TypingContext = ctx.with_var(var_name, t1)
-                c2 = check(trusted_ctx, body, ty)
+                c2 = _check_definition_tail(trusted_ctx, body, ty, _definition_errors)
                 return implication_constraint(var_name, t1, c2, body.loc, keep_refinements=True)
             has_metric = bool(t.decreasing_by)
             # See the ``synth`` Rec arm: a ``mutual`` group's inductive hypothesis
@@ -1462,14 +1478,25 @@ def check(ctx: TypingContext, t: Term, ty: Type) -> Constraint:
             comp_types: list[tuple[Name, Type]] = [(c.name, fresh(ctx, c.type)) for c in t.companions]
             for cname, ctype in comp_types:
                 rec_ctx = rec_ctx.with_var(cname, ctype if group_has_metric else _erase_return_refinement(ctype))
-            with _checking_reflected_result(var_name, var_type):
-                c1 = check(rec_ctx, var_value, var_type)
             nrctx: TypingContext = ctx.with_var(var_name, t1)
+            try:
+                with _checking_reflected_result(var_name, var_type):
+                    c1 = check(rec_ctx, var_value, var_type)
+            except CoreTypeCheckingError as error:
+                if _definition_errors is None:
+                    raise
+                _definition_errors.append(error)
+                # Keep the declared signature in scope to avoid undefined-name
+                # cascades. Do not reflect the failed implementation or generate
+                # further obligations for it. This is diagnostic-only recovery:
+                # the original error still prevents compilation/execution.
+                c2 = _check_definition_tail(nrctx, body, ty, _definition_errors)
+                return implication_constraint(var_name, t1, c2, body.loc, keep_refinements=True)
             # Termination obligations (incl. cross-function calls) need siblings.
             term_ctx: TypingContext = nrctx
             for cname, ctype in comp_types:
                 term_ctx = term_ctx.with_var(cname, ctype)
-            c2 = check(nrctx, body, ty)
+            c2 = _check_definition_tail(nrctx, body, ty, _definition_errors)
             reflected_impl = _reflected_impl_for(
                 var_name,
                 t1,
@@ -1662,10 +1689,30 @@ def constraint_to_parts(
                     yield prepared, goal_loc
 
 
+def _constraint_errors(ctx: TypingContext, term: Term, expected_type: Type, constraint: Constraint) -> list[AeonError]:
+    if entailment(ctx, constraint):
+        return []
+    full_constraint = entailment_context(ctx, constraint)
+    errors: list[AeonError] = [
+        LiquidTypeCheckingFailedRelation(ctx, term, expected_type, vc, loc)
+        for vc, loc in constraint_to_parts(full_constraint, ctx)
+    ]
+    if not errors:
+        # Reject the program even if splitting fails to identify a culprit.
+        errors = [
+            LiquidTypeCheckingFailedRelation(
+                ctx, term, expected_type, full_constraint, constraint_location(full_constraint)
+            )
+        ]
+    return errors
+
+
 def check_type_errors(
     ctx: TypingContext,
     term: Term,
     expected_type: Type,
+    *,
+    recover_definitions: bool = False,
 ) -> Iterable[AeonError]:
     if not wellformed(ctx, expected_type):
         return [CoreWellformnessError(expected_type)]
@@ -1676,30 +1723,31 @@ def check_type_errors(
 
     try:
         constraint = check(ctx, term, expected_type)
-        match entailment(ctx, constraint):
-            case True:
-                type_errors: list[AeonError] = []
-            case False:
-                full_constraint = entailment_context(ctx, constraint)
-                type_errors = [
-                    LiquidTypeCheckingFailedRelation(ctx, term, expected_type, vc, loc)
-                    for vc, loc in constraint_to_parts(full_constraint, ctx)
-                ]
-                if not type_errors:
-                    # The whole constraint does not hold, so the program is
-                    # rejected even when the split above fails to pinpoint a
-                    # single culprit; reporting nothing would accept it.
-                    type_errors = [
-                        LiquidTypeCheckingFailedRelation(
-                            ctx,
-                            term,
-                            expected_type,
-                            full_constraint,
-                            constraint_location(full_constraint),
-                        )
-                    ]
-    except CoreTypeCheckingError as e:
-        return [e]
+        type_errors = _constraint_errors(ctx, term, expected_type, constraint)
+    except CoreTypeCheckingError as first_error:
+        if not recover_definitions or not isinstance(term, Rec):
+            return [first_error]
+        # The normal checker remains authoritative. Only when it rejects with
+        # a core error, retry for diagnostics, using the declared signatures of
+        # failed definitions. These partial obligations must not be published
+        # as proof evidence, nor can recovery turn rejection into acceptance.
+        from aeon.verification.trace import suspend_verification
+
+        recovery_errors: list[CoreTypeCheckingError] = []
+        with suspend_verification():
+            constraint = _check_definition_tail(ctx, term, expected_type, recovery_errors)
+            try:
+                type_errors = _constraint_errors(ctx, term, expected_type, constraint)
+            except CoreTypeCheckingError as error:
+                recovery_errors.append(error)
+                type_errors = []
+        for i, recovered in enumerate(recovery_errors):
+            if type(recovered) is type(first_error) and recovered.position() == first_error.position():
+                recovery_errors[i] = first_error
+                break
+        else:
+            recovery_errors.insert(0, first_error)
+        return [*recovery_errors, *type_errors]
 
     linearity_errors = check_linearity(term, ctx)
     return type_errors + list(linearity_errors)

@@ -312,7 +312,7 @@ def compile_program(
     # module-prefixed (e.g. ``Num_Ord_mk`` vs ``Ord_mk`` in instance dictionaries).
     type_errors: list[AeonError] = []
     if export_prefix is None or theorem_names:
-        type_errors = list(check_type_errors(linked_ctx, linked_core, top))
+        type_errors = list(check_type_errors(linked_ctx, linked_core, top, recover_definitions=True))
         from aeon.errors import LiquidTypeCheckingFailedRelation
 
         for error in type_errors:
