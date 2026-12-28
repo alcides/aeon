@@ -104,4 +104,5 @@ pub mod smt_reflect;
 
 mod smt_carriers;
 mod smt_numeric;
+pub mod smt_set_macros;
 pub mod smt_solver;

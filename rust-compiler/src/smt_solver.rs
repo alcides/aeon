@@ -1,6 +1,6 @@
 //! Native Z3 discharge for concrete, opaque and exact datatype carriers.
-//! This remains a partial verifier: Horn assignments and abstract-set macros
-//! are not guessed. Guarded reflection uses actual
+//! This remains a partial verifier: Horn assignments are not guessed.
+//! Abstract sets use the source macro; guarded reflection uses actual
 //! solver decisions, and unsupported paths remain unproved.
 use crate::{
     ast::{Liquid, LiquidNode, Literal, Type},
@@ -63,6 +63,7 @@ struct Value {
 enum ValueData {
     Ast(Dynamic),
     Host(HostNumber),
+    HostBool(bool),
 }
 type Result<T> = std::result::Result<T, String>;
 fn unsupported<T>(reason: impl Into<String>) -> Result<T> {
@@ -78,6 +79,20 @@ impl Value {
     }
     fn bool(a: Bool) -> Self {
         Self::new(&a, Carrier::Bool)
+    }
+    fn host_bool(v: bool) -> Self {
+        Self {
+            data: ValueData::HostBool(v),
+            carrier: Carrier::Bool,
+            elements: None,
+        }
+    }
+    fn host_number(&self) -> Option<HostNumber> {
+        match &self.data {
+            ValueData::Host(n) => Some(n.clone()),
+            ValueData::HostBool(b) => Some(HostNumber::Int(u8::from(*b).into())),
+            _ => None,
+        }
     }
     fn int(a: Int) -> Self {
         Self::new(&a, Carrier::Int)
@@ -100,6 +115,7 @@ impl Value {
                 &Int::from_str(&v.to_string()).map_err(|_| "invalid integer numeral")?,
             ),
             ValueData::Host(HostNumber::Float(v)) => Dynamic::from_ast(&smt_numeric::real(*v)?),
+            ValueData::HostBool(b) => Dynamic::from_ast(&Bool::from_bool(*b)),
         })
     }
     fn coerced(&self) -> Result<Self> {
@@ -142,6 +158,16 @@ impl Value {
             .as_seq()
             .ok_or_else(|| "expected Array sequence".into())
     }
+    fn as_set_index(&self) -> Result<Int> {
+        // Z3Py SetAdd/IsMember cast Real to Int with ToInt (floor) for
+        // concrete integer sets. This is only this primitive boundary,
+        // after source abstract set expansion, not general numeric coercion.
+        match self.carrier {
+            Carrier::Int => self.as_int(),
+            Carrier::Real => Ok(self.as_real()?.to_int()),
+            _ => unsupported("concrete set index is not numeric"),
+        }
+    }
     fn as_set(&self) -> Result<Set> {
         if !matches!(self.carrier, Carrier::SetInt) {
             return unsupported("expected concrete Set");
@@ -163,6 +189,7 @@ struct Translator<'a> {
     unit: Dynamic,
     vars: HashMap<String, Value>,
     functions: HashMap<String, Function>,
+    abstract_members: HashMap<(String, String), Function>,
     memo: HashMap<usize, (Liquid, Value)>,
     remaining: usize,
 }
@@ -180,6 +207,7 @@ impl<'a> Translator<'a> {
             unit,
             vars: HashMap::new(),
             functions: HashMap::new(),
+            abstract_members: HashMap::new(),
             memo: HashMap::new(),
             remaining: 1_000_000,
         }
@@ -266,7 +294,7 @@ impl<'a> Translator<'a> {
             ));
         }
         // Source Set_empty is a literal value, not a nullary callable.
-        if key == "Set_empty" {
+        if strip_id(&key) == "Set_empty" {
             return Ok(Value::new(&Set::empty(&Sort::int()), Carrier::SetInt));
         }
         unsupported(format!("undeclared scalar {n}"))
@@ -440,6 +468,11 @@ impl<'a> Translator<'a> {
         {
             return self.datatype_operation(kind, ctor, &index, args, depth);
         }
+        if fun.pretty() == "Set_mem" && args.len() == 2 {
+            let element = self.term(&args[0], depth + 1)?;
+            let container = self.term(&args[1], depth + 1)?;
+            return self.set_member(&element, &container);
+        }
         if matches!(fun.pretty(), "==" | "!=") && args.len() == 2 {
             let (left, right) =
                 if self.constructor_term(&args[0]) && !self.constructor_term(&args[1]) {
@@ -530,7 +563,7 @@ impl<'a> Translator<'a> {
     }
     fn literal(&self, l: &Literal) -> Result<Value> {
         Ok(match l {
-            Literal::Bool(v) => Value::bool(Bool::from_bool(*v)),
+            Literal::Bool(v) => Value::host_bool(*v),
             Literal::Int(v) => Value::host(HostNumber::Int(v.0.clone())),
             Literal::String(s) => {
                 // Match Z3Py StringVal's escape conversion (including embedded
@@ -640,6 +673,53 @@ impl<'a> Translator<'a> {
         }
         Ok(Value::new(&array.nth(index).simplify(), (**elem).clone()))
     }
+    fn set_member(&mut self, element: &Value, container: &Value) -> Result<Value> {
+        if container.carrier == Carrier::SetInt {
+            return Ok(Value::bool(
+                container.as_set()?.member(&element.as_set_index()?),
+            ));
+        }
+        // Source _abstract_member asks both values for .sort() rather
+        // than coercing host literals. Preserve that boundary exactly.
+        let (ValueData::Ast(elem), ValueData::Ast(set)) = (&element.data, &container.data) else {
+            return unsupported("abstract set membership requires SMT expressions");
+        };
+        fn source_sort_name(c: &Carrier) -> String {
+            match c {
+                Carrier::Int => "Int".into(),
+                Carrier::Real => "Real".into(),
+                Carrier::Bool => "Bool".into(),
+                Carrier::String => "String".into(),
+                Carrier::Unit => "Unit".into(),
+                Carrier::Array(e) => format!("Seq({})", source_sort_name(e)),
+                Carrier::SetInt => "Array(Int, Bool)".into(),
+                Carrier::Opaque(k) | Carrier::Datatype(k) => k.clone(),
+            }
+        }
+        let key = (
+            source_sort_name(&element.carrier),
+            source_sort_name(&container.carrier),
+        );
+        if !self.abstract_members.contains_key(&key) {
+            let name = format!("AeonSetMem_{}_{}", key.0, key.1).replace(' ', "_");
+            Self::check_symbol(&name)?;
+            let domain = vec![element.carrier.clone(), container.carrier.clone()];
+            let decl = FuncDecl::new(name, &[&elem.get_sort(), &set.get_sort()], &Sort::bool());
+            self.abstract_members.insert(
+                key.clone(),
+                Function {
+                    decl,
+                    domain,
+                    result: Carrier::Bool,
+                },
+            );
+        }
+        let fun = &self.abstract_members[&key];
+        if fun.domain != [element.carrier.clone(), container.carrier.clone()] {
+            return unsupported("abstract membership sort name collision");
+        }
+        Ok(Value::new(&fun.decl.apply(&[elem, set]), Carrier::Bool))
+    }
     fn apply(&mut self, n: &Name, args: &[Value]) -> Result<Value> {
         let name = n.pretty();
         if n.id() == &0.into() {
@@ -662,9 +742,11 @@ impl<'a> Translator<'a> {
                 Self::arity(args, 2)?;
                 let a = &args[0];
                 let b = &args[1];
-                let eq = if let (ValueData::Host(x), ValueData::Host(y)) = (&a.data, &b.data) {
-                    Bool::from_bool(x.compare(y) == Some(Ordering::Equal))
-                } else if a.numeric()
+                if let (Some(x), Some(y)) = (a.host_number(), b.host_number()) {
+                    let eq = x.compare(&y) == Some(Ordering::Equal);
+                    return Ok(Value::host_bool(if name == "==" { eq } else { !eq }));
+                }
+                let eq = if a.numeric()
                     && b.numeric()
                     && (a.carrier == Carrier::Real || b.carrier == Carrier::Real)
                 {
@@ -690,12 +772,12 @@ impl<'a> Translator<'a> {
                         "+" | "-" | "*" => return Ok(Value::host(x.arithmetic(name, y)?)),
                         "<" | "<=" | ">" | ">=" => {
                             let ord = x.compare(y);
-                            return Ok(Value::bool(Bool::from_bool(match name {
+                            return Ok(Value::host_bool(match name {
                                 "<" => ord == Some(Ordering::Less),
                                 "<=" => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
                                 ">" => ord == Some(Ordering::Greater),
                                 _ => matches!(ord, Some(Ordering::Greater | Ordering::Equal)),
-                            })));
+                            }));
                         }
                         _ => {} // source explicitly coerces division/modulo
                     }
@@ -777,7 +859,7 @@ impl<'a> Translator<'a> {
             "Set_sng" => {
                 Self::arity(args, 1)?;
                 Value::new(
-                    &Set::empty(&Sort::int()).add(&args[0].as_int()?),
+                    &Set::empty(&Sort::int()).add(&args[0].as_set_index()?),
                     Carrier::SetInt,
                 )
             }
@@ -797,11 +879,7 @@ impl<'a> Translator<'a> {
             }
             "Set_mem" => {
                 Self::arity(args, 2)?;
-                let set = args[1].as_set()?;
-                match args[1].carrier {
-                    Carrier::SetInt => Value::bool(set.member(&args[0].as_int()?)),
-                    _ => return unsupported("abstract set membership not yet ported"),
-                }
+                return self.set_member(&args[0], &args[1]);
             }
             _ => return self.function(n, args),
         })
@@ -855,11 +933,16 @@ fn solve_clause(clause: &Clause, registry: &ConstructorRegistry, timeout_ms: u32
     // One fresh native context and solver per independent clause; no proof
     // memo or search state shared, even after unknown or a counterexample.
     z3::with_z3_config(&Config::new(), || {
-        let mut t = Translator::new(&clause.scope, registry);
         let formula = (|| {
-            let premise = clause.premise();
+            let expanded = crate::smt_set_macros::expand_abstract_sets(
+                &clause.premise(),
+                &clause.conclusion,
+                &clause.scope,
+            )?;
+            let premise = expanded.premise;
+            let conclusion = expanded.conclusion;
             if matches!(
-                *clause.conclusion.node,
+                *conclusion.node,
                 LiquidNode::Literal {
                     literal: Literal::Bool(true)
                 }
@@ -871,12 +954,27 @@ fn solve_clause(clause: &Clause, registry: &ConstructorRegistry, timeout_ms: u32
             ) {
                 return Ok(Bool::from_bool(false));
             }
-            let referenced = t.pre_materialize(&premise, &clause.conclusion)?;
-            let premise = t.term(&premise, 0)?.as_bool()?;
-            let conclusion = t.term(&clause.conclusion, 0)?.as_bool()?;
+            // Source filters the extra vars by references and overrides the
+            // original mapping for the fixed skolem name when present.
+            let mut scope = clause.scope.clone();
+            for (name, ty) in expanded.extra_vars {
+                scope.variables = scope.variables.set(name, ty);
+            }
+            let mut t = Translator::new(&scope, registry);
+            let referenced = t.pre_materialize(&premise, &conclusion)?;
+            let p = t.term(&premise, 0)?;
+            let c = t.term(&conclusion, 0)?;
+            // Source translate returns a host-only Boolean verdict before
+            // materialising its constructor-distinctness side conditions.
+            if matches!(c.data, ValueData::HostBool(true)) {
+                return Ok(Bool::from_bool(false));
+            }
+            if let (ValueData::HostBool(a), ValueData::HostBool(b)) = (&p.data, &c.data) {
+                return Ok(Bool::from_bool(*a && !*b));
+            }
             let mut facts = t.distinctness(&referenced)?;
-            facts.push(premise);
-            facts.push(conclusion.not());
+            facts.push(p.as_bool()?);
+            facts.push(c.as_bool()?.not());
             Ok::<_, String>(Bool::and(&facts.iter().collect::<Vec<_>>()))
         })();
         let formula = match formula {
@@ -1182,6 +1280,83 @@ mod tests {
             Verdict::Invalid { .. }
         ));
         assert!(verify_one(call("==", vec![call("$field:Nat_succ:0", vec![one]), zero])).proved());
+    }
+    #[test]
+    fn typed_abstract_float_and_untyped_concrete_float_remain_distinct() {
+        use crate::ast::TypeNode;
+        let f = |v| Liquid::literal(Literal::from_float(v));
+        let x = Name::new("x", 14);
+        let y = Name::new("y", 15);
+        let s = Name::new("s", 16);
+        let xv = Liquid::variable(x.clone());
+        let yv = Liquid::variable(y.clone());
+        let sv = Liquid::variable(s.clone());
+        let set = Type::new(
+            TypeNode::Constructor {
+                name: Name::new("Set", 0),
+                args: vec![Type::builtin("Float")],
+                refinements: vec![],
+            },
+            crate::ast::default_location(),
+        );
+        let scope = Scope::default()
+            .with_var(&x, Type::builtin("Float"))
+            .with_var(&y, Type::builtin("Float"))
+            .with_var(&s, set)
+            .with_premise(call("==", vec![xv.clone(), f(0.1)]))
+            .with_premise(call("==", vec![yv.clone(), f(0.2)]));
+        let judge = |goal| {
+            verify(
+                &Constraint::liquid(goal, None),
+                scope.clone(),
+                &mut FreshCounter::default(),
+                &ConstructorRegistry::default(),
+                1000,
+            )
+        };
+        // Here the singleton is typed abstract, so exact Float equality
+        // distinguishes 0.1 and 0.2 even though their Int floors coincide.
+        assert!(matches!(
+            judge(call("Set_mem", vec![yv, call("Set_sng", vec![xv.clone()])])),
+            Verdict::Invalid { .. }
+        ));
+        assert!(
+            judge(call(
+                "Set_mem",
+                vec![xv.clone(), call("Set_sng", vec![xv.clone()])]
+            ))
+            .proved()
+        );
+        assert!(
+            judge(call(
+                "Set_mem",
+                vec![li(-1), call("Set_sng", vec![f(-0.2)])]
+            ))
+            .proved()
+        );
+        assert!(matches!(
+            judge(call("Set_mem", vec![f(0.1), sv.clone()])),
+            Verdict::Unsupported { .. }
+        ));
+        let premise = call("Set_mem", vec![xv.clone(), sv.clone()]);
+        let goal = call(
+            "==",
+            vec![
+                call("Set_cup", vec![sv.clone(), call("Set_sng", vec![xv])]),
+                sv,
+            ],
+        );
+        let refined_scope = scope.with_premise(premise);
+        assert!(
+            verify(
+                &Constraint::liquid(goal, None),
+                refined_scope,
+                &mut FreshCounter::default(),
+                &ConstructorRegistry::default(),
+                1000
+            )
+            .proved()
+        );
     }
     #[test]
     fn concrete_bool_set_matches_frozen_integer_set_encoding() {

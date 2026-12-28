@@ -155,21 +155,19 @@ impl<'a> SortTable<'a> {
                         .map_err(|e| format!("{e:?}"))?;
                     Ok(Carrier::Array(Box::new(self.carrier(&element, depth + 1)?)))
                 }
-                "Set" if args.is_empty() => Ok(Carrier::SetInt),
-                "Set" => match &*unrefine(&args[0]).node {
-                    TypeNode::Constructor { name, args, .. }
-                        if args.is_empty() && name.pretty() == "Int" =>
-                    {
-                        Ok(Carrier::SetInt)
+                "Set" => match crate::smt_set_macros::set_element(t) {
+                    // Frozen source uses Int for both its concrete classifications.
+                    Some(crate::smt_set_macros::SetElement::Concrete) => Ok(Carrier::SetInt),
+                    Some(crate::smt_set_macros::SetElement::Abstract(element)) => {
+                        let token = match &*element.node {
+                            TypeNode::Constructor { name, .. } | TypeNode::Var { name } => {
+                                name.pretty()
+                            }
+                            _ => "elem",
+                        };
+                        self.opaque(format!("AeonSet_{token}"))
                     }
-                    TypeNode::Constructor { name, args, .. }
-                        if args.is_empty() && name.pretty() == "Bool" =>
-                    {
-                        // Frozen Python get_sort classifies Bool as concrete but
-                        // constructs SetSort(IntSort()) for both Bool and Int.
-                        Ok(Carrier::SetInt)
-                    }
-                    _ => Err("abstract set macro expansion not yet ported".into()),
+                    None => Err("invalid set carrier".into()),
                 },
                 _ => {
                     let sname = if args.is_empty() {

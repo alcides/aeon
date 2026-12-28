@@ -24,6 +24,10 @@ enum Action {
         timeout_ms: u32,
     },
     SolverVersion,
+    ExpandSets {
+        premise: Liquid,
+        conclusion: Liquid,
+    },
     SharedConstructor {
         expr: Liquid,
         expected: Vec<Type>,
@@ -85,6 +89,14 @@ pub fn run(req: Request) -> Value {
             return json!({"result":{"value":{"status":wire["status"]}}});
         }
         Action::SolverVersion => Ok(json!(aeon_compiler::smt_solver::solver_version())),
+        Action::ExpandSets {
+            premise,
+            conclusion,
+        } => {
+            let value =
+                aeon_compiler::smt_set_macros::expand_abstract_sets(&premise, &conclusion, &scope);
+            return json!({"result":{"value":value.map_or_else(|_|json!("unsupported"),|x|json!(x))}});
+        }
         Action::SharedConstructor { expr, expected } => {
             let value =
                 aeon_compiler::smt_solver::inspect_shared_constructor(&expr, &expected, reg);

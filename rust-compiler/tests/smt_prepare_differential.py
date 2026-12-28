@@ -111,6 +111,22 @@ def oracle(r):
                     result = "unsupported"
                 return {"result": {"value": result}}
 
+            if a["kind"] == "expand_sets":
+                from aeon.verification.set_macros import expand_abstract_sets
+
+                p, c, extra = expand_abstract_sets(
+                    decode("liquid", a["premise"]), decode("liquid", a["conclusion"]), ctx.variables, ctx.functions
+                )
+                return {
+                    "result": {
+                        "value": {
+                            "premise": encode("liquid", p),
+                            "conclusion": encode("liquid", c),
+                            "extra_vars": [[name, encode("type", ty)] for name, ty in extra.items()],
+                        }
+                    }
+                }
+
             if a["kind"] == "verify":
                 return {"result": {"value": {"status": source_verdict(dec_c(a["vc"]), ctx, a["timeout_ms"])}}}
 
@@ -1237,6 +1253,232 @@ inductive Counter
                 program
                 + f"\ndef f(_:Int):{{r:Counter|Counter.{measure} r = {result}}}:=Counter.next (Counter.next Counter.zero); def main(_:Int):Int:=0;"
             )
+    for source in programs:
+        yield {
+            **proto,
+            "request": {
+                **proto["request"],
+                "source": source,
+                "package": str(root / "aeon"),
+                "lower": True,
+                "bind_result": True,
+                "check_smt": True,
+                "wellformed": False,
+            },
+        }
+
+
+def set_macro_cases():
+    """Frozen macro AST/extra-vars and actual native/source Z3 validity."""
+    i, b, f = Y.t_int, Y.t_bool, Y.t_float
+    x, y, s, q, fn, g = [n(name, idx) for idx, name in enumerate(("x", "y", "s", "q", "elts", "f"), 70)]
+    xv, yv, sv, qv = map(L.LiquidVar, (x, y, s, q))
+    empty = L.LiquidVar(n("Set_empty", 0))
+
+    def singleton(v0):
+        return app("Set_sng", v0)
+
+    def cup(a, b):
+        return app("Set_cup", a, b)
+
+    def cap(a, b):
+        return app("Set_cap", a, b)
+
+    def dif(a, b):
+        return app("Set_dif", a, b)
+
+    def member(a, b):
+        return app("Set_mem", a, b)
+
+    def eq(a, b):
+        return app("==", a, b)
+
+    def ne(a, b):
+        return app("!=", a, b)
+
+    def conj(a, b):
+        return app("&&", a, b)
+
+    def macro(p, c, sc):
+        return req("expand_sets", sc, premise=encode("liquid", p), conclusion=encode("liquid", c))
+
+    def prove(c, sc):
+        return req("verify", sc, vc=enc_c(V.LiquidConstraint(c)), timeout_ms=1000)
+
+    abstract = [t("a"), t("Token", ident=23), f, t("List", i, ident=44), Y.TypeVar(n("u", 712))]
+    for element in [i, b, *abstract]:
+        st = t("Set", element)
+        sc = S.SMTContext(["Top"], {}, {str(x): element, str(y): element, str(s): st, str(q): st}, [], {})
+        # Source's shape inference is intentionally not an eager typechecker.
+        values = [
+            empty,
+            sv,
+            qv,
+            singleton(xv),
+            singleton(yv),
+            cup(singleton(xv), sv),
+            cap(cup(sv, qv), singleton(yv)),
+            dif(sv, singleton(xv)),
+            dif(cup(sv, qv), cap(sv, qv)),
+        ]
+        for a, b0 in itertools.product(values, repeat=2):
+            for op in ("==", "!="):
+                yield macro(lit(True), app(op, a, b0), sc)
+            if a is b0 or a is values[0] or b0 is values[1]:
+                yield macro(eq(a, b0), member(xv, cup(a, b0)), sc)
+        for a in values:
+            for v0 in [xv, yv, lit(1), lit(0.1), lit(True)]:
+                yield macro(lit(True), member(v0, a), sc)
+            for goal in [
+                eq(cup(a, empty), a),
+                ne(cup(a, empty), a),
+                eq(cup(a, sv), cup(sv, a)),
+                member(xv, dif(a, singleton(xv))),
+                member(xv, cap(a, singleton(xv))),
+                app("Set_sub", a, sv),
+            ]:
+                yield prove(goal, sc)
+        # Shared skolem across both premise and conclusion; no separate witness
+        # of disequality, and the original goal (last-first traversal) chooses
+        # the element carrier. Actual accepted/rejected VCs, not intended algebra.
+        for premises in [[], [member(xv, sv)], [eq(sv, qv)], [ne(sv, qv)], [eq(sv, empty)], [eq(sv, singleton(yv))]]:
+            test = S.SMTContext(["Top"], {}, sc.variables, premises, {})
+            p = lit(True) if not premises else premises[0]
+            for goal in [
+                eq(cup(singleton(xv), sv), sv),
+                eq(cup(sv, qv), cup(qv, sv)),
+                eq(dif(sv, sv), empty),
+                ne(singleton(xv), empty),
+                member(xv, sv),
+                ne(sv, qv),
+            ]:
+                yield macro(p, goal, test)
+                yield prove(goal, test)
+    # Exact nested typed function application, refinement-polymorphism and
+    # TypeVar substitution. Source type lookup tries exact, stripped ID,
+    # then base name. A literal argument has no typeof.
+    for e in [t("a"), t("Token", ident=3), f, i]:
+        ty_var = Y.TypeVar(n("a", 30))
+        declared = Y.TypePolymorphism(n("a", 30), Y.Kind.BASE, ab(ty_var, t("Set", ty_var), x))
+        funcs = {str(fn): ab(e, t("Set", e), x), "f": declared}
+        sc = S.SMTContext(["Top"], funcs, {str(x): e, str(s): t("Set", e)}, [], {})
+        for expr in [
+            app("elts", xv, ident=74),
+            app("f", xv, ident=99),
+            app("f", lit(1), ident=99),
+            app("elts", ident=74),
+            app("f", xv, xv, ident=99),
+        ]:
+            for goal in [member(xv, expr), eq(cup(expr, empty), expr), eq(expr, sv), app("Set_sub", expr, sv)]:
+                yield macro(lit(True), goal, sc)
+        call = app("elts", xv, ident=74)
+        for premises in [[eq(call, sv)], [eq(call, singleton(xv))], []]:
+            sc1 = S.SMTContext(["Top"], funcs, sc.variables, premises, {})
+            for goal in [eq(call, sv), member(xv, call), eq(cup(call, empty), call), ne(call, empty)]:
+                yield prove(goal, sc1)
+    # Different element types use source's single shared skolem, not one
+    # independently invented witness per equality. A fixed-name collision
+    # is also proven against source behavior (not a soundness claim).
+    elem = t("Token", ident=4)
+    sk = n("__aeon_set_elem", 0)
+    sc = S.SMTContext(
+        ["Top"], {}, {str(x): f, str(y): elem, str(s): t("Set", f), str(q): t("Set", elem), str(sk): i}, [], {}
+    )
+    for p, c in [
+        (eq(sv, empty), eq(qv, empty)),
+        (eq(qv, empty), eq(sv, empty)),
+        (member(xv, sv), conj(eq(qv, empty), eq(sv, empty))),
+        (eq(sv, singleton(xv)), eq(qv, singleton(yv))),
+        (eq(sv, sv), eq(L.LiquidVar(sk), lit(0))),
+    ]:
+        yield macro(p, c, sc)
+        yield prove(c, S.SMTContext(sc.sorts, {}, sc.variables, [p], {}))
+    # Source concrete fallback for an untyped Float literal versus typed
+    # abstract Float singleton: 0.1 and 0.2 don't become identical because
+    # both round down to the same Int inside the abstract formula.
+    vf = S.SMTContext(
+        ["Top"], {}, {str(x): f, str(y): f, str(s): t("Set", f)}, [eq(xv, lit(0.1)), eq(yv, lit(0.2))], {}
+    )
+    for goal in [
+        member(yv, singleton(xv)),
+        ne(singleton(xv), singleton(yv)),
+        eq(singleton(xv), singleton(yv)),
+        member(xv, singleton(xv)),
+        member(lit(0.1), sv),
+        member(lit(True), sv),
+        member(app("==", lit(1), lit(1)), sv),
+        member(app("+", lit(1), lit(2)), sv),
+    ]:
+        yield macro(lit(True), goal, vf)
+        yield prove(goal, vf)
+    for a in [0.2, 0.9, 1.9, -0.2, -1.1]:
+        for c in [int(a), int(a) - 1, int(a) + 1, a]:
+            sc = S.SMTContext(["Top"], {}, {}, [], {})
+            for goal in [member(lit(c), singleton(lit(a))), eq(singleton(lit(a)), singleton(lit(c)))]:
+                yield macro(lit(True), goal, sc)
+                yield prove(goal, sc)
+    # Opaque membership with symbolic Real in a genuinely concrete IntSet
+    # uses the source's native Z3 floor coercion only at that boundary.
+    for value in [0.1, 1.9, -0.2]:
+        sc = S.SMTContext(
+            ["Top"], {}, {str(x): f, str(s): t("Set", i)}, [eq(xv, lit(value)), eq(sv, singleton(lit(1)))], {}
+        )
+        yield prove(member(xv, sv), sc)
+        yield prove(member(xv, singleton(lit(1))), sc)
+
+
+def connected_set_corpus():
+    import ast
+    from pathlib import Path
+    from desugar_differential import corpus as sources
+
+    proto = next(iter(sources()))
+    root = Path(__file__).resolve().parents[2]
+    programs = []
+    tree = ast.parse((root / "tests/smt_sets_test.py").read_text())
+    for fn in tree.body:
+        if isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_set_"):
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and "type IntList" in node.value:
+                    programs.append(node.value)
+    # Actual #720 pinned witnesses and the identity negatives. They are
+    # verification inputs, not synthesis. The current seam still may stop
+    # at unresolved imported Horns before reaching the target declaration.
+    suite = ast.parse((root / "tests/synquid_benchmark_test.py").read_text())
+    snoc = next(
+        node.value.value
+        for node in suite.body
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SNOC_BODY" for t in node.targets)
+    )
+    reverse_fn = next(
+        node
+        for node in suite.body
+        if isinstance(node, ast.FunctionDef) and node.name == "test_reverse_identity_no_longer_satisfies_the_contract"
+    )
+    reverse = next(
+        node.value.value
+        for node in reverse_fn.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+    )
+    for name, witness in [("List-Snoc", snoc), ("List-Reverse", reverse)]:
+        source = (root / "examples/benchmarks/synquid" / f"{name}.ae").read_text()
+        programs.extend([source.replace("?hole", witness), source.replace("?hole", "xs")])
+    # Small connected abstract set postconditions with no imported List
+    # and thus no Horn-assignment dependency.
+    programs.extend(
+        [
+            """type Token
+def f (x:Token) : {v:Token | Set_mem v (Set_sng x)} := x;
+def main (_:Int) : Int := 0;""",
+            """type Token
+def f (x:Token) (y:Token) : {v:Token | Set_mem v (Set_sng x)} := y;
+def main (_:Int) : Int := 0;""",
+            """def f (x:Float) : {v:Float | Set_mem v (Set_sng x)} := x;
+def main (_:Int) : Int := 0;""",
+            """def f (x:Float) (y:Float) : {v:Float | Set_mem v (Set_sng x)} := y;
+def main (_:Int) : Int := 0;""",
+        ]
+    )
     for source in programs:
         yield {
             **proto,

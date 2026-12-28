@@ -1104,10 +1104,41 @@ actual sorts are required; never create a fresh unconstrained recursive
 measure to repair a mismatch. Actual datatype recognizers and selectors
 participate in the bounded guarded reflection solver.
 
+The source abstract-set macro is ported before materializing the canonical
+SMT query, including the same limited type environment (a literal has no
+macro type), exact/stripped/base-name lookup, scoped function type
+substitution and the first abstract operand's element type. Abstract
+membership expands empty, singleton, union, intersection and difference
+to Boolean formulas. Abstract equalities and inequalities compare
+membership at the source's *single shared* `__aeon_set_elem` skolem
+across premise/conclusion; its type is selected in the same source
+last-first traversal and the extra variable overrides a matching scope
+name exactly as source. Generated leaves are not recursively re-expanded.
+Unchanged applications preserve identity; rebuilt nodes retain source
+locations. This characterizes the source quantifier-free encoding,
+including its fixed-name and mixed-sort limitations; it is not a
+claim of general quantified set-theory soundness. Work/depth limits
+are explicit failures, not proofs.
+
+Abstract Set carriers are opaque `AeonSet_<element base name>`
+sorts, with the frozen source's nominal token (not a new concrete Int
+set). Leaf membership is an actual uninterpreted binary predicate
+keyed by actual SMT element/container sort names, with matching
+signature; no solver axioms or fresh arbitrary proof results. Host
+literals or host-only Boolean results lack an SMT sort at this boundary
+and appropriately fail when the source would. Non-expanded concrete
+integer-set primitives use actual Z3Py numeric coercion (Real to Int
+via ToInt, including negatives), after macro expansion. A typed
+abstract Float singleton/membership compares exact Real values rather
+than flooring them. Bool-valued concrete membership still rejects;
+`Set_sub` for opaque abstract sets remains unsupported as in source.
+Raw Float literals can produce a concrete singleton because source
+macro type inference deliberately has no literal case.
+
 This is intentionally still a **partial verification seam**, not full
-compiler acceptance. Abstract set macros (including their Float singleton/coercion boundary), unresolved Horn assignments,
-unsupported function domains, missing datatype instantiation evidence,
-malformed sorts or scalar coercions remain explicit. Low-level terms
+compiler acceptance. Unresolved Horn assignments, unsupported function
+domains, missing datatype instantiation evidence, malformed sorts or
+scalar coercions remain explicit. Low-level terms
 whose source fixture relies on prior-session datatype pre-materialization
 must supply a typed scope or explicit sort seed; the native leaf does not
 reuse hidden previous solver state. The source's recovery can rebind some
@@ -1147,6 +1178,17 @@ source-Z3 cases cover exact Nat/Tree/List/Pair constructor and selector
 theory, paired sort-directed shared nil translation, ordinary UFDs and
 custom opaque sorts, wrong branches, malformed declarations, structural
 measures, and guarded datatype reflection.
+The abstract-set extension exercises the exact source macro AST and
+extra-variable mapping, concrete and abstract membership, source
+Float coercion boundaries, polymorphic/scoped lookup, typed opaque
+predicates and actual source solver statuses. Four checked-in Synquid
+List-Snoc/List-Reverse regression programs (correct explicit witness
+and return-input negative for each) reach the genuine native SMT seam
+and match both source verdicts: both correct witnesses valid, both
+identity replacements invalid. Six actual concrete-set source examples
+and four positive/negative typed abstract Token/Float functions also
+reach SMT. These are verification results, not native synthesis, not
+full imported List/Horn checking, and not stochastic execution.
 The debug native probe uses a bounded 64 MiB stack to accommodate the
 actual deep imported definition spine (the default main stack overflowed).
 Production stack-safe traversal remains an end-to-end hardening item. Native

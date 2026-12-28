@@ -1549,3 +1549,92 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   native build, formatting, Clippy -D warnings and all three generated
   table checks passed. Frozen focused Python: 21 datatype/reflection
   tests plus 7 concrete set tests.
+
+## Checkpoint 26 — abstract set macros and actual typed set membership
+
+- `smt_set_macros.rs`: port the actual source
+  `verification/set_macros.py` algorithm. Source limited type environment
+  strips refinement/polymorphism, exact/stripped/base-name lookup,
+  first-binding type-variable unification, exact arity, constructor
+  argument substitution with retained predicates. No invented literal
+  types; source set builders choose first abstract or first concrete
+  operand, untyped singleton defaults to bare Set. Actual macro AST
+  empty/singleton/cup/cap/dif membership and equality/inequality at one
+  shared skolem, selected from the original terms in the source
+  last-first walk. Preserve fixed skolem name/extra-sort override and
+  original unchanged object, including source mixed-sort and name
+  collision behavior; no general quantified set-theory soundness
+  claim. Generated leaf membership is not recursively re-expanded.
+  Native bounded depth/work and typed-env memo ensure resource limits
+  fail explicitly. Probe compares actual rewritten premise, conclusion
+  and extra-variable type (including location metadata), not a regex
+  surrogate; direct source oracle runs actual macro implementation.
+- `smt_carriers.rs` materializes the source opaque abstract Set token
+  `AeonSet_<element base name>`, preserving source identity behavior
+  across nested/id-bearing elements. `smt_solver.rs` runs the real
+  macro before reference/sort materialization at each canonical leaf,
+  including guarded solver decisions. Actual binary uninterpreted
+  membership declarations keyed by the actual source SMT sort names
+  and actual carrier signatures; no new membership axioms.
+  Source requires both abstract-member inputs to have a Z3 sort:
+  retain raw host numeric/Boolean literals and raw host comparisons,
+  reject their unsupported abstract membership instead of silently
+  coercing them. Ordinary symbolic Bool AST and numeric AST membership
+  remain supported where source translator supports them. Source pure
+  host Boolean verdict skips constructor distinctness after evaluating
+  both query sides. No guessed proof on unsupported/unresolved Horn.
+- Concrete Set boundary keeps previous confirmed Bool/Int alias to
+  one Int carrier, Bool actual membership/singleton rejected; actual
+  Z3Py Real-to-Int cast uses ToInt (floor) in SetAdd and IsMember only
+  once abstract macro processing is complete. Typed abstract Float
+  singleton/member reduces to exact Real equality (so 0.1 ≠ 0.2);
+  untyped literal Float singleton retains the source integer-set
+  representation (including -0.2 mapping to -1); this is a source
+  behavior characterization, not a change to Python or a recommendation
+  to model fractional sets as integer sets. `Set_sub` on opaque set
+  remains explicitly unsupported, as source.
+- **2,753 new requests:** 2,002 direct source macro expansions including
+  concrete and abstract type branches, non-atomic set trees,
+  equality/disequality, scoped generic function substitution, fixed
+  skolem/mixed types and raw literal cases; 737 actual source/native
+  SMT verdicts (279 valid, 346 invalid, 112 unsupported); 14 actual
+  connected programs (10 valid, 4 invalid).
+  Six exact original concrete-set programs in `tests/smt_sets_test.py`,
+  four small connected Token/Float examples, and **the exact #720
+  List-Snoc and List-Reverse benchmark templates with the checked
+  original explicit witnesses and their return-input/identity
+  replacements**. All 14 actually reach native SMT, including both
+  correct witnesses accepted and both identity replacements rejected
+  (no Horn or datatype-elaboration placeholder at that seam). This
+  is native check of explicit witnesses, not synthesis. Source and
+  native actual proof verdicts agree. Direct initial complete new
+  focused corpus 2,753 comparisons zero divergences. PATH-absent
+  native connected 14 smoke reproduced 10 valid / 4 invalid and exact
+  witness pair; pinned Z3 still statically linked. Two native unit
+  tests pin shared skolem macro shape/unchanged concrete object and
+  Float macro-vs-Int coercion.
+- Remote checkpoint25 exact head Rust job 52364289301 **passed**
+  all steps including build/test/clippy, Python-absent static-Z3
+  smoke and full differential. Docs 52364289307 passed; separate
+  Python application failed. This supersedes previous native release
+  API HTTP403 dependency fetch failure, with the already-existing
+  contents-read token and pinned solver unchanged. No rerun needed.
+- Next: actual whole-constraint Horn assignment before splitting,
+  source qualifier vocabulary generation and adaptation (including
+  scoped abstract predicates, not runtime Bool functions), one
+  monotone common assignment, independent-obligation early rejection
+  and whole-constraint validation of True-assignment shortcut. Use
+  frozen #518 positive/negative 8-player tournament, one shared K
+  seed/consumer rejection and accepted nonnegative control, real List
+  programs with unresolved match_predicate. Then auxiliary recursor
+  entailment, actual driver preconditions before refinement evaluation,
+  module/artifact/proof checking, runtime, native synthesis, LLVM,
+  CLI/LSP. Python source compiler remains authoritative.
+- Final full differential gate: **62,459 requests, zero mismatches**
+  (2,753 additional, 6m2.942s). Final focused combined old/new SMT
+  regression: 5,013 requests, zero differences. Native all-target and
+  all-feature build, 150 unit tests, formatting and Clippy -D warnings
+  passed, all three generation checks passed. Native PATH-absent
+  smoke 14 connected programs, 10 valid / 4 invalid, original Synquid
+  witness pair exact, static native Z3 without Python.
+  Frozen Python set and Synquid witness regression tests: **16 passed**.
