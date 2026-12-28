@@ -1038,8 +1038,10 @@ Full datatype guards remain outstanding.
 the pinned Rust wrapper, not Python, a subprocess fallback, or a fake
 boolean evaluator. The current supported fragment is Int, Float (Real), Bool, String,
 single-inhabitant Unit, finite sequence Array over supported element
-sorts, concrete Int/Bool set carriers (Int singleton/empty and typed
-concrete membership/union/intersection/difference/subset), and
+sorts, source concrete Int/Bool **classified** sets (both map to one
+integer Z3 set carrier in the frozen implementation; Bool membership
+itself is unsupported by the Int domain), Int singleton/empty and
+typed concrete membership/union/intersection/difference/subset, and
 well-typed first-order uninterpreted functions over these carriers.
 Integer division/modulo implement the source's divisor-sign floor
 semantics, also for two literal operands and division by zero's
@@ -1072,18 +1074,49 @@ unknown preserves a reason, and unsupported is distinct from both.
 No proof cache is keyed by legacy source alpha keys, and no unknown
 becomes success.
 
+Native opaque and exact datatype sorts are context-local. The source's
+Unicode 15 uppercase classification, nominal scalar name and nested
+argument mangling are preserved; lower/non-uppercase placeholders use
+Int exactly at this source boundary. Exact inductive names discard the
+head binder id, retain argument sort identities, and strip ids from
+primitive scalar parameters. Under-applied or open raw-TypeVar
+instantiations remain opaque; a same-head recursive field uses the actual
+datatype, while a different nominal field referring to an open builder
+uses the source's opaque forward carrier, not a fabricated mutually
+recursive datatype. Native Z3 validates the datatype declaration and
+rejects malformed or non-well-founded constructors. Each leaf
+pre-materializes explicitly declared sorts and referenced variable and
+function carriers in source order. Unused signatures are not put in
+the solver. Actual constructors, recognizers and field selectors use the
+instantiated carrier. Constructor translation at a consuming expected
+sort bypasses the identity-only term memo: the very same nil object
+may denote List Int or List Bool (and Float), in either order. Typed
+function domains and constructor fields guide expected-sort lookup;
+exact lexical scalar shadows retain their Unit/Int sort. Opaque constructor
+distinctness applies only to actual referenced constants from a registry
+group without an exact datatype constructor. Exact datatype distinctness
+and injectivity are Z3 theory, not additional guessed axioms.
+Only explicitly validated structural-measure metadata installs recursive
+Z3 functions: nullary zero, otherwise one plus the measure of each
+same-type recursive field. A custom measure named size with different
+constructor equations is not given cardinality semantics. Matching
+actual sorts are required; never create a fresh unconstrained recursive
+measure to repair a mismatch. Actual datatype recognizers and selectors
+participate in the bounded guarded reflection solver.
+
 This is intentionally still a **partial verification seam**, not full
-compiler acceptance. Exact inductive datatypes
-and selectors/recognizers/recursive measures, custom/opaque sorts and
-abstract set macros, unresolved Horn assignments, unsupported function
-domains and remaining malformed scalar coercions return unsupported. The
-source's recovery rebinds some mismatched uninterpreted function domains
-during translation; do not silently assume that behavior in the native
-fragment. Higher-order, explicit custom sort scopes and unported
-datatype constructor/measure names are not substituted by opaque Int or
-unconstrained proof symbols. The native solver is not yet the default
-checker, and the full driver still needs precondition-first evaluation,
-Horn solving and checked artifact/proof linking.
+compiler acceptance. Abstract set macros (including their Float singleton/coercion boundary), unresolved Horn assignments,
+unsupported function domains, missing datatype instantiation evidence,
+malformed sorts or scalar coercions remain explicit. Low-level terms
+whose source fixture relies on prior-session datatype pre-materialization
+must supply a typed scope or explicit sort seed; the native leaf does not
+reuse hidden previous solver state. The source's recovery can rebind some
+mismatched truly uninterpreted functions during translation; the native
+fragment still rejects unported mismatches. Higher-order signatures and
+unresolved measures are not replaced with guessed proof symbols. The
+native solver is not the default checker, and the driver still needs
+precondition-first evaluation, Horn solving and checked artifact/proof
+linking.
 
 The differential harness independently uses actual source flattening
 (instrumented immediately before reflection for the first seam), actual
@@ -1103,6 +1136,17 @@ positive and negative refined arithmetic, Float arrays, and the original
 `normal_below_7_good.ae` / `normal_below_7_bad.ae` programs with Array and
 Math imports. Both sides verify the good and reject the bad example at
 this proof seam; no stochastic execution or empirical probability claim.
+The datatype extension adds actual Counter declarations with standard
+size/cardinality and two custom-equation variants (leaf=1 or increment=2):
+each correct two-constructor witness is verified and each false
+refinement rejected. It also runs actual packaged List programs through
+the same partial seam: both source and native stop at unsupported Horn
+constraints (source assertion on an unresolved match_predicate), not
+a claim that List already passes whole verification. Independent direct
+source-Z3 cases cover exact Nat/Tree/List/Pair constructor and selector
+theory, paired sort-directed shared nil translation, ordinary UFDs and
+custom opaque sorts, wrong branches, malformed declarations, structural
+measures, and guarded datatype reflection.
 The debug native probe uses a bounded 64 MiB stack to accommodate the
 actual deep imported definition spine (the default main stack overflowed).
 Production stack-safe traversal remains an end-to-end hardening item. Native

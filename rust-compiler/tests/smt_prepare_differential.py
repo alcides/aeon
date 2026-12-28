@@ -14,7 +14,7 @@ from aeon.core import liquid as L, types as Y
 from aeon.utils.name import fresh_counter
 from aeon.utils.location import FileLocation
 from aeon.verification import smt as S, vcs as V, reflection as R
-from aeon.verification.constructor_registry import register_constructors
+from aeon.verification.constructor_registry import register_constructors, register_measures
 from ast_differential import encode, decode
 from subtyping_differential import enc_c, dec_c
 from core_typing_differential import n, t, v, vr, ref, ab, app, lit
@@ -90,7 +90,26 @@ def oracle(r):
             reg = r.get("registry", {})
             for ty, names in reg.get("groups", {}).items():
                 register_constructors(ty, names, reg.get("parameter_counts", {}).get(ty, 0), reg.get("fields", {}))
+            for ty, names in reg.get("measures", {}).items():
+                register_measures(ty, names, structural=reg.get("structural_measures", {}).get(ty, []))
             ctx = scope_from_wire(r.get("scope"))
+
+            if a["kind"] == "shared_constructor":
+                import z3
+                from aeon.verification.smt_datatypes import constructors_for_env
+
+                expr = decode("liquid", a["expr"])
+                try:
+                    expected = [S.get_sort(decode("type", ty)) for ty in a["expected"]]
+                    memo = {}
+                    env = constructors_for_env()
+                    actual = [S._translate_at_sort(expr, sort, env, memo) for sort in expected]
+                    result = [
+                        [str(value.sort()), value.sort() == sort] for value, sort in zip(actual, expected, strict=True)
+                    ]
+                except (z3.Z3Exception, AssertionError, KeyError, TypeError, ValueError, AttributeError):
+                    result = "unsupported"
+                return {"result": {"value": result}}
 
             if a["kind"] == "verify":
                 return {"result": {"value": {"status": source_verdict(dec_c(a["vc"]), ctx, a["timeout_ms"])}}}
@@ -933,6 +952,291 @@ def connected_real_corpus():
     programs += [
         (root / "examples/probabilistic" / f"normal_below_7_{kind}.ae").read_text() for kind in ("good", "bad")
     ]
+    for source in programs:
+        yield {
+            **proto,
+            "request": {
+                **proto["request"],
+                "source": source,
+                "package": str(root / "aeon"),
+                "lower": True,
+                "bind_result": True,
+                "check_smt": True,
+                "wellformed": False,
+            },
+        }
+
+
+def datatype_validity_cases():
+    """Actual source flatten/translate/Z3 oracle, with explicit registry data."""
+    i, b, u, f = Y.t_int, Y.t_bool, Y.t_unit, Y.t_float
+    x, y, z, w = [n(name, idx) for idx, name in enumerate(("x", "y", "z", "w"), 14)]
+    xv, yv, zv, wv = map(L.LiquidVar, (x, y, z, w))
+    groups = {"Nat": ["Nat_zero", "Nat_succ"], "List": ["List_nil", "List_cons"], "Tree": ["Tree_leaf", "Tree_branch"]}
+    fields = {"Nat_succ": ["Nat"], "List_cons": ["#0", "List"], "Tree_branch": ["Tree", "Tree"]}
+    measures = {"Nat": ["Nat_size", "Nat_weight"], "List": ["List_size"], "Tree": ["Tree_size"]}
+    structural = {"Nat": ["Nat_size"], "List": ["List_size"], "Tree": ["Tree_size"]}
+    reg = {
+        "groups": groups,
+        "fields": fields,
+        "parameter_counts": {"Nat": 0, "List": 1, "Tree": 0},
+        "measures": measures,
+        "structural_measures": structural,
+    }
+    nat = t("Nat")
+    li, lb, lf = t("List", i, ident=78), t("List", b, ident=79), t("List", f, ident=80)
+    zero, nil, leaf = [L.LiquidVar(n(name, 0)) for name in ("Nat_zero", "List_nil", "Tree_leaf")]
+
+    def prove(goal, variables=None, premises=(), functions=None, sorts=("Top",), registry=reg):
+        scope = S.SMTContext(list(sorts), functions or {}, variables or {}, list(premises), {})
+        return req("verify", scope, registry, vc=enc_c(V.LiquidConstraint(goal)), timeout_ms=1000)
+
+    def succ(v0):
+        return app("Nat_succ", v0)
+
+    def cons(a, v0):
+        return app("List_cons", a, v0)
+
+    # Type declarations in the source sorts list force exact Nat and Tree
+    # materialization even for entirely ground queries.
+    nums = [zero]
+    for _ in range(5):
+        nums.append(succ(nums[-1]))
+    for j, a in enumerate(nums):
+        for k, c in enumerate(nums):
+            for op in ("==", "!="):
+                yield prove(app(op, a, c), sorts=("Top", "Nat"))
+            yield prove(app("==", app("Nat_size", a), lit(k)), sorts=("Top", "Nat"))
+        for goal in [
+            app("$is:Nat_zero:0", a),
+            app("$is:Nat_succ:0", a),
+            app("==", app("$field:Nat_succ:0", a), nums[max(j - 1, 0)]),
+        ]:
+            yield prove(goal, sorts=("Top", "Nat"))
+        # Wrong selector on zero is unconstrained, not an asserted equation.
+        yield prove(app("==", app("$field:Nat_succ:0", zero), a), sorts=("Top", "Nat"))
+    tr = app("Tree_branch", leaf, leaf)
+    tr2 = app("Tree_branch", tr, tr)
+    for v0, sz in [(leaf, 0), (tr, 1), (tr2, 3)]:
+        for goal in [
+            app("==", app("Tree_size", v0), lit(sz)),
+            app("==", app("Tree_size", v0), lit(sz + 1)),
+            app("$is:Tree_branch:0", v0),
+        ]:
+            yield prove(goal, sorts=("Top", "Tree"))
+    for v0 in nums[:4]:
+        for guard in [app("==", xv, v0), app("$is:Nat_zero:0", xv), app("$is:Nat_succ:0", xv)]:
+            for goal in [
+                app("==", xv, v0),
+                app("==", app("Nat_size", xv), lit(0)),
+                app("$is:Nat_zero:0", xv),
+                app("==", app("Nat_size", v0), lit(1)),
+            ]:
+                yield prove(goal, {str(x): t("Nat", ident=9501)}, [guard])
+    # Different monomorphic instances and head binder identities. Both typed
+    # nil occurrences are actually consumed at their own sort (and each
+    # selector/measure sees its argument's actual native datatype).
+    for types, vals in [
+        ([li, lb], [lit(3), lit(True)]),
+        ([lb, li], [lit(False), lit(7)]),
+        ([li, lf], [lit(1), lit(0.1)]),
+        ([lf, li], [lit(0.2), lit(2)]),
+    ]:
+        vars_ = {str(x): types[0], str(y): types[1]}
+        for px, py in [
+            (nil, nil),
+            (cons(vals[0], nil), nil),
+            (nil, cons(vals[1], nil)),
+            (cons(vals[0], nil), cons(vals[1], nil)),
+        ]:
+            premises = [app("==", xv, px), app("==", yv, py)]
+            for goal in [
+                app("==", xv, nil),
+                app("==", nil, yv),
+                app("==", app("List_size", xv), lit(0)),
+                app("==", app("List_size", yv), lit(1)),
+                app("$is:List_cons:0", xv),
+                app("$is:List_nil:0", yv),
+                app("==", app("$field:List_cons:0", xv), vals[0]),
+                app("==", app("$field:List_cons:0", yv), vals[1]),
+                app("==", app("$field:List_cons:1", xv), nil),
+                app("==", app("$field:List_cons:1", yv), nil),
+                app("==", xv, yv),
+            ]:
+                yield prove(goal, vars_, premises)
+        # Native uninterpreted functions consume monomorphic constructors via
+        # declared domain; both sides of the goal must use the right sort.
+        funcs = {str(z): ab(types[0], i, x), str(w): ab(types[1], i, y)}
+        premises = [app("==", app("z", nil, ident=16), lit(1)), app("==", app("w", nil, ident=17), lit(2))]
+        for goal in [
+            app("==", app("z", nil, ident=16), lit(1)),
+            app("==", app("w", nil, ident=17), lit(2)),
+            app("==", app("z", nil, ident=16), app("w", nil, ident=17)),
+        ]:
+            yield prove(goal, functions=funcs, premises=premises)
+    # Unlike separate JSON occurrences, this action translates the single
+    # decoded object repeatedly inside one native/source context and memo.
+    for expected in [[li, lb, li], [lb, li, lb], [lf, li, lf], [li, t("List", i, ident=99), lb]]:
+        yield req(
+            "shared_constructor",
+            registry=reg,
+            expr=encode("liquid", nil),
+            expected=[encode("type", ty) for ty in expected],
+        )
+    # Actual source guarded reflection selects a constructor branch with
+    # native datatype recognizers. Recursive equations are admitted only
+    # on the justified branch; the unknown branch is left opaque.
+    formal = n("arg", 95)
+    fv = L.LiquidVar(formal)
+    fn = n("count", 96)
+    fn_ty = ab(nat, i, formal)
+    recursive = app(
+        "ite", app("$is:Nat_zero:0", fv), lit(0), app("+", lit(1), app("count", app("$field:Nat_succ:0", fv), ident=96))
+    )
+    simple = app("ite", app("$is:Nat_zero:0", fv), lit(7), lit(9))
+    for body, base, step in [(recursive, 0, 1), (simple, 7, 9)]:
+        for j, v0 in enumerate(nums[:4]):
+            expected = j if body is recursive else (base if j == 0 else step)
+            for actual, guards in [(v0, []), (xv, [app("==", xv, v0)])]:
+                sc = S.SMTContext(["Top", "Nat"], {str(fn): fn_ty}, {str(x): nat}, guards, {str(fn): ((formal,), body)})
+                for value in (expected, expected + 1):
+                    yield req(
+                        "verify",
+                        sc,
+                        reg,
+                        vc=enc_c(V.LiquidConstraint(app("==", app("count", actual, ident=96), lit(value)))),
+                        timeout_ms=1000,
+                    )
+    # Nullary constructors shadowed with local Int/Unit bindings: the typed
+    # scalar remains a normal variable, never a free datatype constructor.
+    shadow = n("List_nil", 9509)
+    for ty, value in [(i, lit(7)), (u, lit(None))]:
+        for goal in [
+            app("==", L.LiquidVar(shadow), value),
+            app("!=", L.LiquidVar(shadow), value),
+            app("==", lit(1), lit(2)),
+        ]:
+            yield prove(
+                goal, {str(shadow): ty, str(x): li}, [app("==", L.LiquidVar(shadow), value), app("==", xv, nil)]
+            )
+    # Non-structural measure with a declared signature remains uninterpreted,
+    # including a misleading canonical spelling and both negative controls.
+    for name in ("Nat_weight", "Nat_size"):
+        no_struct = {**reg, "structural_measures": {}}
+        sig = ab(nat, i, x)
+        funcs = {name: sig}
+        for v0 in nums[:3]:
+            for result in (0, 1, 2):
+                call = app(name, v0)
+                for premises in ([], [app("==", call, lit(2))]):
+                    yield prove(
+                        app("==", call, lit(result)),
+                        premises=premises,
+                        functions=funcs,
+                        sorts=("Top", "Nat"),
+                        registry=no_struct,
+                    )
+    # Source opaque names preserve full identity. Lowercase/non-uppercase
+    # sorts use Int fallback as in get_sort; registered under-applied List
+    # remains opaque, so only referenced opaque constants gain Distinct.
+    for a, c in [
+        (t("Token", ident=23), t("Token", ident=23)),
+        (t("Token", ident=23), t("Token", ident=24)),
+        (t("Box", i, ident=23), t("Box", b, ident=23)),
+        (t("État"), t("État")),
+        (t("a"), t("_opaque")),
+        (t("List"), t("List")),
+    ]:
+        for goal in [app("==", xv, xv), app("==", xv, yv), app("!=", xv, yv)]:
+            yield prove(goal, {str(x): a, str(y): c})
+    opaque = {"groups": {"Token": ["Token_a", "Token_b"]}, "parameter_counts": {"Token": 1}}
+    ca, cb = n("Token_a", 1), n("Token_b", 2)
+    for goal in [app("==", L.LiquidVar(ca), L.LiquidVar(cb)), app("!=", L.LiquidVar(ca), L.LiquidVar(cb))]:
+        yield prove(goal, {str(ca): t("Token"), str(cb): t("Token")}, registry=opaque)
+    # Parameter fields retain their actual sorts; opaque open/under-applied
+    # carriers do not accidentally become the fully instantiated datatype.
+    pair_reg = {"groups": {"Pair": ["Pair_mk"]}, "parameter_counts": {"Pair": 2}, "fields": {"Pair_mk": ["#0", "#1"]}}
+    for types, values in [((i, b), (lit(7), lit(True))), ((b, i), (lit(False), lit(4))), ((f, i), (lit(0.1), lit(9)))]:
+        pair = t("Pair", *types, ident=109)
+        actual = app("Pair_mk", *values)
+        for goal in [
+            app("==", xv, actual),
+            app("$is:Pair_mk:0", xv),
+            app("==", app("$field:Pair_mk:0", xv), values[0]),
+            app("==", app("$field:Pair_mk:1", xv), values[1]),
+            app("!=", app("$field:Pair_mk:0", xv), values[0]),
+        ]:
+            yield prove(goal, {str(x): pair}, [app("==", xv, actual)], registry=pair_reg)
+    open_list = t("List", Y.TypeVar(n("a", 9501)), ident=9502)
+    for ty in [open_list, t("List"), t("List", i, b)]:
+        yield prove(app("==", xv, xv), {str(x): ty})
+        yield prove(app("==", xv, yv), {str(x): ty, str(y): ty})
+    # Z3 rejects a datatype without any well-founded inhabitant; malformed
+    # field skeletons are explicit translation failures rather than proofs.
+    for bad in [
+        {"groups": {"Loop": ["Loop_next"]}, "fields": {"Loop_next": ["Loop"]}},
+        {"groups": {"Loop": ["Loop_next"]}, "fields": {"Loop_next": ["#1"]}, "parameter_counts": {"Loop": 0}},
+    ]:
+        yield prove(app("==", xv, yv), {str(x): t("Loop"), str(y): t("Loop")}, registry=bad)
+    # Unicode version boundary: U+1C89 is uppercase in newer Unicode,
+    # but unassigned in Python 3.12's frozen Unicode 15.0.
+    for name in ["Ᲊ", "État", "Ωmega", "ǅ"]:
+        for goal in [app("==", xv, lit(7)), app("==", xv, xv)]:
+            yield prove(goal, {str(x): t(name)})
+    # Frozen get_sort classifies Bool as concrete but encodes BOTH Set Bool
+    # and Set Int as Array(Int, Bool). Pin the real behavior, not the comment.
+    sb = t("Set", b)
+    si = t("Set", i)
+    singleton = app("Set_sng", lit(1))
+    empty = L.LiquidVar(n("Set_empty", 0))
+    for ty in (sb, si):
+        for goal in [
+            app("==", xv, yv),
+            app("!=", xv, yv),
+            app("Set_mem", lit(1), xv),
+            app("Set_mem", lit(2), xv),
+            app("Set_mem", lit(True), xv),
+            app("Set_mem", zv, xv),
+            app("Set_sub", empty, xv),
+            app("Set_sub", xv, empty),
+        ]:
+            yield prove(goal, {str(x): ty, str(y): si, str(z): b}, [app("==", xv, singleton), app("==", yv, singleton)])
+    yield prove(app("==", app("Set_sng", lit(True)), empty))
+    yield prove(app("Set_mem", lit(True), singleton))
+    # Source initial scope has actual opaque nominal types, with no constructor
+    # declarations; same-sort functions preserve exact equality, distinct
+    # parameter instantiations and uppercase names don't alias.
+    for ty in [t("Token", ident=22), t("Pair", i, b, ident=32), t("Ω"), t("a")]:
+        fn = {str(z): ab(ty, ty, x)}
+        for goal in [app("==", app("z", xv, ident=16), xv), app("==", app("z", xv, ident=16), app("z", yv, ident=16))]:
+            yield prove(goal, {str(x): ty, str(y): ty}, [app("==", xv, yv)], fn)
+
+
+def connected_datatype_corpus():
+    from pathlib import Path
+    from desugar_differential import corpus as sources
+
+    proto = next(iter(sources()))
+    root = Path(__file__).resolve().parents[2]
+    programs = [
+        "open List\ndef main (x:Int) : Int := if empty (cons 1 nil) then 1 else 0;",
+        "open List\ndef f(x:Int):{r:(List Int)|List.size r = 1}:=cons x nil; def main(_:Int):Int:=0;",
+        "open List\ndef f(x:Int):{r:(List Int)|List.size r = 2}:=cons x nil; def main(_:Int):Int:=0;",
+        "open List\ndef f(x:Bool):{r:(List Bool)|List.size r = 1}:=cons x nil; def main(_:Int):Int:=0;",
+        "open List\ndef f(x:Bool):{r:(List Bool)|List.size r = 0}:=cons x nil; def main(_:Int):Int:=0;",
+    ]
+    for measure, leaf, increment in [("size", 0, 1), ("cardinality", 0, 1), ("size", 1, 1), ("size", 0, 2)]:
+        program = f"""
+inductive Counter
+| zero : {{v:Counter | {measure} v = {leaf}}}
+| next (tail:Counter) : {{v:Counter | {increment} + {measure} tail = {measure} v}}
++ {measure} (v:Counter) : Int
+"""
+        for result in [leaf + 2 * increment, leaf + 2 * increment + 1]:
+            programs.append(
+                program
+                + f"\ndef f(_:Int):{{r:Counter|Counter.{measure} r = {result}}}:=Counter.next (Counter.next Counter.zero); def main(_:Int):Int:=0;"
+            )
     for source in programs:
         yield {
             **proto,

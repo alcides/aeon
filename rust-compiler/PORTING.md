@@ -1451,3 +1451,101 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   CI succeeded; independent Python application CI failed separately.
   Frozen Python reference tests `smt_modulo_runtime_test.py` and
   `division_by_zero_test.py`: **61 passed** in 11.41s (six warnings).
+
+## Checkpoint 25 — native exact datatypes, nominal opaque carriers and structural measures
+
+- `smt_carriers.rs`: actual context-local sort table. Source primitive
+  mapping (Float remains Real), explicit scope sorts, Unicode 15 uppercase
+  check (generated ranges, including version boundary U+1C89), nominal
+  name and parametric mangling, lower/nonuppercase fallback Int,
+  opaque under-applied and raw-TypeVar-open instantiations; exact-data
+  logical sort names remove head binder id and primitive argument ids,
+  retain nonprimitive nested mangling. Actual Z3 DatatypeBuilder validates
+  constructor declarations, field skeletons and recursive placeholders.
+  Same-head field is recursive; another nominal field whose builder is
+  open uses the source's opaque forward sort, not invented mutual recursion.
+  Bounded carrier construction, type nesting and constructor/field counts;
+  malformed or non-well-founded native sorts are unsupported.
+- `smt_solver.rs`: source referenced variable/signature materialization
+  before translating either side, explicit scope sorts, actual typed
+  constructors as constants and applications, sort-directed `term_at`
+  for equality, function domains and recursive constructor arguments,
+  typed tester/selector applications by registry order and actual argument
+  datatype. Shared nil is not resolved through identity-only memo;
+  inspect single object at List Int, List Bool, List Float, both orders,
+  and different head ids. Exact scalar constructor-name shadows use
+  declared Int/Unit values. Native theory supplies constructor
+  distinctness/injectivity; source opaque distinctness uses only
+  referenced registry constants not represented by exact datatype
+  constructors. Actual carrier mismatch is not repaired with a guessed
+  proof symbol. Missing monomorphic carrier evidence is explicit; no
+  source-session hidden cache in the target.
+- Structural recursive measures are native Z3 RecFuncDecl only with
+  registry-validated constructor equations (zero for nullary, one plus
+  each recursive same-head field for others). Matching actual sort is
+  required, and no free UFD replacement for a real recursive measure
+  on a mismatched sort. Custom declared measure named size does not
+  gain structural semantics by spelling. The source's real checked
+  size/cardinality vs leaf=1 / increment=2 custom Counter declarations
+  all have paired connected valid and invalid witnesses, 4 valid and
+  4 invalid. Actual packaged List (Int and Bool) programs reach the
+  partial SMT seam but both sides report unsupported; source inspection
+  identifies unresolved Horn `match_predicate` at clause 7. Do not claim
+  full List or driver verification until whole-constraint Horn solving.
+- Guarded native reflection now resolves real datatype recognizers and
+  selectors, including paired recursive count and nonrecursive
+  branch-specific results over ground and premise-bound Nat values.
+  Incorrect constructor/measure claims return SAT; unknown or unsupported
+  remain unproved. No induction or execution claim based on this seam.
+- Added 514 independent direct requests (218 valid, 268 invalid,
+  24 unsupported, 4 actual shared-object sort checks) and 13 connected
+  programs (4 valid, 4 invalid, 5 explicitly unsupported). Exact source
+  Z3 tests cover Nat, Tree, List/Pair parameter field sorts; both nil orders,
+  constructor-name lexical shadows, opaque type and nested name
+  identities, Unicode upper boundary, well-foundedness errors, custom
+  measure negative controls, structural multi-field count, guarded
+  reflection, and first-order calls. Four shared-sort requests decode
+  exactly one term object and use one source/native context/memo, rather
+  than distinct JSON-decoded nil nodes. Focused 527 comparisons: zero
+  divergences. Earlier 2,235-request focused old/new solver regression
+  corpus also passed (before 31 additional datatype controls).
+- Exact checkpoint 24 GitHub Rust build failed before tests on the
+  pinned z3-sys official release API HTTP 403 (not established that
+  it was a rate limit; source code confirmed response check). Docs passed,
+  separate Python application failed. Local direct official asset checked
+  against the pinned checksum and static build still passes. Workflow
+  now supplies the Actions job's existing **contents: read** token to
+  the crate's supported READ_ONLY_GITHUB_TOKEN only during Cargo
+  build/test/clippy, not to the probe or Python toolchain; no broader
+  scope or personal credential, no change to Z3 5.4.1. New CI must verify
+  the fix, not assumed successful.
+- Next: actual abstract-set macro expansion before native proof, typed
+  opaque membership and extensional comparisons at the source shared
+  skolem; retain concrete Int/Bool set behavior and #720 Snoc/Reverse
+  checked witness and identity-negative controls (not synthesis results).
+  Whole-constraint Horn assignment before splitting; auxiliary recursor
+  entailment; precondition-first driver, checked imports/artifacts,
+  proofs, runtime, native synthesis, LLVM, CLI/LSP. No change to Python
+  default or product source.
+- Initial verified full differential gate: 59,688 requests, zero
+  mismatches (527 added, 6m58.901s). Subsequent source characterization
+  found an existing concrete-carrier parity gap: despite the documentation,
+  frozen Python `get_sort(Set Bool)` and `get_sort(Set Int)` both return
+  `Array(Int, Bool)`; actual Bool-valued membership/singleton raise Z3
+  domain errors. Align the native sort identity and pin 18 direct
+  comparisons (same-set alias, integer membership/subset, Bool rejected),
+  plus a native unit. No Python source behavior change. Typed abstract
+  Float singleton/membership macro and concrete Float-to-Int coercion
+  need to be implemented together in the next macro slice; do not
+  silently make a typed abstract Float set into a concrete Int set.
+- Native PATH-absent smoke: 17 responses, four shared-object typed
+  sort checks, 4 valid Counter programs, 4 invalid, 5 explicitly
+  unsupported List programs; no dynamic libz3 dependency. Frozen
+  focused Python datatype/reflection suite: **21 passed**.
+- **Final checked head:** 59,706 differential requests, zero mismatches
+  (545 additional: 532 direct, 224 valid, 274 invalid, 30 unsupported,
+  4 shared-object typed sort inspections; 13 connected). Actual final
+  aggregate elapsed 5m50.995s. 148 native unit tests; all-target/all-feature
+  native build, formatting, Clippy -D warnings and all three generated
+  table checks passed. Frozen focused Python: 21 datatype/reflection
+  tests plus 7 concrete set tests.

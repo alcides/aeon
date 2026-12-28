@@ -24,6 +24,10 @@ enum Action {
         timeout_ms: u32,
     },
     SolverVersion,
+    SharedConstructor {
+        expr: Liquid,
+        expected: Vec<Type>,
+    },
     Guarded,
     Ple {
         expr: Liquid,
@@ -81,6 +85,11 @@ pub fn run(req: Request) -> Value {
             return json!({"result":{"value":{"status":wire["status"]}}});
         }
         Action::SolverVersion => Ok(json!(aeon_compiler::smt_solver::solver_version())),
+        Action::SharedConstructor { expr, expected } => {
+            let value =
+                aeon_compiler::smt_solver::inspect_shared_constructor(&expr, &expected, reg);
+            return json!({"result":{"value":value.map_or_else(|_|json!("unsupported"),|x|json!(x))}});
+        }
         Action::Guarded => {
             aeon_compiler::smt_reflect::needs_guarded_evaluation(&scope.reflected).map(|v| json!(v))
         }

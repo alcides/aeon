@@ -1,18 +1,25 @@
-//! Native Z3 discharge for the supported concrete carrier fragment.
-//! This is an explicit partial verifier: Horn clauses and abstract/
-//! inductive carrier encodings are not guessed. Guarded reflection uses actual
+//! Native Z3 discharge for concrete, opaque and exact datatype carriers.
+//! This remains a partial verifier: Horn assignments and abstract-set macros
+//! are not guessed. Guarded reflection uses actual
 //! solver decisions, and unsupported paths remain unproved.
 use crate::{
-    ast::{Liquid, LiquidNode, Literal, Type, TypeNode},
+    ast::{Liquid, LiquidNode, Literal, Type},
     inductives::ConstructorRegistry,
     name::{FreshCounter, Name},
+    smt_carriers::{Carrier, DatatypeInfo, SortTable, logical_name, strip_id},
     smt_numeric::{self, HostNumber},
     smt_prepare::{Clause, Scope, prepare_clause_with_specializer, walk_scoped},
     smt_reflect::{GuardDecision, ReflectionPreparation, evaluate_guarded, prepare_reflection},
     vcs::Constraint,
 };
 use serde::Serialize;
-use std::{cmp::Ordering, collections::HashMap, rc::Rc, str::FromStr, sync::Arc};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    str::FromStr,
+    sync::Arc,
+};
 use z3::{
     Config, FuncDecl, Params, SatResult, Solver, Sort, Symbol,
     ast::{Ast, Bool, Dynamic, Int, Real, Seq, Set, String as ZString},
@@ -44,17 +51,6 @@ fn classify(result: SatResult, model: Option<String>, reason: Option<String>) ->
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Carrier {
-    Int,
-    Real,
-    Bool,
-    String,
-    Unit,
-    Array(Box<Carrier>),
-    SetInt,
-    SetBool,
-}
 #[derive(Clone, Debug)]
 struct Value {
     data: ValueData,
@@ -147,102 +143,13 @@ impl Value {
             .ok_or_else(|| "expected Array sequence".into())
     }
     fn as_set(&self) -> Result<Set> {
-        if !matches!(self.carrier, Carrier::SetInt | Carrier::SetBool) {
+        if !matches!(self.carrier, Carrier::SetInt) {
             return unsupported("expected concrete Set");
         }
         self.ast()?
             .as_set()
             .ok_or_else(|| "expected concrete Set".into())
     }
-}
-fn carrier(t: &Type, d: usize) -> Result<Carrier> {
-    if d > 128 {
-        return unsupported("carrier nesting limit");
-    }
-    match &*t.node {
-        TypeNode::Top => Ok(Carrier::Int),
-        TypeNode::Refined { base, .. } => carrier(base, d + 1),
-        TypeNode::Constructor { name, args, .. } => match name.pretty() {
-            "Int" | "Top" => Ok(Carrier::Int),
-            "Bool" => Ok(Carrier::Bool),
-            "String" => Ok(Carrier::String),
-            "Unit" => Ok(Carrier::Unit),
-            "Array" if args.len() == 1 => Ok(Carrier::Array(Box::new(carrier(&args[0], d + 1)?))),
-            "Set" if args.is_empty() => Ok(Carrier::SetInt),
-            "Set" => {
-                let elem = args[0].base();
-                match &*elem.node {
-                    TypeNode::Constructor { name, args, .. }
-                        if args.is_empty() && name.pretty() == "Int" =>
-                    {
-                        Ok(Carrier::SetInt)
-                    }
-                    TypeNode::Constructor { name, args, .. }
-                        if args.is_empty() && name.pretty() == "Bool" =>
-                    {
-                        Ok(Carrier::SetBool)
-                    }
-                    _ => unsupported("abstract set macro expansion not yet ported"),
-                }
-            }
-            "Float" => Ok(Carrier::Real),
-            // Lowered scalar TypeVars use lowercase constructor names in
-            // source get_sort. Open parametric carriers remain unsupported.
-            _ if args.is_empty()
-                && name
-                    .pretty()
-                    .chars()
-                    .next()
-                    .is_some_and(crate::vcs::python_is_lower) =>
-            {
-                Ok(Carrier::Int)
-            }
-            _ => unsupported(format!("unsupported carrier {t}")),
-        },
-        _ => unsupported(format!("unsupported carrier {t}")),
-    }
-}
-fn signature(mut ty: &Type) -> Result<(Vec<Carrier>, Carrier)> {
-    let mut args = vec![];
-    while let TypeNode::Polymorphism { body, .. } = &*ty.node {
-        ty = body;
-    }
-    while let TypeNode::Abstraction {
-        var_type, result, ..
-    } = &*ty.node
-    {
-        args.push(match &*var_type.node {
-            TypeNode::Top => Carrier::Unit,
-            TypeNode::Var { name }
-                if name
-                    .pretty()
-                    .chars()
-                    .next()
-                    .is_some_and(crate::vcs::python_is_lower) =>
-            {
-                Carrier::Int
-            }
-            _ => carrier(var_type, 0)?,
-        });
-        ty = result;
-        if args.len() > 512 {
-            return unsupported("function arity limit");
-        }
-    }
-    let ret = match &*ty.node {
-        TypeNode::Top => Carrier::Unit,
-        TypeNode::Var { name }
-            if name
-                .pretty()
-                .chars()
-                .next()
-                .is_some_and(crate::vcs::python_is_lower) =>
-        {
-            Carrier::Int
-        }
-        _ => carrier(ty, 0)?,
-    };
-    Ok((args, ret))
 }
 struct Function {
     decl: FuncDecl,
@@ -252,7 +159,7 @@ struct Function {
 struct Translator<'a> {
     scope: &'a Scope,
     registry: &'a ConstructorRegistry,
-    unit_sort: Sort,
+    sorts: SortTable<'a>,
     unit: Dynamic,
     vars: HashMap<String, Value>,
     functions: HashMap<String, Function>,
@@ -269,7 +176,7 @@ impl<'a> Translator<'a> {
         Self {
             scope,
             registry,
-            unit_sort,
+            sorts: SortTable::new(registry, unit_sort),
             unit,
             vars: HashMap::new(),
             functions: HashMap::new(),
@@ -277,54 +184,86 @@ impl<'a> Translator<'a> {
             remaining: 1_000_000,
         }
     }
-    fn sort(&self, c: &Carrier) -> Sort {
-        match c {
-            Carrier::Int => Sort::int(),
-            Carrier::Real => Sort::real(),
-            Carrier::Bool => Sort::bool(),
-            Carrier::String => Sort::string(),
-            Carrier::Unit => self.unit_sort.clone(),
-            Carrier::Array(e) => Sort::seq(&self.sort(e)),
-            Carrier::SetInt => Sort::set(&Sort::int()),
-            Carrier::SetBool => Sort::set(&Sort::bool()),
-        }
-    }
-    fn declared_constructor(&self, n: &Name) -> bool {
-        self.registry
-            .groups
-            .values()
-            .flatten()
-            .any(|c| c == n.pretty())
-            || self
-                .registry
-                .measures
-                .values()
-                .flatten()
-                .any(|m| m == n.pretty())
-    }
-    fn check_symbol(&self, n: &Name) -> Result<()> {
-        if n.to_string().contains('\0') {
+    fn check_symbol(s: &str) -> Result<()> {
+        if s.contains('\0') {
             return unsupported("NUL in SMT symbol");
-        }
-        if self.declared_constructor(n) {
-            return unsupported("datatype constructor/measure translation not yet ported");
         }
         Ok(())
     }
+    fn pre_materialize(&mut self, premise: &Liquid, goal: &Liquid) -> Result<HashSet<String>> {
+        // Source materialises all *referenced* variable carriers followed by
+        // referenced signature carriers before resolving any constructors.
+        let mut names = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut pending = vec![premise, goal];
+        while let Some(t) = pending.pop() {
+            if !seen.insert(Arc::as_ptr(&t.node) as usize) {
+                continue;
+            }
+            if seen.len() > 1_000_000 {
+                return unsupported("referenced symbol resource limit");
+            }
+            match &*t.node {
+                LiquidNode::Var { name } => {
+                    names.insert(name.to_string());
+                }
+                LiquidNode::App { fun, args } => {
+                    names.insert(fun.to_string());
+                    pending.extend(args);
+                }
+                _ => {}
+            }
+        }
+        for name in &self.scope.sorts {
+            self.sorts.carrier(&Type::builtin(name), 0)?;
+        }
+        for key in self.scope.variables.keys().filter(|k| names.contains(*k)) {
+            let ty = self.scope.variables.get(key).ok_or("missing variable")?;
+            self.sorts.variable_carrier(ty)?;
+        }
+        for key in self.scope.functions.keys().filter(|k| names.contains(*k)) {
+            // Unprojectable polymorphic/higher-order templates are skipped by
+            // the source; if they are actually applied, validate their domain.
+            let ty = self.scope.functions.get(key).ok_or("missing function")?;
+            let _ = self.sorts.signature(ty);
+        }
+        Ok(names)
+    }
+    fn scoped_variable(&mut self, key: &str) -> Result<Option<Value>> {
+        Self::check_symbol(key)?;
+        if let Some(v) = self.vars.get(key) {
+            return Ok(Some(v.clone()));
+        }
+        let Some(t) = self.scope.variables.get(&key.to_owned()) else {
+            return Ok(None);
+        };
+        let c = self.sorts.variable_carrier(t)?;
+        let value = if let Some((info, i)) = self.sorts.ctor_at(key, &c)
+            && info.domains[i].is_empty()
+        {
+            Value::new(&info.dt.variants[i].constructor.apply(&[]), c)
+        } else {
+            Value::new(&Dynamic::new_const(key, &self.sorts.sort(&c)?), c)
+        };
+        self.vars.insert(key.into(), value.clone());
+        Ok(Some(value))
+    }
     fn variable(&mut self, n: &Name) -> Result<Value> {
-        self.check_symbol(n)?;
         let key = n.to_string();
-        if let Some(v) = self.vars.get(&key) {
-            return Ok(v.clone());
+        Self::check_symbol(&key)?;
+        if let Some(v) = self.scoped_variable(&key)? {
+            return Ok(v);
         }
         if self.scope.functions.contains_key(&key) {
             return unsupported(format!("function {n} referred to as a scalar"));
         }
-        if let Some(t) = self.scope.variables.get(&key) {
-            let c = carrier(t, 0)?;
-            let v = Value::new(&Dynamic::new_const(key.clone(), &self.sort(&c)), c);
-            self.vars.insert(key, v.clone());
-            return Ok(v);
+        if let Some((info, i)) = self.sorts.constructor(&key)
+            && info.domains[i].is_empty()
+        {
+            return Ok(Value::new(
+                &info.dt.variants[i].constructor.apply(&[]),
+                Carrier::Datatype(info.key.clone()),
+            ));
         }
         // Source Set_empty is a literal value, not a nullary callable.
         if key == "Set_empty" {
@@ -332,39 +271,262 @@ impl<'a> Translator<'a> {
         }
         unsupported(format!("undeclared scalar {n}"))
     }
-    fn function(&mut self, n: &Name, args: &[Value]) -> Result<Value> {
-        self.check_symbol(n)?;
-        let key = n.to_string();
-        if !self.functions.contains_key(&key) {
-            let ty = self
-                .scope
-                .functions
-                .get(&key)
-                .ok_or_else(|| format!("undeclared function {n}"))?;
-            let (domain, result) = signature(ty)?;
-            let sorts: Vec<_> = domain.iter().map(|t| self.sort(t)).collect();
-            let refs: Vec<_> = sorts.iter().collect();
-            let decl = FuncDecl::new(key.clone(), &refs, &self.sort(&result));
-            self.functions.insert(
-                key.clone(),
-                Function {
-                    decl,
-                    domain,
-                    result,
-                },
-            );
+    fn distinctness(&mut self, referenced: &HashSet<String>) -> Result<Vec<Bool>> {
+        let mut by_base = HashMap::new();
+        for key in self
+            .scope
+            .variables
+            .keys()
+            .filter(|k| referenced.contains(*k))
+        {
+            if let Some(v) = self.scoped_variable(key)? {
+                by_base.insert(strip_id(key).to_owned(), v);
+            }
         }
+        let mut facts = vec![];
+        for names in self.registry.groups.values() {
+            let mut vars = vec![];
+            for name in names {
+                if self.sorts.constructor(name).is_some() {
+                    continue;
+                }
+                if let Some(v) = by_base.get(name) {
+                    vars.push((v.carrier.clone(), v.ast()?));
+                }
+            }
+            if vars.len() >= 2 {
+                facts.push(self.sorts.distinct(&vars)?);
+            }
+        }
+        Ok(facts)
+    }
+    fn declare_function(&mut self, n: &Name) -> Result<()> {
+        let key = n.to_string();
+        Self::check_symbol(&key)?;
+        if self.functions.contains_key(&key) {
+            return Ok(());
+        }
+        let ty = self
+            .scope
+            .functions
+            .get(&key)
+            .ok_or_else(|| format!("undeclared function {n}"))?;
+        let (domain, result) = self.sorts.signature(ty)?;
+        let sorts: Vec<_> = domain
+            .iter()
+            .map(|t| self.sorts.sort(t))
+            .collect::<Result<_>>()?;
+        let refs: Vec<_> = sorts.iter().collect();
+        let decl = FuncDecl::new(key.clone(), &refs, &self.sorts.sort(&result)?);
+        self.functions.insert(
+            key,
+            Function {
+                decl,
+                domain,
+                result,
+            },
+        );
+        Ok(())
+    }
+    fn function(&mut self, n: &Name, args: &[Value]) -> Result<Value> {
+        let key = n.to_string();
+        self.declare_function(n)?;
         let fun = &self.functions[&key];
         if fun.domain.len() != args.len() {
             return unsupported(format!("wrong SMT arity for {n}"));
         }
-        let actual: Vec<Dynamic> = args
+        let actual: Vec<_> = args
             .iter()
             .zip(&fun.domain)
             .map(|(v, t)| v.as_carrier(t))
             .collect::<Result<_>>()?;
-        let args: Vec<&dyn Ast> = actual.iter().map(|v| v as &dyn Ast).collect();
-        Ok(Value::new(&fun.decl.apply(&args), fun.result.clone()))
+        let refs: Vec<&dyn Ast> = actual.iter().map(|v| v as &dyn Ast).collect();
+        Ok(Value::new(&fun.decl.apply(&refs), fun.result.clone()))
+    }
+    fn constructor(
+        &mut self,
+        info: Rc<DatatypeInfo>,
+        i: usize,
+        args: &[Liquid],
+        depth: usize,
+    ) -> Result<Value> {
+        let domain = &info.domains[i];
+        if args.len() != domain.len() {
+            return unsupported("datatype constructor arity mismatch");
+        }
+        let vals = args
+            .iter()
+            .zip(domain)
+            .map(|(a, c)| self.term_at(a, c, depth + 1)?.as_carrier(c))
+            .collect::<Result<Vec<_>>>()?;
+        let refs: Vec<&dyn Ast> = vals.iter().map(|v| v as &dyn Ast).collect();
+        Ok(Value::new(
+            &info.dt.variants[i].constructor.apply(&refs),
+            Carrier::Datatype(info.key.clone()),
+        ))
+    }
+    fn term_at(&mut self, t: &Liquid, expected: &Carrier, depth: usize) -> Result<Value> {
+        if depth > 512 || self.remaining == 0 {
+            return unsupported("SMT translation resource limit");
+        }
+        // Expected-sort construction is intentionally not cached by term
+        // identity alone: a single nil Arc may be consumed at List Int AND
+        // List Bool. Exact lexical bindings keep their declared other sorts.
+        let ctor = match &*t.node {
+            LiquidNode::Var { name } => self
+                .sorts
+                .ctor_at(&name.to_string(), expected)
+                .filter(|(d, i)| d.domains[*i].is_empty())
+                .map(|(d, i)| (d, i, &[][..])),
+            LiquidNode::App { fun, args } => self
+                .sorts
+                .ctor_at(&fun.to_string(), expected)
+                .map(|(d, i)| (d, i, args.as_slice())),
+            _ => None,
+        };
+        if let Some((info, i, args)) = ctor {
+            self.remaining -= 1;
+            return self.constructor(info, i, args, depth + 1);
+        }
+        self.term(t, depth + 1)
+    }
+    fn constructor_term(&self, t: &Liquid) -> bool {
+        match &*t.node {
+            LiquidNode::Var { name } => self.sorts.constructor(&name.to_string()).is_some(),
+            LiquidNode::App { fun, .. } => self.sorts.constructor(&fun.to_string()).is_some(),
+            _ => false,
+        }
+    }
+    fn datatype_operation(
+        &mut self,
+        kind: &str,
+        ctor: &str,
+        index: &num_bigint::BigInt,
+        args: &[Liquid],
+        depth: usize,
+    ) -> Result<Value> {
+        if args.len() != 1 {
+            return unsupported("datatype operation arity");
+        }
+        let arg = self.term(&args[0], depth + 1)?;
+        let info = self
+            .sorts
+            .datatype(&arg.carrier)
+            .ok_or("datatype operation on opaque carrier")?;
+        let i = info
+            .order
+            .iter()
+            .position(|c| c == ctor)
+            .ok_or("constructor not in argument datatype")?;
+        let ast = arg.ast()?;
+        let v = &info.dt.variants[i];
+        if kind == "$is" {
+            return Ok(Value::new(&v.tester.apply(&[&ast]), Carrier::Bool));
+        }
+        let j = usize::try_from(index).map_err(|_| "invalid datatype selector index")?;
+        let access = v
+            .accessors
+            .get(j)
+            .ok_or("invalid datatype selector index")?;
+        Ok(Value::new(
+            &access.apply(&[&ast]),
+            info.domains[i][j].clone(),
+        ))
+    }
+    fn app_term(&mut self, fun: &Name, args: &[Liquid], depth: usize) -> Result<Value> {
+        let name = fun.to_string();
+        if let Some((kind, ctor, index)) =
+            crate::core_liquid::datatype_operation(fun).map_err(|e| format!("{e:?}"))?
+        {
+            return self.datatype_operation(kind, ctor, &index, args, depth);
+        }
+        if matches!(fun.pretty(), "==" | "!=") && args.len() == 2 {
+            let (left, right) =
+                if self.constructor_term(&args[0]) && !self.constructor_term(&args[1]) {
+                    let right = self.term(&args[1], depth + 1)?;
+                    let left = self.term_at(&args[0], &right.carrier, depth + 1)?;
+                    (left, right)
+                } else {
+                    let left = self.term(&args[0], depth + 1)?;
+                    let right = self.term_at(&args[1], &left.carrier, depth + 1)?;
+                    (left, right)
+                };
+            return self.apply(fun, &[left, right]);
+        }
+        if let Some((info, i)) = self.sorts.constructor(&name) {
+            // A consuming sort or a specialised signature identifies the
+            // correct monomorphic instance before the legacy default.
+            let chosen = if let Some(ty) = self.scope.functions.get(&name)
+                && let Ok((_, ret)) = self.sorts.signature(ty)
+                && let Some(candidate) = self.sorts.ctor_at(&name, &ret)
+            {
+                candidate
+            } else {
+                (info, i)
+            };
+            return self.constructor(chosen.0, chosen.1, args, depth + 1);
+        }
+        if self.sorts.is_structural_measure(&name) && !args.is_empty() {
+            let arg = self.term(&args[0], depth + 1)?;
+            if let Some(dt) = self.sorts.datatype(&arg.carrier)
+                && let Some(rec) = dt.measures.get(logical_name(&name))
+            {
+                if args.len() != 1 {
+                    return unsupported("recursive measure arity");
+                }
+                return Ok(Value::new(&rec.apply(&[&arg.ast()?]), Carrier::Int));
+            }
+            // Only a genuinely declared specialised opaque UFD is allowed;
+            // never manufacture a replacement for a recursive measure.
+            if !name.contains("__spec__") {
+                return unsupported("structural measure on different carrier");
+            }
+        }
+        let is_builtin = matches!(
+            fun.pretty(),
+            "==" | "!="
+                | "<"
+                | "<="
+                | ">"
+                | ">="
+                | "!"
+                | "&&"
+                | "||"
+                | "+"
+                | "-"
+                | "*"
+                | "/"
+                | "%"
+                | "-->"
+                | "ite"
+                | "String_len"
+                | "Set_sng"
+                | "Set_cup"
+                | "Set_cap"
+                | "Set_dif"
+                | "Set_mem"
+                | "Set_sub"
+        ) || (fun.id() == &0.into()
+            && matches!(
+                fun.pretty(),
+                "__array_literal" | "__array_concat" | "__array_get" | "__array_size"
+            ));
+        let vals = if !is_builtin && self.scope.functions.contains_key(&name) {
+            self.declare_function(fun)?;
+            let domain = self.functions[&name].domain.clone();
+            if args.len() != domain.len() {
+                return unsupported("wrong SMT arity");
+            }
+            args.iter()
+                .zip(&domain)
+                .map(|(a, c)| self.term_at(a, c, depth + 1))
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            args.iter()
+                .map(|a| self.term(a, depth + 1))
+                .collect::<Result<Vec<_>>>()?
+        };
+        self.apply(fun, &vals)
     }
     fn literal(&self, l: &Literal) -> Result<Value> {
         Ok(match l {
@@ -638,7 +800,6 @@ impl<'a> Translator<'a> {
                 let set = args[1].as_set()?;
                 match args[1].carrier {
                     Carrier::SetInt => Value::bool(set.member(&args[0].as_int()?)),
-                    Carrier::SetBool => Value::bool(set.member(&args[0].as_bool()?)),
                     _ => return unsupported("abstract set membership not yet ported"),
                 }
             }
@@ -657,25 +818,38 @@ impl<'a> Translator<'a> {
         let v = match &*t.node {
             LiquidNode::Literal { literal } => self.literal(literal)?,
             LiquidNode::Var { name } => self.variable(name)?,
-            LiquidNode::App { fun, args } => {
-                if crate::core_liquid::datatype_operation(fun)
-                    .map_err(|e| format!("{e:?}"))?
-                    .is_some()
-                {
-                    return unsupported("datatype operations require native datatype theory");
-                }
-                let args = args
-                    .iter()
-                    .map(|a| self.term(a, depth + 1))
-                    .collect::<Result<Vec<_>>>()?;
-                self.apply(fun, &args)?
-            }
+            LiquidNode::App { fun, args } => self.app_term(fun, args, depth)?,
             LiquidNode::Horn { .. } => return unsupported("Horn assignment not yet ported"),
             _ => return unsupported("unresolved logical term"),
         };
         self.memo.insert(key, (t.clone(), v.clone()));
         Ok(v)
     }
+}
+/// Characterization seam: translate the SAME term object at different
+/// expected sorts, in one context and with one memo. Return actual AST
+/// sorts and equality with the expected sorts, not an asserted proof.
+pub fn inspect_shared_constructor(
+    term: &Liquid,
+    expected: &[Type],
+    registry: &ConstructorRegistry,
+) -> Result<Vec<(String, bool)>> {
+    z3::with_z3_config(&Config::new(), || {
+        let scope = Scope::default();
+        let mut t = Translator::new(&scope, registry);
+        let carriers = expected
+            .iter()
+            .map(|ty| t.sorts.carrier(ty, 0))
+            .collect::<Result<Vec<_>>>()?;
+        carriers
+            .iter()
+            .map(|c| {
+                let v = t.term_at(term, c, 0)?.ast()?;
+                let actual = v.get_sort();
+                Ok((actual.to_string(), actual == t.sorts.sort(c)?))
+            })
+            .collect()
+    })
 }
 fn solve_clause(clause: &Clause, registry: &ConstructorRegistry, timeout_ms: u32) -> Verdict {
     // One fresh native context and solver per independent clause; no proof
@@ -697,9 +871,13 @@ fn solve_clause(clause: &Clause, registry: &ConstructorRegistry, timeout_ms: u32
             ) {
                 return Ok(Bool::from_bool(false));
             }
+            let referenced = t.pre_materialize(&premise, &clause.conclusion)?;
             let premise = t.term(&premise, 0)?.as_bool()?;
             let conclusion = t.term(&clause.conclusion, 0)?.as_bool()?;
-            Ok::<_, String>(Bool::and(&[&premise, &conclusion.not()]))
+            let mut facts = t.distinctness(&referenced)?;
+            facts.push(premise);
+            facts.push(conclusion.not());
+            Ok::<_, String>(Bool::and(&facts.iter().collect::<Vec<_>>()))
         })();
         let formula = match formula {
             Ok(f) => f,
@@ -818,11 +996,6 @@ pub fn verify(
     registry: &ConstructorRegistry,
     timeout_ms: u32,
 ) -> Verdict {
-    if scope.sorts.iter().any(|s| s != "Top") {
-        return Verdict::Unsupported {
-            reason: "explicit custom sort declarations not yet ported".into(),
-        };
-    }
     let mut result = Verdict::Valid;
     if let Err(e) = walk_scoped(vc, scope, fresh, registry, |c, fresh| {
         result = verify_leaf(c, fresh, registry, timeout_ms);
@@ -970,6 +1143,139 @@ mod tests {
             Verdict::Unsupported { .. }
         ));
         assert!(prove(call("!=", vec![f(f64::NAN), f(f64::NAN)])).proved());
+    }
+    #[test]
+    fn exact_datatype_size_and_wrong_branch_are_not_uninterpreted() {
+        let mut registry = ConstructorRegistry::default();
+        registry.register_constructors(
+            "Nat",
+            vec!["Nat_zero".into(), "Nat_succ".into()],
+            0,
+            [("Nat_succ".into(), vec!["Nat".into()])]
+                .into_iter()
+                .collect(),
+        );
+        registry.register_measures("Nat", vec!["Nat_size".into()], vec!["Nat_size".into()]);
+        let scope = Scope {
+            sorts: vec!["Top".into(), "Nat".into()],
+            ..Scope::default()
+        };
+        let zero = Liquid::variable(Name::new("Nat_zero", 0));
+        let one = call("Nat_succ", vec![zero.clone()]);
+        let two = call("Nat_succ", vec![one.clone()]);
+        let verify_one = |term| {
+            verify(
+                &Constraint::liquid(term, None),
+                scope.clone(),
+                &mut FreshCounter::default(),
+                &registry,
+                1000,
+            )
+        };
+        assert!(verify_one(call("==", vec![call("Nat_size", vec![two.clone()]), li(2)])).proved());
+        assert!(matches!(
+            verify_one(call("==", vec![call("Nat_size", vec![two]), li(3)])),
+            Verdict::Invalid { .. }
+        ));
+        assert!(matches!(
+            verify_one(call("$is:Nat_zero:0", vec![one.clone()])),
+            Verdict::Invalid { .. }
+        ));
+        assert!(verify_one(call("==", vec![call("$field:Nat_succ:0", vec![one]), zero])).proved());
+    }
+    #[test]
+    fn concrete_bool_set_matches_frozen_integer_set_encoding() {
+        use crate::ast::TypeNode;
+        let set = |elem| {
+            Type::new(
+                TypeNode::Constructor {
+                    name: Name::new("Set", 0),
+                    args: vec![Type::builtin(elem)],
+                    refinements: vec![],
+                },
+                crate::ast::default_location(),
+            )
+        };
+        let x = Name::new("x", 14);
+        let y = Name::new("y", 15);
+        let xv = Liquid::variable(x.clone());
+        let yv = Liquid::variable(y.clone());
+        let singleton = call("Set_sng", vec![li(1)]);
+        let scope = Scope::default()
+            .with_var(&x, set("Bool"))
+            .with_var(&y, set("Int"))
+            .with_premise(call("==", vec![xv.clone(), singleton.clone()]))
+            .with_premise(call("==", vec![yv.clone(), singleton]));
+        let judge = |goal| {
+            verify(
+                &Constraint::liquid(goal, None),
+                scope.clone(),
+                &mut FreshCounter::default(),
+                &ConstructorRegistry::default(),
+                1000,
+            )
+        };
+        assert!(judge(call("==", vec![xv.clone(), yv])).proved());
+        assert!(judge(call("Set_mem", vec![li(1), xv.clone()])).proved());
+        assert!(matches!(
+            judge(call(
+                "Set_mem",
+                vec![Liquid::literal(Literal::Bool(true)), xv]
+            )),
+            Verdict::Unsupported { .. }
+        ));
+    }
+    #[test]
+    fn shared_nil_identity_has_separate_expected_sorts() {
+        use crate::ast::TypeNode;
+        let mut registry = ConstructorRegistry::default();
+        registry.register_constructors(
+            "List",
+            vec!["List_nil".into(), "List_cons".into()],
+            1,
+            [("List_cons".into(), vec!["#0".into(), "List".into()])]
+                .into_iter()
+                .collect(),
+        );
+        let list = |n: &str, id| {
+            Type::new(
+                TypeNode::Constructor {
+                    name: Name::new("List", id),
+                    args: vec![Type::builtin(n)],
+                    refinements: vec![],
+                },
+                crate::ast::default_location(),
+            )
+        };
+        let nil = Liquid::variable(Name::new("List_nil", 9));
+        let expected = vec![list("Int", 15), list("Bool", 16), list("Int", 17)];
+        let actual = inspect_shared_constructor(&nil, &expected, &registry).unwrap();
+        assert_eq!(
+            actual,
+            vec![
+                ("List_Int".into(), true),
+                ("List_Bool".into(), true),
+                ("List_Int".into(), true)
+            ]
+        );
+        let actual = inspect_shared_constructor(
+            &nil,
+            &[
+                expected[1].clone(),
+                expected[0].clone(),
+                expected[1].clone(),
+            ],
+            &registry,
+        )
+        .unwrap();
+        assert_eq!(
+            actual,
+            vec![
+                ("List_Bool".into(), true),
+                ("List_Int".into(), true),
+                ("List_Bool".into(), true)
+            ]
+        );
     }
     #[test]
     fn symbolic_array_index_and_out_of_bound_obligation() {

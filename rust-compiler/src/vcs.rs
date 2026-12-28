@@ -304,6 +304,9 @@ fn in_ranges(c: char, ranges: &[(u32, u32)]) -> bool {
         })
         .is_ok()
 }
+pub(crate) fn python_is_upper(c: char) -> bool {
+    in_ranges(c, unicode::UPPER)
+}
 pub(crate) fn python_is_lower(c: char) -> bool {
     in_ranges(c, unicode::LOWER)
 }
