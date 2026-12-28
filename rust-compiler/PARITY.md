@@ -1229,3 +1229,50 @@ seam, not the complete precondition/evaluation/ownership/proof/artifact
 driver. Native PATH-absent smoke runs all seven. Auxiliary recursor
 reachability, checking every required driver phase, synthesizing unknown
 programs, and full runtime/CLI/LSP verification remain separate gates.
+
+## Verifier auxiliary reachability and driver precondition prefix
+
+The connected Horn verifier now makes the actual source recursor auxiliary
+entailment query after the existing narrow syntactic contradiction check.
+The query uses the original typing context, before generated field binders,
+and the negated constructor fact. Reject an unreachable branch with the
+handler's source location only when the syntactic check establishes a
+contradiction or the real native solver proves impossibility. Unknown,
+unsupported, failed projection or satisfiable auxiliary query does not prove
+reachability or authorize skipping the branch: the original branch
+constraint must still be constructed and checked with constructor and field
+hypotheses. Retain the construction-only raw VC probe mode, which explicitly
+defers solver-dependent reachability instead of inventing a verdict.
+Comparisons include the original source refined-match tests, an SMT-only
+contradiction using >= (and a distinct arithmetic form), and both accepted
+and rejected actual branches after nonproving auxiliary queries. Compare
+exact UnreachablePatternError locations and normalized auxiliary proof
+events (proved or not proved); native unit tests independently pin the
+distinct Invalid, Unknown and Unsupported paths and actual bad-handler
+verification after each.
+
+The driver prefix now checks source refinements on the **completed
+elaboration and lexical lowered context before refinement evaluation or
+core term lowering**, using the real port of
+`aeon/verification/preconditions.py::check_refinement_calls`. It checks actual
+calls' refined formal requirements under dependency-limited context, prior
+actual argument substitution, and source branch/short-circuit rules. Do not
+treat the result refinement of the type under construction as an assumption.
+Computational/higher-order outer predicates that cannot be liquefied are
+visited for first-order calls in immediate term fields; datatype predicates
+are checked under their actual scoped relation parameters. Compare complete
+source precondition diagnostic identity, failing predicate AST including
+location and binder IDs, rendered predicate, and actual offending-call span.
+This is a stage verdict, not compilation: valid here does not assert that
+the result contract, runtime call, termination, ownership or synthesis
+passes. Preserve source-specific behavior characterized by these tests:
+the dependency-minimized precondition context can omit an unrelated
+term-level guard or value fact even when it would help; the actual source
+prelude typing signatures for primitive division/modulo do not make this
+separate precheck reject literal zero divisors. These are not new
+recommendations or permission to evaluate unsafe calls, and all later
+source checks must remain required. No runtime execution, external Python
+FFI, refinement folding, proof/module completion or final driver acceptance
+is claimed by this stage. Native full connected verification smoke includes
+both source-derived acceptance and rejection controls without Python on
+the native process PATH.

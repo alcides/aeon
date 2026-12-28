@@ -250,6 +250,7 @@ pub fn connected(
     fresh: &mut FreshCounter,
     registry: &ConstructorRegistry,
     horn: bool,
+    trace_reachability: bool,
 ) -> Value {
     use aeon_compiler::{
         ast::{TypeNode, default_location},
@@ -336,10 +337,35 @@ pub fn connected(
         current = body;
     }
     let goal = Type::new(TypeNode::Top, default_location());
-    let vc = match Checker::new(fresh, registry).check(&ctx, term, &goal) {
+    let mut checker = Checker::new(fresh, registry);
+    if horn {
+        checker = checker.with_native_entailment(1000);
+    }
+    let checked = checker.check(&ctx, term, &goal);
+    let auxiliary = checker
+        .auxiliary_results()
+        .iter()
+        .map(|v| v.proved())
+        .collect::<Vec<_>>();
+    fn traced(mut v: Value, trace: bool, auxiliary: &[bool]) -> Value {
+        if trace {
+            v["auxiliary"] = json!(auxiliary);
+        }
+        v
+    }
+    let vc = match checked {
         Ok(c) => c,
         Err(e) => {
-            return json!({"stage":"core_check","result":super::subtyping_probe::check_error(e)});
+            let loc = match &e {
+                aeon_compiler::core_check::CheckError::UnreachablePattern(loc) => Some(loc.clone()),
+                _ => None,
+            };
+            let mut v =
+                json!({"stage":"core_check","result":super::subtyping_probe::check_error(e)});
+            if trace_reachability && let Some(loc) = loc {
+                v["loc"] = json!(loc);
+            }
+            return traced(v, trace_reachability, &auxiliary);
         }
     };
     let projected = match entailment_context(&ctx, vc, fresh, registry) {
@@ -349,7 +375,11 @@ pub fn connected(
     if horn {
         let (_, v) =
             aeon_compiler::horn_solver::solve(&projected, Some(&ctx), None, fresh, registry, 1000);
-        return json!({"stage":"native_horn","status":json!(v)["status"]});
+        return traced(
+            json!({"stage":"native_horn","status":json!(v)["status"]}),
+            trace_reachability,
+            &auxiliary,
+        );
     }
     let verdict =
         aeon_compiler::smt_solver::verify(&projected, Scope::default(), fresh, registry, 1000);

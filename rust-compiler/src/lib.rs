@@ -56,6 +56,7 @@ pub mod surface_pretty;
 
 pub mod decorators;
 
+pub mod preconditions;
 pub mod provider_hoist;
 
 pub mod desugar;

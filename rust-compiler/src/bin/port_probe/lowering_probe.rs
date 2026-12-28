@@ -179,6 +179,8 @@ pub enum ConnectedStage {
     Entailment,
     Smt,
     Horn,
+    Reachability,
+    Preconditions,
 }
 pub fn connected(
     ctx: &ElaborationScope,
@@ -187,6 +189,7 @@ pub fn connected(
     classes: &Registry,
     registry: &ConstructorRegistry,
     stage: ConnectedStage,
+    source_path: &str,
 ) -> Value {
     let mut e = Elaborator::new(fresh);
     let scope = ElabScope::from_surface(ctx, &mut e.graph);
@@ -214,6 +217,22 @@ pub fn connected(
         Ok(t) => t,
         Err(e) => return json!({"stage":"context","result":err(e)}),
     };
+    if matches!(stage, ConnectedStage::Preconditions) {
+        use aeon_compiler::preconditions::{Precheck, PreconditionError};
+        let ctx = aeon_compiler::core_typing::TypingContext::from_initialized_scope(corectx);
+        return match Precheck::new(l.fresh, registry, 1000, Some(source_path)).check(&term, &ctx) {
+            Ok(()) => json!({"stage":"preconditions","status":"valid"}),
+            Err(PreconditionError::Call {
+                function,
+                predicate,
+                loc,
+                ..
+            }) => {
+                json!({"stage":"preconditions","status":"rejected","function":function.pretty(),"function_id":function,"predicate":predicate.to_string(),"predicate_ast":predicate,"loc":loc})
+            }
+            Err(_) => json!({"stage":"preconditions","status":"unsupported"}),
+        };
+    }
     let core = match l.lower_to_core(&term) {
         Ok(t) => t,
         Err(e) => return json!({"stage":"term","result":err(e)}),
@@ -222,13 +241,17 @@ pub fn connected(
         Ok(v) => v,
         Err(_) => return json!({"stage":"binding","result":err(LowerError::Binding)}),
     };
-    if matches!(stage, ConnectedStage::Smt | ConnectedStage::Horn) {
+    if matches!(
+        stage,
+        ConnectedStage::Smt | ConnectedStage::Horn | ConnectedStage::Reachability
+    ) {
         return super::smt_prepare_probe::connected(
             bctx,
             &core_bind::populate_mutual_companions(&bt),
             l.fresh,
             registry,
-            matches!(stage, ConnectedStage::Horn),
+            matches!(stage, ConnectedStage::Horn | ConnectedStage::Reachability),
+            matches!(stage, ConnectedStage::Reachability),
         );
     }
     if matches!(stage, ConnectedStage::Entailment) {

@@ -1,6 +1,7 @@
 //! Native bidirectional construction of core typing obligations. The
 //! supported rules return VCs, not proof results. Solver-dependent auxiliary
-//! recursor reachability remains explicitly deferred until native entailment.
+//! recursor reachability uses native entailment in the connected verifier;
+//! construction-only probes retain an explicit deferred boundary.
 use crate::{
     ast::{
         CoreValue, DecimalInt, Liquid, LiquidNode, Literal, Term, TermNode, Type, TypeNode,
@@ -32,7 +33,7 @@ pub enum CheckError {
     WrongKind,
     RequiresBareTypes,
     Subtyping,
-    UnreachablePattern,
+    UnreachablePattern(crate::location::Location),
     Deferred(&'static str),
 }
 impl From<TypingError> for CheckError {
@@ -53,6 +54,13 @@ impl From<core_liquid::CoreLiquidError> for CheckError {
 pub type Result<T> = std::result::Result<T, CheckError>;
 type Inferred = (Constraint, Type);
 type OpenedValue = (Constraint, Vec<(Name, Type)>, Type);
+pub(crate) type AuxiliaryEntailment = fn(
+    &TypingContext,
+    Constraint,
+    &mut FreshCounter,
+    &ConstructorRegistry,
+    u32,
+) -> crate::smt_solver::Verdict;
 pub struct Checker<'a> {
     pub fresh: &'a mut FreshCounter,
     pub registry: &'a ConstructorRegistry,
@@ -60,6 +68,8 @@ pub struct Checker<'a> {
     /// compiler/termination/synthesis driver, never inferred as trust.
     pub exact_application_identities: bool,
     pub reflection_call_identities: bool,
+    pub(crate) auxiliary_entailment: Option<(AuxiliaryEntailment, u32)>,
+    auxiliary_results: Vec<crate::smt_solver::Verdict>,
 }
 struct Guard {
     c: Constraint,
@@ -212,7 +222,29 @@ impl Checker<'_> {
             registry,
             exact_application_identities: false,
             reflection_call_identities: false,
+            auxiliary_entailment: None,
+            auxiliary_results: vec![],
         }
+    }
+    pub fn with_native_entailment(mut self, timeout_ms: u32) -> Self {
+        self.auxiliary_entailment = Some((crate::entailment::entailment, timeout_ms));
+        self
+    }
+    pub fn auxiliary_results(&self) -> &[crate::smt_solver::Verdict] {
+        &self.auxiliary_results
+    }
+    pub(crate) fn prove_auxiliary(
+        &mut self,
+        ctx: &TypingContext,
+        goal: Constraint,
+    ) -> Result<bool> {
+        let (prove, timeout) = self.auxiliary_entailment.ok_or(CheckError::Deferred(
+            "recursor branch reachability entailment",
+        ))?;
+        let verdict = prove(ctx, goal, self.fresh, self.registry, timeout);
+        let proved = verdict.proved();
+        self.auxiliary_results.push(verdict);
+        Ok(proved)
     }
     fn constructor(&self, n: &Name) -> bool {
         self.registry

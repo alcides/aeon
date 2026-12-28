@@ -81,6 +81,9 @@ def connected(
     check_entailment=False,
     check_smt=False,
     check_horn=False,
+    check_reachability=False,
+    check_preconditions=False,
+    source_path=None,
 ):
     try:
         term, errors = elaborate_collecting_errors(ctx, term, st_top)
@@ -92,6 +95,25 @@ def connected(
         corectx = L.lower_to_core_context(ctx)
     except Exception as e:
         return {"stage": "context", "result": err(e)}
+    if check_preconditions:
+        from aeon.verification.preconditions import check_refinement_calls, RefinementPreconditionError
+        from ast_differential import encode_location
+
+        try:
+            check_refinement_calls(term, corectx, source_path=source_path)
+        except RefinementPreconditionError as e:
+            return {
+                "stage": "preconditions",
+                "status": "rejected",
+                "function": e.function.name,
+                "function_id": encode("name", e.function),
+                "predicate": str(e.predicate),
+                "predicate_ast": encode("liquid", e.predicate),
+                "loc": encode_location(e.loc),
+            }
+        except Exception:
+            return {"stage": "preconditions", "status": "unsupported"}
+        return {"stage": "preconditions", "status": "valid"}
     try:
         core = L.lower_to_core(term)
     except Exception as e:
@@ -101,10 +123,10 @@ def connected(
         bt = populate_mutual_companions(bt)
     except AssertionError:
         return {"stage": "binding", "result": {"error": "AssertionError"}}
-    if check_smt or check_horn:
+    if check_smt or check_horn or check_reachability:
         import smt_prepare_differential
 
-        return smt_prepare_differential.connected_smt(bctx, bt, check_horn)
+        return smt_prepare_differential.connected_smt(bctx, bt, check_horn or check_reachability, check_reachability)
     if check_entailment:
         import subtyping_differential
 

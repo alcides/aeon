@@ -1,6 +1,6 @@
 //! Motive-directed checking for generated inductive eliminators. Branch
 //! facts and retained relation checks are shared with termination. A branch
-//! reachability query that needs the unported solver is explicitly deferred.
+//! reachability query can reject only a genuinely proved impossibility.
 use crate::{
     ast::{Liquid, LiquidNode, Literal, Term, TermNode, Type, TypeNode, default_location},
     branch_evidence::{
@@ -387,14 +387,19 @@ fn check_branch(
             )
         {
             let r = refinement.substitute(&Liquid::variable(target.scrut.clone()), name)?;
-            if obvious_refinement_contradiction(&r, &e.fact) {
-                return Err(CheckError::UnreachablePattern);
+            let impossible = obvious_refinement_contradiction(&r, &e.fact)
+                || checker.prove_auxiliary(
+                    ctx,
+                    Constraint::liquid(
+                        crate::core_typing::app(Name::new("!", 0), vec![e.fact.clone()]),
+                        None,
+                    ),
+                )?;
+            if impossible {
+                return Err(CheckError::UnreachablePattern(handler.loc.clone()));
             }
-            // The source performs an entailment query here. No fabricated
-            // result; preserve this explicit boundary until native SMT exists.
-            return Err(CheckError::Deferred(
-                "recursor branch reachability entailment",
-            ));
+            // A non-proof does not establish reachability; the authoritative
+            // body check below retains constructor and field hypotheses.
         }
     }
     let mut local = None;
@@ -456,5 +461,170 @@ mod tests {
             &fact(">", 0),
             &fact("<", 0)
         ));
+    }
+    #[test]
+    fn auxiliary_nonproof_keeps_field_and_constructor_hypotheses_and_checks_bad_handler() {
+        use crate::{
+            ast::CoreValue,
+            core_check::AuxiliaryEntailment,
+            core_typing::abstraction,
+            inductives::ConstructorRegistry,
+            location::{Location, Position},
+            name::FreshCounter,
+            smt_solver::Verdict,
+        };
+        let i = Type::builtin("Int");
+        let d = Type::builtin("D");
+        let field = Name::new("field", 90);
+        let x = Name::new("x", 91);
+        let this = Name::new("v", 92);
+        let n = Name::new("n", 93);
+        let m = Name::new("measure", 94);
+        let ctor = Name::new("D_cons", 95);
+        let c = Name::new("case_cons", 96);
+        let lit = |v: i64| Liquid::literal(Literal::Int(DecimalInt(v.into())));
+        let compare = |op, a, b| app(Name::new(op, 0), vec![a, b]);
+        let refine = |name, base, refinement| {
+            Type::new(
+                TypeNode::Refined {
+                    name,
+                    base,
+                    refinement,
+                },
+                default_location(),
+            )
+        };
+        let field_type = refine(
+            n.clone(),
+            i.clone(),
+            compare(">=", Liquid::variable(n.clone()), lit(0)),
+        );
+        let ctor_result = refine(
+            this.clone(),
+            d.clone(),
+            compare(
+                "==",
+                app(m.clone(), vec![Liquid::variable(this.clone())]),
+                lit(1),
+            ),
+        );
+        let scrut = refine(
+            this.clone(),
+            d.clone(),
+            compare(
+                ">=",
+                app(m.clone(), vec![Liquid::variable(this.clone())]),
+                lit(0),
+            ),
+        );
+        let mut parameter_fresh = FreshCounter::default();
+        let ge = Name::new(">=", 0);
+        let eq = Name::new("==", 0);
+        let land = Name::new("&&", 0);
+        let ctx = TypingContext::new(vec![])
+            .with_binding(
+                Name::new("D", 0),
+                crate::bindings::BinderData::TypeConstructor {
+                    args: vec![],
+                    arg_kinds: vec![],
+                    rforalls: vec![],
+                    linear: false,
+                    is_typeclass: false,
+                },
+            )
+            .with_var(
+                ge.clone(),
+                crate::core_typing::prim_op(ge, &mut parameter_fresh).unwrap(),
+            )
+            .with_var(
+                eq.clone(),
+                crate::core_typing::prim_op(eq, &mut parameter_fresh).unwrap(),
+            )
+            .with_var(
+                land.clone(),
+                crate::core_typing::prim_op(land, &mut parameter_fresh).unwrap(),
+            )
+            .with_var(m.clone(), abstraction(n.clone(), d.clone(), i.clone()))
+            .with_var(
+                ctor,
+                abstraction(n.clone(), field_type.clone(), ctor_result),
+            )
+            .with_var(x.clone(), scrut);
+        let case = abstraction(
+            n.clone(),
+            field_type,
+            refine(
+                n.clone(),
+                i.clone(),
+                compare(">=", Liquid::variable(n), lit(0)),
+            ),
+        );
+        let loc = Location::File {
+            file: "branch.ae".into(),
+            start: Position { line: 3, column: 5 },
+            end: Position { line: 3, column: 9 },
+        };
+        let handler = |value| {
+            Term::new(
+                TermNode::Abstraction {
+                    var_name: field.clone(),
+                    body: value,
+                },
+                loc.clone(),
+            )
+        };
+        let good = handler(Term::new(
+            TermNode::Var {
+                name: field.clone(),
+            },
+            loc.clone(),
+        ));
+        let bad = handler(Term::new(
+            TermNode::Literal {
+                literal: CoreValue::Int(DecimalInt((-1).into())),
+                ty: i,
+            },
+            loc.clone(),
+        ));
+        let reg = ConstructorRegistry::default();
+        let target = MatchTarget {
+            tyname: "D",
+            case_name: &c,
+            scrut: &x,
+        };
+        let inconclusive: [AuxiliaryEntailment; 3] = [
+            |_, _, _, _, _| Verdict::Unknown {
+                reason: "injected timeout".into(),
+            },
+            |_, _, _, _, _| Verdict::Unsupported {
+                reason: "injected projection failure".into(),
+            },
+            |_, _, _, _, _| Verdict::Invalid { model: None },
+        ];
+        for prove in inconclusive {
+            for (h, valid) in [(&good, true), (&bad, false)] {
+                let mut fresh = FreshCounter::default();
+                let mut checker = Checker::new(&mut fresh, &reg);
+                checker.auxiliary_entailment = Some((prove, 1000));
+                let vc = check_branch(&mut checker, &ctx, h, &case, target, 0).unwrap();
+                assert_eq!(checker.auxiliary_results().len(), 1);
+                assert!(!checker.auxiliary_results()[0].proved());
+                // Both the field refinement and constructor identity really
+                // occur in the clause. Only the valid body verifies.
+                let text = serde_json::to_string(&vc).unwrap();
+                assert!(text.contains("D_cons") && text.contains("field"));
+                let verdict = crate::entailment::entailment(&ctx, vc, &mut fresh, &reg, 1000);
+                assert_eq!(verdict.proved(), valid, "{verdict:?}");
+                if !valid {
+                    assert!(matches!(verdict, Verdict::Invalid { .. }));
+                }
+            }
+        }
+        let mut fresh = FreshCounter::default();
+        let mut checker = Checker::new(&mut fresh, &reg);
+        checker.auxiliary_entailment = Some((|_, _, _, _, _| Verdict::Valid, 1000));
+        assert!(
+            matches!(check_branch(&mut checker,&ctx,&bad,&case,target,0),Err(CheckError::UnreachablePattern(l)) if l==loc)
+        );
     }
 }

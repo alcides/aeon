@@ -66,6 +66,6 @@ jobs:
             echo "Expected the pinned statically linked Z3 library" >&2
             exit 1
           fi
-      - name: Native linked Horn smoke test (Python absent from PATH)
+      - name: Native linked Horn and verification-prefix smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/horn_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - run: .venv/bin/python rust-compiler/tests/differential.py --probe rust-compiler/target/debug/aeon-port-probe

@@ -101,6 +101,23 @@ pub fn entailment_context(
     Ok(goal)
 }
 
+/// Genuine native entailment with the same lexical projection and one
+/// whole-constraint Horn assignment. Failure is explicit, never a proof.
+pub fn entailment(
+    ctx: &TypingContext,
+    goal: Constraint,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> crate::smt_solver::Verdict {
+    match entailment_context(ctx, goal, fresh, registry) {
+        Ok(vc) => crate::horn_solver::solve(&vc, Some(ctx), None, fresh, registry, timeout_ms).1,
+        Err(e) => crate::smt_solver::Verdict::Unsupported {
+            reason: format!("{e:?}"),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +185,23 @@ mod tests {
         assert!(
             matches!(&*seq.0,ConstraintNode::Uninterpreted{name,is_refinement:true,..} if name==&p)
         );
+    }
+    #[test]
+    fn projection_failure_is_an_explicit_nonproof() {
+        let ctx = TypingContext::new(vec![]).with_binding(
+            Name::new("bad_predicate", 82),
+            BinderData::Refinement(Type::builtin("Bool")),
+        );
+        let verdict = entailment(
+            &ctx,
+            Constraint::truth(true),
+            &mut FreshCounter::default(),
+            &ConstructorRegistry::default(),
+            1000,
+        );
+        assert!(matches!(
+            verdict,
+            crate::smt_solver::Verdict::Unsupported { .. }
+        ));
     }
 }

@@ -713,7 +713,7 @@ def validity_cases():
         yield verify(l, vc=V.Conjunction(c0, c0))
 
 
-def connected_smt(ctx, term, horn=False):
+def connected_smt(ctx, term, horn=False, trace_reachability=False):
     from aeon.typechecking import typeinfer as P
     from aeon.typechecking.entailment import entailment_context
     from aeon.core import terms as T
@@ -744,10 +744,36 @@ def connected_smt(ctx, term, horn=False):
                 return {"stage": "native_array_values", "results": results}
         local = local.with_var(current.var_name, current.var_type)
         current = current.body
+    auxiliary = []
+    actual_entailment = P.entailment
+
+    def trace(ctx, goal):
+        try:
+            result = actual_entailment(ctx, goal)
+        except Exception:
+            auxiliary.append(False)
+            raise
+        auxiliary.append(result)
+        return result
+
+    def traced(result):
+        if trace_reachability:
+            result["auxiliary"] = auxiliary
+        return result
+
     try:
-        vc = P.check(ctx, term, Y.top)
+        if trace_reachability:
+            with patch.object(P, "entailment", trace):
+                vc = P.check(ctx, term, Y.top)
+        else:
+            vc = P.check(ctx, term, Y.top)
     except (P.CoreTypeCheckingError, AssertionError, ValueError) as e:
-        return {"stage": "core_check", "result": {"error": type(e).__name__}}
+        result = {"stage": "core_check", "result": {"error": type(e).__name__}}
+        if trace_reachability and type(e).__name__ == "UnreachablePatternError":
+            from ast_differential import encode_location
+
+            result["loc"] = encode_location(e.position())
+        return traced(result)
     try:
         projected = entailment_context(ctx, vc)
     except (AssertionError, ValueError) as e:
@@ -760,7 +786,7 @@ def connected_smt(ctx, term, horn=False):
             status = "valid" if H.solve(projected, typing_ctx=ctx) else "invalid"
         except (z3.Z3Exception, AssertionError, KeyError, TypeError, ValueError, AttributeError):
             status = "unsupported"
-        return {"stage": "native_horn", "status": status}
+        return traced({"stage": "native_horn", "status": status})
     return {"stage": "native_smt", "status": source_verdict(projected)}
 
 
@@ -1684,3 +1710,135 @@ def connected_horn_corpus():
         r["request"]["check_smt"] = False
         r["request"]["check_horn"] = True
         yield r
+
+
+def connected_reachability_corpus():
+    from pathlib import Path
+    from desugar_differential import corpus as sources
+
+    prototype = next(iter(sources()))
+    root = Path(__file__).resolve().parents[2]
+    cases = [
+        # Exact source tests and an SMT-only variant: >= is not considered by
+        # the narrow syntactic equality/strict-inequality helper.
+        """import List
+        def size_of_nonempty (l:{l:(List Int) | List.size l > 0}) : {n:Int | n > 0} :=
+            match l with
+            | nil => 0
+            | cons hd tl => List.size l;""",
+        """import List
+        def possible (l:(List Int)) : Int :=
+            match l with
+            | nil => 0
+            | cons hd tl => 1;""",
+    ]
+    cases.extend(
+        [
+            cases[0].replace("List.size l > 0", "List.size l >= 1"),
+            cases[0].replace("List.size l > 0", "List.size l + 1 > 1"),
+            cases[1].replace("l:(List Int)", "l:{l:(List Int) | List.size l >= 0}"),
+            cases[1]
+            .replace("l:(List Int)", "l:{l:(List Int) | List.size l >= 0}")
+            .replace(": Int :=", ": {n:Int|n>=0} :=")
+            .replace("nil => 0", "nil => (0-1)"),
+            cases[1]
+            .replace("l:(List Int)", "l:{l:(List Int) | List.size l >= 0}")
+            .replace(": Int :=", ": {n:Int|n>=0} :=")
+            .replace("cons hd tl => 1", "cons hd tl => (0-1)"),
+        ]
+    )
+    for src in cases:
+        yield {
+            **prototype,
+            "request": {
+                **prototype["request"],
+                "source": src,
+                "package": str(root / "aeon"),
+                "bind_result": True,
+                "lower": True,
+                "check_reachability": True,
+            },
+        }
+
+
+def connected_preconditions_corpus():
+    from pathlib import Path
+    from desugar_differential import corpus as sources
+
+    prototype = next(iter(sources()))
+    root = Path(__file__).resolve().parents[2]
+    base = "def positive (x:{x:Int | x > 0}) : {r:Int | r > 0} := x;\n"
+    programs = []
+    for arg in ["0 - 1", "0", "1", "2", "n"]:
+        for domain in ["Int", "{v:Int | v > 0}", "{v:Int | v >= 0}"]:
+            programs.append(base + f"def f(n:{domain}):{{p:Unit | positive ({arg}) > 0}} := unit;")
+    programs.extend(
+        [
+            # exact frozen precondition regressions and higher-order fallback
+            "def positive (x:{x:Int | x > 0}):Int := x;\ndef wrong (n:Int):{p:Unit | positive n > 0} := unit;",
+            base + "def wrong : Int := positive (0 - 1);",
+            "import List;\ndef positive (x:{x:Int | x > 0}):Int := x;\ndef wrong : {p:Unit | List.all (fun x => positive (0 - 1) > 0) [1]} := unit;",
+            "import List;\ndef positive (x:{x:Int | x > 0}):Int := x;\ndef right : {p:Unit | List.all (fun x => positive 1 > 0) [1]} := unit;",
+            base + "def f(n:Int):{p:Unit | if n>0 then positive n>0 else true}:=unit;",
+            base + "def f(n:Int):{p:Unit | if n>0 then true else positive n>0}:=unit;",
+            base + "def f(n:Int):{p:Unit | (n>0) --> (positive n>0)}:=unit;",
+            base + "def f(n:Int):{p:Unit | (n>=0) --> (positive n>0)}:=unit;",
+            base + "def f(n:Int):{p:Unit | (n>0) && (positive n>0)}:=unit;",
+            base + "def f(n:Int):{p:Unit | (n>0) || (positive n>0)}:=unit;",
+            base + "def f(n:Int):{p:Unit | positive (positive n)>0}:=unit;",
+            base + "def f(n:{v:Int|v>0}):{p:Unit | positive (positive n)>0}:=unit;",
+            base + "def f(n:Int):{p:Unit | (positive 0>0) --> true}:=unit;",
+            base + "def f(n:{v:Int|false}):{p:Unit | positive n>0}:=unit;",
+            "def f(x:{x:Int|false}):Int:=x;",
+            "def f(x:{x:Bool|x=false}):Bool:=x;",
+        ]
+    )
+
+    programs.extend(
+        [
+            base + "def f(n:Int):Int:=if n>0 then (1 : {p:Int | positive n > 0}) else 1;",
+            base + "def f(n:Int):Int:=if n>0 then 1 else (1 : {p:Int | positive n > 0});",
+            base + "def f(n:Int):Int:=let y:=1 in (1 : {p:Int | positive y > 0});",
+            base + "def f(n:Int):Int:=let y:=0 in (1 : {p:Int | positive y > 0});",
+            base + "def f(n:{v:Int|v>=0}):Int:=let y:=n+1 in (1 : {p:Int | positive y > 0});",
+            base + "def f(n:Int):Int:=let y:=n+1 in (1 : {p:Int | positive y > 0});",
+            base
+            + "def consume(f:(x:{v:Int|v>0})->Int):Int:=f 1; def f(n:Int):Int:=consume (fun x => (1 : {p:Int | positive x > 0}));",
+            base
+            + "def consume(f:(x:Int)->Int):Int:=f 0; def f(n:Int):Int:=consume (fun x => (1 : {p:Int | positive x > 0}));",
+            base + "def f(n:Int):Unit:=let y:=1 in let z : {p:Unit | positive y > 0} := unit in z;",
+            base + "def f(n:Int):Unit:=let y:=0 in let z : {p:Unit | positive y > 0} := unit in z;",
+            "def f(n:Int):{p:Unit | 7 / n > 0}:=unit;",
+            "def f(n:{v:Int|v!=0}):{p:Unit | 7 / n > 0}:=unit;",
+            "def f(n:Int):{p:Unit | n!=0 --> 7/n>0}:=unit;",
+            "def f(n:Int):{p:Unit | 7 / 0 > 0}:=unit;",
+            "def f(n:Int):{p:Unit | 7 % 0 = 0}:=unit;",
+            "def f(n:Int):{p:Unit | 7 % 2 = 1}:=unit;",
+            "def f(n:Float):{p:Unit | 7.0 / 0.0 > 0.0}:=unit;",
+            "def f(n:Float):{p:Unit | 7.0 / 2.0 > 0.0}:=unit;",
+            "def wrap : forall t : B, forall <p : t -> Bool>, (x : t | p x) -> {v : t | p v} := Λ t : B => fun x => x; def f(n:Int):{p:Unit | wrap{Int} n = n}:=unit;",
+        ]
+    )
+    box = "inductive Box forall <p:Int -> Bool>\n| mk (x:Int<p>) : Box{|p|}\n"
+    for pred in ["positive 1 > 0", "positive 0 > 0", "positive v > 0", "v > 0 --> positive v > 0"]:
+        programs.append(box + base + f"def f(b:Box{{|fun v => {pred}|}}):Int:=0;")
+    duo = "inductive Duo a forall <r:a -> a -> Bool>\n| mk (x:a) (y:{{v:a|r x v}}) : (Duo a){{|r|}}\n"
+    # Two relation slots require correct lexical adaptation.
+    duo = duo.replace("{{", "{").replace("}}", "}")
+    for pred in ["positive y > 0", "y > 0 --> positive y > 0"]:
+        programs.append(duo + base + f"def f(b:(Duo Int){{|fun x => fun y => {pred}|}}):Int:=0;")
+    curried = "def increasing(x:Int)(y:{v:Int | v>x}):Int:=y;\n"
+    for a, b in [("1", "2"), ("2", "1"), ("1", "1"), ("n", "n+1"), ("n", "n")]:
+        programs.append(curried + f"def f(n:Int):{{p:Unit | increasing ({a}) ({b}) >= 0}}:=unit;")
+    for src in programs:
+        yield {
+            **prototype,
+            "request": {
+                **prototype["request"],
+                "source": src,
+                "package": str(root / "aeon"),
+                "bind_result": True,
+                "lower": True,
+                "check_preconditions": True,
+            },
+        }

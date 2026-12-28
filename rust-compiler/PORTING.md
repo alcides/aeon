@@ -1724,3 +1724,111 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   table checks passed. Native PATH-absent smoke seven connected cases
   (4 valid, 3 invalid); no dynamic libz3 dependency. Frozen Python
   Horn and tournament tests: **23 passed**. All pre-commit hooks passed.
+
+## Checkpoint 28 — auxiliary entailment and driver precondition prefix
+
+- `entailment.rs` adds actual native lexical projection followed by one
+  whole-constraint Horn/SMT solution. Projection errors return Unsupported.
+  `core_check.rs` carries a selectable native auxiliary verifier, distinct
+  from the existing construction-only VC probe. `core_recursor.rs` uses the
+  actual source `_check_recursor_branch` algorithm: existing narrow
+  syntactic contradiction first, then native entailment of negated
+  constructor fact under original lexical context, before field binders.
+  Unreachable only on proof; exact handler location. Real invalid,
+  unknown, unsupported/failure results fall through and the ordinary
+  handler typecheck builds the authoritative VC with constructor fact and
+  fields. Raw construction-only checker retains Deferred when an auxiliary
+  query would be needed. Connected Horn modes now enable the actual
+  auxiliary query; no hidden Python verification. One native injected
+  unit tests valid, invalid, unknown, and unsupported verdicts with both
+  correct and bad handlers and actual final native proof/rejection;
+  another native unit tests real projection failure is not proof.
+- Seven new connected source refined-match comparisons, all reach the
+  real core checker. The exact original refined List.size > 0 branch
+  rejection and unrefined accepted case, plus two source-confirmed
+  SMT-only impossibilities (>= 1 and size + 1 > 1), reject at the exact
+  handler span with an actual true auxiliary proof event. Size >= 0
+  positive control, invalid nil handler and invalid cons handler each
+  produce two unproved auxiliary events; the correct source verifies
+  and both bad handlers fail the authoritative final SMT obligation.
+  The new trace seam compares actual source auxiliary calls
+  (instrumentation wraps genuine `entailment`, not a stub) and
+  native events, preserving exact error locations. Prior seven Horn
+  tournament/List controls still agree.
+- `preconditions.rs` ports the actual source
+  `verification/preconditions.py` prefix. Build dependency closure of
+  caller's actual precondition from original exact-name typing
+  bindings and TypeBinder/TypeConstructorBinder metadata; strip outer
+  foralls, lower function signatures with refinements, erase only
+  locally abstract predicate applications and collect dependent
+  domain/result facts with formal names excluded. Prior formal
+  substitutions are sequential; guard assumptions use actual logical
+  implication. Nested first-order calls visited bottom-up, ite
+  branches under condition/negation and -->/&& right under left;
+  unknown name or unproved SMT verdict rejects. Result being checked
+  does not provide its own postcondition. Explicit error retains full
+  Name, failing Liquid AST, location, and native verdict. No success
+  from a failed SMT judgment.
+- Surface traversal preserves source needs-check identity memo
+  (Arc-owned memo keys), representable-refinement stripping for
+  computational types, nested first-order calls in nonliquid
+  higher-order predicates, type domain/result scopes, type/refinement
+  abstraction substitutions, actual applied datatype relation slots,
+  local lets/synthesized type with opened existential witnesses,
+  expected lambda domains from actual bound core inference, and
+  source conditional guard contexts. Source authored SRec signature/
+  body scope is checked only at matching source location (<stdin>
+  special case); traverse imported definitions' spine but do not
+  pretend their bodies are authored again. Normalize existing and
+  missing-buffer paths, preserve exact supplied source spans. Resource
+  bounds are explicit, not successful proofs. Actual precheck is
+  invoked immediately after elaboration/first lowered context and
+  before any core term lowering or evaluation. No refinement execution
+  implemented in this checkpoint.
+- **61 actual connected source precondition stage cases: 34 valid,
+  27 rejected; exact diagnostic AST/location/function Name equality
+  on rejected calls.** Frozen source closed 0/-1 and positive
+  controls; symbolic no-own-result assumption; the original higher-order
+  List.all bad inner call and good control; dependent curried formals;
+  ite, implication and conjunction guards vs disjunction/unsafe
+  alternatives; let-bound values, expected lambda domains, nested
+  value and type annotations, explicit abstract predicate forall;
+  six actual scoped unary/binary datatype predicate calls with positive,
+  negative and guarded alternatives. Verified primitive division/modulo
+  examples including zero preserve actual source prepass's existing
+  acceptance behavior (source prelude typing lacks these formal
+  refinements at this seam; subsequent core checks remain needed).
+  Likewise source term-level guard dependency projection can omit a
+  guard even for a true then branch, and inferred let arithmetic may
+  lack needed evidence; these source rejections are preserved and
+  tracked as limitations, not silently improved during a port.
+  Native unit tests pin dependency projection excluding unrelated false
+  binder, guard proof and unbound query rejection, and authored versus
+  imported recursive definition plus lexical nonexistent-file paths.
+- Native PATH-absent smoke now covers all 75 connected programs:
+  previous 7 Horn plus new 7 reachability and 61 preconditions.
+  Local focused comparison on all 75 matched actual Python exactly
+  before final error-representation boxing/format; native all-target
+  build, 156 tests (four new), source focused refined-match/
+  precondition-diagnostics/refinement-exec 26 passed and
+  existential-preconditions/division-by-zero 18 passed.
+  Prior exact checkpoint27 Rust CI 52382524531 and Docs 52382524535
+  succeeded; independent Python 52382524549 failed.
+- Next: actual pure runtime evaluator and source refinement folding
+  before final core lowering (source execution rejects user holes,
+  no default Python eval fallback), generated constructor/recursor
+  execution and primitive semantics; then checked module/adapted native
+  runtime boundary, proofs, whole-driver diagnostics, full ownership/
+  termination integration, synthesis, LLVM, CLI and LSP. Frozen
+  refinement_exec tests verify closed computations and partial
+  reductions; List.all is a concrete higher-order acceptance gate.
+  Do not fold a failed precondition, turn an unsupported external
+  native expression into executed success or claim compiler parity
+  from this prefix. Python remains authoritative.
+- Final full differential: **62,669 requests, zero mismatches** (68
+  additional, 7m34.708s); all-target/all-feature build, 156 native unit
+  tests, formatting and Clippy -D warnings passed. Independent actual
+  source focused tests: **44 passed** across the two runs. Final native
+  PATH-absent smoke passed all 75 connected programs, native Z3 remains
+  statically linked, and all three generated-table checks passed.
+  All pre-commit hooks passed.

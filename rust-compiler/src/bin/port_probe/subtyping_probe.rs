@@ -208,7 +208,7 @@ pub(super) fn check_error(e: CheckError) -> Value {
         CheckError::WrongKind=>"CoreWrongKindInTypeApplicationError",
         CheckError::RequiresBareTypes=>"CoreTypeApplicationRequiresBareTypesError",
         CheckError::Subtyping=>"CoreSubtypingError",
-        CheckError::UnreachablePattern=>"UnreachablePatternError",
+        CheckError::UnreachablePattern(_)=>"UnreachablePatternError",
         CheckError::Deferred(_)=>"Deferred",
         CheckError::Typing(_)=>unreachable!(),
     }})
@@ -270,13 +270,12 @@ pub fn run(req: Request) -> Value {
             exact,
             reflection,
         } => check_value(
-            Checker {
-                fresh: &mut fresh,
-                registry: reg,
-                exact_application_identities: exact,
-                reflection_call_identities: reflection,
-            }
-            .selfify(&ctx, &term, ty),
+            {
+                let mut checker=Checker::new(&mut fresh,reg);
+                checker.exact_application_identities=exact;
+                checker.reflection_call_identities=reflection;
+                checker.selfify(&ctx,&term,ty)
+            },
         ),
 
         Action::Fresh { ty } => value(horn::fresh(&ctx, &ty, &mut fresh)),
