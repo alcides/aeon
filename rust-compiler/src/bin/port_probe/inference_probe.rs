@@ -115,13 +115,13 @@ pub enum Request {
         bind: bool,
     },
 }
-fn labels(g: &TypeGraph) -> HashMap<TypeId, usize> {
+pub(super) fn labels(g: &TypeGraph) -> HashMap<TypeId, usize> {
     g.variables()
         .enumerate()
         .map(|(i, (id, _))| (id, i))
         .collect()
 }
-fn wire(g: &TypeGraph, id: TypeId, ids: &HashMap<TypeId, usize>) -> Value {
+pub(super) fn wire(g: &TypeGraph, id: TypeId, ids: &HashMap<TypeId, usize>) -> Value {
     if let Some(i) = ids.get(&id) {
         return json!({"uvar":i});
     }
@@ -173,7 +173,7 @@ fn conflict_wire(
 ) -> Value {
     json!({"requirements":c.requirements.iter().map(|(t,s)|json!([wire(g,*t,ids),s])).collect::<Vec<_>>(),"parameter":c.parameter,"function":c.function})
 }
-fn err(g: &TypeGraph, e: InferError, ids: &HashMap<TypeId, usize>) -> Value {
+pub(super) fn err(g: &TypeGraph, e: InferError, ids: &HashMap<TypeId, usize>) -> Value {
     let diagnostic = g.render_inference_error(&e);
     match e {
         InferError::Subtyping {
@@ -200,7 +200,7 @@ fn err(g: &TypeGraph, e: InferError, ids: &HashMap<TypeId, usize>) -> Value {
         InferError::Substitution(e) => json!({"error":e}),
     }
 }
-fn state(g: &TypeGraph, ids: &HashMap<TypeId, usize>) -> Value {
+pub(super) fn state(g: &TypeGraph, ids: &HashMap<TypeId, usize>) -> Value {
     json!(g.variables().map(|(_,v)|{
         let bounds=|bs:&[e::Bound]|bs.iter().map(|b|json!([wire(g,b.ty,ids),b.source])).collect::<Vec<_>>();
         json!({"name":v.name,"kind":v.kind,"parameter":v.parameter,"function":v.function,"lower":bounds(&v.lower),"upper":bounds(&v.upper)})

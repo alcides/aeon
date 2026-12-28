@@ -5,6 +5,7 @@ use crate::{ast::default_location, name::Name, surface_ast::*};
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub enum SubstitutionError {
     AssertionError,
+    UnresolvedReplacement,
     ValueError(String),
 }
 type Result<T> = std::result::Result<T, SubstitutionError>;
@@ -37,7 +38,7 @@ enum Substitution<'a> {
         parameter: TypeParameter<'a>,
     },
     Value {
-        replacement: &'a STerm,
+        replacement: Option<&'a STerm>,
         name: &'a Name,
     },
     Refinement {
@@ -89,12 +90,25 @@ pub fn substitute_type_in_term(term: &STerm, rep: &SType, p: TypeParameter<'_>) 
 }
 pub fn substitute_value_in_type(ty: &SType, rep: &STerm, n: &Name) -> Result<SType> {
     Substitution::Value {
-        replacement: rep,
+        replacement: Some(rep),
         name: n,
     }
     .ty(ty)
 }
 pub fn substitute_term(term: &STerm, rep: &STerm, n: &Name) -> Result<STerm> {
+    Substitution::Value {
+        replacement: Some(rep),
+        name: n,
+    }
+    .term(term)
+}
+/// Apply the same lexical traversal and location resets, but fail if an
+/// unresolved elaboration-only term would actually have to be embedded.
+pub(crate) fn substitute_optional_term(
+    term: &STerm,
+    rep: Option<&STerm>,
+    n: &Name,
+) -> Result<STerm> {
     Substitution::Value {
         replacement: rep,
         name: n,
@@ -279,7 +293,9 @@ impl Substitution<'_> {
                 } = self
                     && *n == name
                 {
-                    return Ok((*replacement).clone());
+                    return replacement
+                        .cloned()
+                        .ok_or(SubstitutionError::UnresolvedReplacement);
                 }
                 return Ok(t.clone());
             }

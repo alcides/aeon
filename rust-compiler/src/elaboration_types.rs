@@ -312,7 +312,7 @@ impl TypeGraph {
         };
         self.allocate(n, Some(loc))
     }
-    fn normalize(&mut self, id: TypeId) -> Result<TypeId> {
+    pub(crate) fn normalize(&mut self, id: TypeId) -> Result<TypeId> {
         if let Node::Refined {
             name,
             inner,
@@ -550,7 +550,7 @@ impl TypeGraph {
     pub fn constrain_upper(&mut self, var: TypeId, ty: TypeId) -> Result<()> {
         self.add_bound(var, true, self.base(ty), None)
     }
-    fn polymorphic_variable(
+    pub(crate) fn polymorphic_variable(
         &mut self,
         name: &Name,
         kind: Option<Kind>,

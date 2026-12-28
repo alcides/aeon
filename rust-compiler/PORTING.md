@@ -707,3 +707,56 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   full inference removal, error-collecting top-level spine and lowering.
   Complete actual checking/SMT, linking, execution and CLI/LSP/synthesis.
   Current inference-type comparisons are not full native compilation.
+
+## Checkpoint 14 — bidirectional term elaboration and the first diagnostic pass
+
+- `elaborate_term.rs`: typed intermediate terms referencing the compilation
+  graph; actual synth/check of ordinary terms and their annotations,
+  dependent arrows, explicit/implicit type/refinement instantiation, instance
+  holes, scope/companions, anonymous constructor fallback, receiver-position
+  method rewriting and partial-call eta-expansion. Explicit type applications
+  record both bounds and original source; native literals preserve pre-bind
+  shared primitive type identity. Match the source's permissive assertion
+  about differing type-abstraction kinds at this seam; downstream checking
+  remains required.
+- Native graph refinement-parameter renaming preserves shadowing and type
+  identity. Value substitution of an inference-typed term whose surface
+  export is unavailable proceeds only when the parameter is unused. A
+  referenced unresolved annotation produces explicit UnresolvedReplacement,
+  rather than silently deleting it. One existing reference example exhibits
+  this concrete gap and is kept as an independently checked known divergence.
+- First-pass top-level diagnostic recovery is separated from successful
+  elaboration through `FirstPass::Rejected`; preserve declared signatures
+  and exact source recovery order. This does not port the second removal
+  pass yet. The diagnostic tree is not accepted compiler output.
+- Added 601 independent differential requests: 344 expression-level
+  bidirectional cases and 257 connected parse/prepare/desugar/bind/check
+  cases including real method, typeclass, refinement and multiple-error
+  source fixtures. The existing `differential.py` CI gate distinguishes
+  the explicitly known unsupported predicate case from unexpected
+  differences; never counts it as successful parity.
+- Next: represent inference-typed predicate terms *inside* the type graph so
+  dependent substitution retains their internal annotations (including
+  explicit refinement lambdas and dictionary references), and remove the
+  known-gap exception. Then implement the second elaboration pass, resolve
+  instance dictionaries from the actual registry and lexical givens,
+  re-synthesize type applications/let values as the reference does, preserve
+  Horn refinement holes, check ordered comparisons, render/accumulate
+  second-pass diagnostics, and lower actual inference-free terms to core.
+  Continue checking/SMT, linking, execution and CLI/LSP/synthesis. No
+  native full compilation or verification is claimed.
+- Verification: 82 Rust unit tests (five new), Cargo build/fmt/Clippy,
+  116 existing focused Python tests (112 elaboration/method/typeclass and
+  four multiple-errors tests; one luhn case deselected), and repository
+  pre-commit all passed. Native connected parse/desugar/bind/check of a
+  polymorphic function called with a resolved method receiver ran with no
+  Python available on PATH and no first-pass errors. The previous revision's
+  Rust and Docs workflows passed; full Python workflow failed separately.
+- Exact final corpus: **29,247 requests, 29,246 matches, one explicitly
+  checked known divergence, zero unexpected mismatches** (2m59s total).
+  Both frozen grammar export checks passed. The Python driver's mixed
+  unknown-name/Boolean-ordering control returned only the first-pass unknown
+  variable error, at line 1 columns 21–28; the comparison-only control
+  returned two second-pass non-orderable comparison errors. First-pass
+  native differential recovery includes the mixed and later-reference case;
+  the second pass remains to be ported.

@@ -81,7 +81,9 @@ pub enum InductiveError {
 impl From<SubstitutionError> for InductiveError {
     fn from(e: SubstitutionError) -> Self {
         match e {
-            SubstitutionError::AssertionError => Self::AssertionError,
+            SubstitutionError::AssertionError | SubstitutionError::UnresolvedReplacement => {
+                Self::AssertionError
+            }
             SubstitutionError::ValueError(msg) => Self::ValueError(msg),
         }
     }

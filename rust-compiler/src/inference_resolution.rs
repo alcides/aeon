@@ -19,10 +19,10 @@ pub struct Conflict {
 impl TypeGraph {
     /// Source term substitution resets ordinary type locations but leaves
     /// inference-internal nodes alone. It never mutates bounds.
-    fn substitute_value(
+    pub(crate) fn substitute_value(
         &mut self,
         id: TypeId,
-        rep: &STerm,
+        rep: Option<&STerm>,
         alpha: &Name,
         depth: usize,
     ) -> Result<TypeId> {
@@ -41,7 +41,7 @@ impl TypeGraph {
             } => Refined {
                 name,
                 inner: go(self, inner)?,
-                predicate: surface_substitute::substitute_term(&predicate, rep, alpha)?,
+                predicate: surface_substitute::substitute_optional_term(&predicate, rep, alpha)?,
             },
             Arrow {
                 name,
@@ -82,7 +82,77 @@ impl TypeGraph {
                     .collect::<Result<_>>()?,
                 refinements: refinements
                     .iter()
-                    .map(|p| surface_substitute::substitute_term(p, rep, alpha))
+                    .map(|p| surface_substitute::substitute_optional_term(p, rep, alpha))
+                    .collect::<std::result::Result<_, _>>()?,
+            },
+            _ => return Ok(id),
+        };
+        Ok(self.synthetic(n))
+    }
+    /// Rename an rforall parameter while retaining inference-only graph
+    /// nodes. Unlike ordinary value substitution, normalize first and
+    /// preserve the entire shadowing rforall (including its sort).
+    pub(crate) fn rename_refinement_parameter(
+        &mut self,
+        id: TypeId,
+        old: &Name,
+        new: &Name,
+        depth: usize,
+    ) -> Result<TypeId> {
+        if depth > 512 {
+            return Err(InferError::ResourceLimit);
+        }
+        let id = self.normalize(id)?;
+        let rec = |g: &mut Self, t| g.rename_refinement_parameter(t, old, new, depth + 1);
+        let rep = STerm::var(new.clone(), default_location());
+        use Node::*;
+        let n = match self.node(id).node.clone() {
+            Refined {
+                name,
+                inner,
+                predicate,
+            } => Refined {
+                name,
+                inner: rec(self, inner)?,
+                predicate: surface_substitute::substitute_term(&predicate, &rep, old)?,
+            },
+            Arrow {
+                name,
+                arg,
+                result,
+                quantity,
+                instance,
+            } => Arrow {
+                name,
+                arg: rec(self, arg)?,
+                result: rec(self, result)?,
+                quantity,
+                instance,
+            },
+            Forall { name, kind, body } => Forall {
+                name,
+                kind,
+                body: rec(self, body)?,
+            },
+            RForall { name, .. } if &name == old => return Ok(id),
+            RForall { name, sort, body } => RForall {
+                name,
+                sort: rec(self, sort)?,
+                body: rec(self, body)?,
+            },
+            Constructor {
+                name,
+                args,
+                refinements,
+            } => Constructor {
+                name,
+                args: args
+                    .into_iter()
+                    .map(|t| rec(self, t))
+                    .collect::<Result<_>>()?,
+                refinements: refinements
+                    .iter()
+                    .map(|p| surface_substitute::substitute_term(p, &rep, old))
                     .collect::<std::result::Result<_, _>>()?,
             },
             _ => return Ok(id),
@@ -258,8 +328,8 @@ impl TypeGraph {
                 if q != p || ins != ins2 || !self.same_at(i, j, fresh, depth + 1)? {
                     false
                 } else {
-                    let r = self.substitute_value(r, &common, &a, 0)?;
-                    let s = self.substitute_value(s, &common, &b, 0)?;
+                    let r = self.substitute_value(r, Some(&common), &a, 0)?;
+                    let s = self.substitute_value(s, Some(&common), &b, 0)?;
                     self.same_at(r, s, fresh, depth + 1)?
                 }
             }

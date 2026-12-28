@@ -526,3 +526,47 @@ that still contain inference-only types remain structured; source excerpt
 attachment and full elaborator diagnostic rendering are future seams.
 Bidirectional term elaboration and final inference-free lowering are still
 required; the graph operations do not establish checked program parity.
+
+## Bidirectional term elaboration (first pass)
+
+Native elaboration uses a typed term intermediate (separate from surface
+syntax) with arena type IDs in annotations, explicit and implicit type
+applications, refinement abstractions/applications and dictionary holes.
+Source literals share primitive type objects before binding; binding creates
+fresh type nodes, so equal but independently allocated bounds retain their
+reference identities. Compare actual independent synth/check (including
+ordinary and dependent abstractions, conditionals, recursive and nonrecursive
+bindings, implicit instantiation, explicit type argument bounds, refinement
+polymorphism and dictionary-hole insertion). Compare entire intermediate
+terms, inferred result types, all ordered constraints and their original
+source terms, generated names and final counter. Lexical variable/method
+lookup is newest-by-text; method calls reinsert receivers at the matching
+explicit argument position, skip instance arguments, and eta-expand partial
+applications. The first top-level check pass retains signatures for diagnostic
+recovery and returns a distinct rejected result; only Ready can proceed to
+inference removal. Preserve the reference's first-pass-only failure semantics
+rather than adding the unrelated core recovery PR.
+
+The independent corpus also connects actual parsing, theorem-statement
+preparation, desugaring and final binding to shallow forall expansion and
+the first check spine; compare ordered errors and recovered intermediate
+trees. The recovery tree is diagnostic data, never a successful program.
+Both reference and native run only the first elaboration pass in this seam.
+In particular, Boolean ordering is rejected later by the source, not a
+first-pass failure. No verification or actual dictionary resolution yet.
+
+One concrete unsupported intermediate case remains in the differential
+harness as an explicit known gap, not a parity pass: an explicit refinement
+application such as `id{Int}{|fun n => n > 0|} x` may need to insert an
+elaborated predicate whose own type application still carries a unification
+variable into the dependent result type. Native export correctly refuses
+that unresolved annotation, and substitution returns UnresolvedReplacement
+if the actual referenced predicate needs it. For unused parameters the same
+source traversal still runs, without manufacturing a term or dropping a
+predicate. The reference elaborates that example. The harness independently
+runs both implementations and requires this exact explicit gap; a changed
+result fails the gate until reviewed. The next stage must represent
+inference-typed predicate terms in the type graph and remove the exception,
+then implement complete inference removal, lexical refinement selectors,
+instance evidence resolution, second-pass errors, and lowering. A synthetic
+type argument or an unchecked dictionary must never be treated as evidence.

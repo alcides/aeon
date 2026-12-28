@@ -33,6 +33,7 @@ import desugar_helpers_differential
 import typeclass_differential
 import decorator_differential
 import interfaces_differential
+import elaborate_term_differential
 
 
 def oracle(r):
@@ -74,6 +75,8 @@ def oracle(r):
                     "bound_program": encode(term),
                     "bound_context": encode_context(ctx) if ctx is not None else None,
                 }
+                if req.get("elaborate"):
+                    result = elaborate_term_differential.connected(ctx, term)
             except ModuleNotFoundAeonError as e:
                 result = {
                     "error": "ModuleNotFoundAeonError",

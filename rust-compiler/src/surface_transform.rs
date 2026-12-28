@@ -253,7 +253,7 @@ fn proposition(goal: STerm, loc: Location, fresh: &mut FreshCounter) -> SType {
     SType::new(
         STypeNode::SRefinedType {
             name: Name::new("_proof", fresh.fresh()),
-            ty: SType::builtin("Unit"),
+            ty: SType::literal_builtin("Unit"),
             refinement: goal,
         },
         loc,

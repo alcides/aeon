@@ -40,6 +40,7 @@ import decorator_differential  # noqa: E402
 import provider_differential  # noqa: E402
 import desugar_differential  # noqa: E402
 import inference_differential  # noqa: E402
+import elaborate_term_differential  # noqa: E402
 
 
 def kind(value):
@@ -59,6 +60,8 @@ def oracle(r):
         return decorator_differential.oracle(r)
     if op == "desugar_proofs":
         return desugar_proofs_differential.oracle(r)
+    if op == "elaborate_term":
+        return elaborate_term_differential.oracle(r)
     if op == "inference":
         return inference_differential.oracle(r)
     if op == "desugar":
@@ -206,6 +209,8 @@ def main():
         + list(provider_differential.corpus())
         + list(desugar_differential.corpus())
         + list(inference_differential.corpus())
+        + list(elaborate_term_differential.corpus())
+        + list(elaborate_term_differential.connected_corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],
@@ -221,13 +226,27 @@ def main():
     if len(actual) != len(requests):
         raise AssertionError(f"Probe returned {len(actual)} responses for {len(requests)} requests")
     differences = []
+    known_gaps = 0
     for i, (request, result) in enumerate(zip(requests, actual, strict=True)):
         expected = oracle(request)
-        if result != expected:
+        if elaborate_term_differential.is_known_gap(request):
+            if elaborate_term_differential.matches_known_gap(expected, result):
+                known_gaps += 1
+                continue
+            # A change in the behavior of a known unsupported case is
+            # actionable: review it and remove the exception if parity holds.
+            differences.append((i, request, expected, result))
+        elif result != expected:
             differences.append((i, request, expected, result))
     for diff in differences[:10]:
         print(json.dumps(diff, ensure_ascii=False))
-    print(f"Native differential: {len(requests)} requests, {len(differences)} mismatches")
+    print(
+        f"Native differential: {len(requests)} requests, "
+        f"{known_gaps} explicit known gaps, {len(differences)} unexpected mismatches"
+    )
+    if known_gaps != 1:
+        print("Expected exactly one independently confirmed known gap; review the migration contract.")
+        return True
     return bool(differences)
 
 

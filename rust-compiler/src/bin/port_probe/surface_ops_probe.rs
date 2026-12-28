@@ -61,7 +61,9 @@ pub enum Op {
 fn result<T: serde::Serialize>(r: Result<T, SubstitutionError>) -> Value {
     match r {
         Ok(v) => json!({"value":v}),
-        Err(SubstitutionError::AssertionError) => json!({"error":"AssertionError"}),
+        Err(SubstitutionError::AssertionError | SubstitutionError::UnresolvedReplacement) => {
+            json!({"error":"AssertionError"})
+        }
         Err(SubstitutionError::ValueError(msg)) => json!({"error":"ValueError","message":msg}),
     }
 }

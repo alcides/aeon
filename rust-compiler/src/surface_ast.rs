@@ -79,6 +79,22 @@ impl SType {
     pub fn builtin(name: &str) -> Self {
         Self::constructor(Name::new(name, 0), vec![])
     }
+    /// Literal ASTs share the source's global primitive type objects until
+    /// binding creates a new type node. Explicit parsed annotations do not.
+    pub fn literal_builtin(name: &str) -> Self {
+        static TYPES: std::sync::OnceLock<std::collections::HashMap<&'static str, SType>> =
+            std::sync::OnceLock::new();
+        TYPES
+            .get_or_init(|| {
+                ["Int", "Bool", "Float", "String", "Unit"]
+                    .into_iter()
+                    .map(|n| (n, Self::builtin(n)))
+                    .collect()
+            })
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Self::builtin(name))
+    }
     pub fn refined(name: Name, ty: Self, refinement: STerm) -> Self {
         Self::synthetic(STypeNode::SRefinedType {
             name,
@@ -324,7 +340,7 @@ impl STerm {
         Self::new(
             STermNode::SLiteral {
                 value,
-                ty: SType::builtin(kind),
+                ty: SType::literal_builtin(kind),
             },
             loc,
         )
