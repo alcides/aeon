@@ -61,3 +61,9 @@ pub mod provider_hoist;
 pub mod desugar;
 
 pub mod surface_prepare;
+
+pub mod elaboration_types;
+
+pub mod inference_resolution;
+
+pub mod inference_diagnostics;

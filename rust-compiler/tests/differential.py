@@ -39,6 +39,7 @@ import desugar_proofs_differential  # noqa: E402
 import decorator_differential  # noqa: E402
 import provider_differential  # noqa: E402
 import desugar_differential  # noqa: E402
+import inference_differential  # noqa: E402
 
 
 def kind(value):
@@ -58,6 +59,8 @@ def oracle(r):
         return decorator_differential.oracle(r)
     if op == "desugar_proofs":
         return desugar_proofs_differential.oracle(r)
+    if op == "inference":
+        return inference_differential.oracle(r)
     if op == "desugar":
         return desugar_differential.oracle(r)
     if op == "desugar_types":
@@ -202,6 +205,7 @@ def main():
         + list(decorator_differential.corpus())
         + list(provider_differential.corpus())
         + list(desugar_differential.corpus())
+        + list(inference_differential.corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],
@@ -209,7 +213,9 @@ def main():
         capture_output=True,
         encoding="utf-8",
         check=True,
-        timeout=60,
+        # Aggregate transport limit for the growing multi-phase corpus;
+        # not a per-program compiler or verification deadline.
+        timeout=180,
     )
     actual = [json.loads(line) for line in proc.stdout.splitlines()]
     if len(actual) != len(requests):

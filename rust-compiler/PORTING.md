@@ -663,3 +663,47 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   compilation/linking, artifact codec, evaluation/codegen and native public
   entrypoints. Supplied metadata is not a trusted CompiledUnit. No full Rust
   compiler or cutover claim.
+
+### Checkpoint 13 — elaboration inference graph, instantiation and resolution
+
+- `elaboration_types.rs`: compilation-local typed arena with stable type
+  object identities, mutable bound graphs, constructor applications with
+  unresolved heads, unions/intersections, surface import/export boundary,
+  source-bound provenance, and per-variable polymorphic metadata. Capture-
+  avoiding type substitution and variable instantiation, free-name analysis
+  through cyclic graphs, constructor application and shallow forall expansion.
+- Source structural unification including contravariant arrows, covariant
+  constructor arguments, higher-kinded applications, polymorphic fresh
+  instantiation, transparent refinements, ordered upper/lower propagation,
+  identity-based bound idempotence, causal source terms, and cached direction
+  extraction/invalidation. Distinct equal bounds retain independent
+  identities. This is inference, never the refinement verifier.
+- `inference_resolution.rs`: native first-concrete-bound resolution,
+  alpha-aware and quantity-sensitive inferred arrow comparison, inferred
+  predicate-hole merging without silently weakening explicit datatype
+  predicates, union/intersection collapse and base subtype. Retain the
+  source's actual replacement behavior (union of reachable leaves and empty
+  auxiliary polarity lists). Preserves exact conflict requirements,
+  causal source provenance and polymorphic parameter/function selection.
+  `inference_diagnostics.rs` renders fully surface-resolved subtyping and
+  collapse errors with the actual source spans and pretty-printer; unresolved
+  graph errors remain structured. Native refinement method resolution,
+  source excerpt attachment and recursive type error-contract parity pending.
+- **1,863 new differential requests; zero mismatches** (1,841 graph traces
+  and 22 shallow forall requests), including actual reference instantiation,
+  shared/cyclic mutable graph traces, higher-kind unification, direction
+  cache invalidation, alpha-aware dependent arrows, inferred element
+  predicates and exact renderable conflict messages. Aggregate **28,646
+  requests, zero mismatches** in the exact final run (2m33s). Increased the
+  aggregate probe transport limit from 60s to 180s after the growing corpus
+  exceeded it; no per-program compiler/verification budget changed. 77
+  native Rust unit tests, 55 focused Python reference tests (one deselected),
+  build, fmt, Clippy and pre-commit all passed. Native conflict diagnostic
+  probe also ran without Python on PATH. Previous-head Rust and Docs
+  workflows passed; full Python workflow failed separately.
+- Next: connect the graph to native bidirectional term elaboration, with
+  inference-typed term annotations, explicit/implicit type applications,
+  predicate and instance holes, lexical method and dictionary resolution,
+  full inference removal, error-collecting top-level spine and lowering.
+  Complete actual checking/SMT, linking, execution and CLI/LSP/synthesis.
+  Current inference-type comparisons are not full native compilation.

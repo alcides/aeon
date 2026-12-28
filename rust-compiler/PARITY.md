@@ -490,3 +490,39 @@ not an inferred or verified core term. In particular unexecuted native
 expressions, unresolved synthesis/proof obligations, core hooks and SMT
 cache/trust behavior remain outstanding. Whole-program native compilation is
 not yet claimed.
+
+## Inference graph and resolved type-conflict seam
+
+Native inference types live in a compilation-local arena with typed internal
+nodes (variable, applied constructor, union, intersection) and stable object
+identity distinct from source structural equality. They cannot be exported
+as a surface type until the internal nodes are eliminated. Compare actual
+Python `elaborate_foralls`, `type_substitution`,
+`type_variable_instantiation`, `free_type_var_names`, `apply_constructor`,
+`unify`, `extract_direction`, `_resolve_uvars`, `_same_inferred_type`,
+`_merge_inferred_refinements`, `_base_subtype`, `replace_unification_variables`,
+`remove_unions_and_intersections` and `handle_unification_in_type` against
+independently parsed source types and constructed shared graph fixtures.
+Track created variable identities by allocation order, preserve repeated
+concrete-bound identity, ordered lower/upper edges and their original
+source terms, memo invalidation, inferred parameter/function metadata and
+fresh counter state after every step. Compare both raw conflict requirements
+and rendered error message/location when the requirements are surface types.
+No inference-internal type is printed as a fabricated resolved type.
+
+The graph contains no solver trust. Structural unification deliberately
+strips refinements at the source's same points; final dependent refinements,
+type argument holes and constraints need later core verification. Native
+direction traversal handles shared/cyclic bounds by identity; explicit
+first-bound recursive resolution is bounded and fails rather than accepting
+a recursive type, and coinductive equality of pathological recursive
+dataclass structures is not claimed equivalent to Python's RecursionError.
+Multi-variable shallow forall introduction has Python-set iteration order
+ambiguity; compare single-free-variable and explicit forall cases here and
+keep the source-order choice documented. Refinement method selectors require
+actual lexical method resolution; native collapse returns an explicit
+PendingMethodResolution rather than treating them as solved. Diagnostics
+that still contain inference-only types remain structured; source excerpt
+attachment and full elaborator diagnostic rendering are future seams.
+Bidirectional term elaboration and final inference-free lowering are still
+required; the graph operations do not establish checked program parity.
