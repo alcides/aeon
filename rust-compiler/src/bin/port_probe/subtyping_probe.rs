@@ -2,7 +2,9 @@ use super::core_typing_probe::{Entry, error, value};
 use aeon_compiler::{
     ast::{Liquid, Predicate, Term, TermNode, Type},
     bindings::{BinderData, Scope},
+    branch_evidence as branch,
     core_check::{CheckError, Checker},
+    core_reflection as reflection,
     core_typing::{self as ct, TypingContext},
     core_value_substitute::{
         substitution_in_type, substitution_liquid_in_term, substitution_liquid_in_type,
@@ -13,6 +15,7 @@ use aeon_compiler::{
     name::{FreshCounter, Name},
     refinement_instantiation::{Instantiation, Replacement},
     subtyping::{self as sub, Subtyping},
+    termination,
     vcs::{self, Constraint},
 };
 use serde::Deserialize;
@@ -28,6 +31,59 @@ pub struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Action {
+    Reflection {
+        name: Name,
+        ty: Type,
+        term: Term,
+        metric: bool,
+        context: bool,
+    },
+    EraseReturn {
+        ty: Type,
+    },
+    NativeValue {
+        term: Term,
+    },
+    ReflectResult {
+        name: Name,
+        ty: Type,
+    },
+    ArrayBody {
+        name: Name,
+        params: Vec<Name>,
+        types: Vec<Type>,
+        result: Type,
+        term: Term,
+    },
+    Termination {
+        term: Term,
+        context: bool,
+    },
+    Lexicographic {
+        call: Vec<Liquid>,
+        entry: Vec<Liquid>,
+    },
+    BranchEvidence {
+        handler: Term,
+        case: Type,
+        tyname: String,
+        case_name: Name,
+        scrut: Name,
+    },
+    MatchObligation {
+        handler: Term,
+        safe_case: Type,
+        case: Type,
+        tyname: String,
+        case_name: Name,
+        scrut: Name,
+    },
+    StoredPredicate {
+        actual: Type,
+        index: usize,
+        sort: Type,
+    },
+
     Synth {
         term: Term,
     },
@@ -144,6 +200,7 @@ fn check_error(e: CheckError) -> Value {
         CheckError::WrongKind=>"CoreWrongKindInTypeApplicationError",
         CheckError::RequiresBareTypes=>"CoreTypeApplicationRequiresBareTypesError",
         CheckError::Subtyping=>"CoreSubtypingError",
+        CheckError::UnreachablePattern=>"UnreachablePatternError",
         CheckError::Deferred(_)=>"Deferred",
         CheckError::Typing(_)=>unreachable!(),
     }})
@@ -159,6 +216,17 @@ pub fn run(req: Request) -> Value {
     let mut fresh = FreshCounter::default();
     let reg = &req.registry;
     let result = match req.action {
+        Action::Reflection{name,ty,term,metric,context}=>value(reflection::reflected_impl_for(&name,&ty,&term,metric,context.then_some(&ctx),reg)),
+        Action::EraseReturn{ty}=>value(reflection::erase_return_refinement(&ty)),
+        Action::NativeValue{term}=>value(Ok(reflection::is_trusted_native_value(&term))),
+        Action::ReflectResult{name,ty}=>value(Ok(reflection::checking_reflected_result(&name,&ty))),
+        Action::ArrayBody{name,params,types,result,term}=>value(reflection::array_logical_body(&name,&params,&types,&result,&term)),
+        Action::Termination{term,context}=>check_value(termination::termination_metric_constraints(&term,context.then_some(&ctx),&mut Checker::new(&mut fresh,reg),0).and_then(|c|Ok(observe(c)?))),
+        Action::Lexicographic{call,entry}=>check_value(termination::lexicographic_less(&call,&entry)),
+        Action::BranchEvidence{handler,case,tyname,case_name,scrut}=>value(branch::match_branch_evidence(&ctx,&handler,&case,branch::MatchTarget{tyname:&tyname,case_name:&case_name,scrut:&scrut},&mut fresh,reg).map(|opt|opt.map(|e|json!({"body":e.body,"body_type":e.body_type,"fields":e.fields,"fact":e.fact})))),
+        Action::MatchObligation{handler,safe_case,case,tyname,case_name,scrut}=>value(branch::match_refinement_obligation(&ctx,&handler,&safe_case,&case,branch::MatchTarget{tyname:&tyname,case_name:&case_name,scrut:&scrut},&mut fresh,reg).and_then(observe)),
+        Action::StoredPredicate{actual,index,sort}=>value(branch::stored_match_predicate(&actual,index,&sort,&mut fresh,reg)),
+
         Action::Synth { term } => check_value(
             Checker::new(&mut fresh, reg)
                 .synth(&ctx, &term)
@@ -401,4 +469,26 @@ pub fn connected_bodies(
         current = body;
     }
     json!({"stage":"body_constraints","records":records})
+}
+
+pub fn connected_recursive(
+    ctx: Scope<Type>,
+    term: &Term,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Value {
+    let ctx = TypingContext::from_initialized_scope(ctx);
+    let result = check_value(
+        Checker::new(fresh, registry)
+            .check(
+                &ctx,
+                term,
+                &Type::new(
+                    aeon_compiler::ast::TypeNode::Top,
+                    aeon_compiler::ast::default_location(),
+                ),
+            )
+            .and_then(|c| Ok(observe(c)?)),
+    );
+    json!({"stage":"recursive_constraints","result":result})
 }

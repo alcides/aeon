@@ -25,7 +25,9 @@ from aeon.typechecking import context as C, typeinfer as P
 from aeon.utils.location import FileLocation, SynthesizedLocation
 from aeon.utils.name import fresh_counter
 from aeon.verification import sub as S, vcs as V
-from aeon.verification.constructor_registry import register_measures
+from aeon.verification.constructor_registry import register_measures, register_constructors
+from aeon.verification.array_logic import array_logical_body
+from aeon.typechecking import termination as TM, branch_evidence as BE
 from ast_differential import encode, decode, encode_location, decode_location
 from core_typing_differential import n, t, v, ref, ab, vr, app, lit, var_entry, ctor_entry, type_entry, ctx, value
 import core_typing_differential
@@ -104,12 +106,90 @@ def oracle(r):
     session = CompilationSession()
     try:
         with session.activate():
+            registry = req.get("registry", {})
+            for ty, names in registry.get("groups", {}).items():
+                register_constructors(
+                    ty, names, registry.get("parameter_counts", {}).get(ty, 0), registry.get("fields", {})
+                )
             for ty, names in req.get("registry", {}).get("measures", {}).items():
                 register_measures(ty, names)
             c = ctx(req.get("entries", []))
 
             def action():
                 match a["kind"]:
+                    case "reflection":
+                        r = P._reflected_impl_for(
+                            decode("name", a["name"]),
+                            decode("type", a["ty"]),
+                            decode("term", a["term"]),
+                            has_termination_metric=a["metric"],
+                            context=c if a["context"] else None,
+                        )
+                        return None if r is None else [encode("names", r[0]), encode("liquid", r[1])]
+                    case "erase_return":
+                        return encode("type", P._erase_return_refinement(decode("type", a["ty"])))
+                    case "native_value":
+                        return P._is_trusted_native_value(decode("term", a["term"]))
+                    case "reflect_result":
+                        with P._checking_reflected_result(decode("name", a["name"]), decode("type", a["ty"])):
+                            return P._reflection_call_identities.get()
+                    case "array_body":
+                        r = array_logical_body(
+                            decode("name", a["name"]),
+                            decode("names", a["params"]),
+                            decode("types", a["types"]),
+                            decode("type", a["result"]),
+                            decode("term", a["term"]),
+                        )
+                        return None if r is None else encode("liquid", r)
+                    case "termination":
+                        return observe(
+                            TM.termination_metric_constraints(decode("term", a["term"]), c if a["context"] else None)
+                        )
+                    case "lexicographic":
+                        return encode(
+                            "liquid",
+                            TM._lexicographic_less(decode("liquids", a["call"]), decode("liquids", a["entry"])),
+                        )
+                    case "branch_evidence":
+                        r = BE.match_branch_evidence(
+                            c,
+                            decode("term", a["handler"]),
+                            decode("type", a["case"]),
+                            a["tyname"],
+                            decode("name", a["case_name"]),
+                            T.Var(decode("name", a["scrut"])),
+                        )
+                        return (
+                            None
+                            if r is None
+                            else {
+                                "body": encode("term", r.body),
+                                "body_type": encode("type", r.body_type),
+                                "fields": [[encode("name", n), encode("type", t)] for n, t in r.fields],
+                                "fact": encode("liquid", r.fact),
+                            }
+                        )
+                    case "match_obligation":
+                        return observe(
+                            BE.match_refinement_obligation(
+                                c,
+                                decode("term", a["handler"]),
+                                decode("type", a["safe_case"]),
+                                decode("type", a["case"]),
+                                a["tyname"],
+                                decode("name", a["case_name"]),
+                                T.Var(decode("name", a["scrut"])),
+                            )
+                        )
+                    case "stored_predicate":
+                        return encode(
+                            "predicate",
+                            BE.stored_match_predicate(
+                                decode("type", a["actual"]), a["index"], decode("type", a["sort"])
+                            ),
+                        )
+
                     case "synth":
                         c0, ty = P.synth(c, decode("term", a["term"]))
                         return {"vc": observe(c0), "type": encode("type", ty)}
@@ -940,6 +1020,377 @@ def connected_checker_corpus():
                 "lower": True,
                 "bind_result": True,
                 "check_bodies": True,
+                "wellformed": False,
+                "subtyping": False,
+            },
+        }
+
+
+def recursion_corpus():
+    from aeon.elaboration.context import build_typing_context
+    from aeon.prelude.prelude import typing_vars
+    from aeon.sugar.lowering import lower_to_core_context
+    from aeon.core.types import t_int, t_bool, t_string
+
+    old = fresh_counter.counter
+    try:
+        fresh_counter.counter = 500
+        prelude = [
+            var_entry(e.name, e.type)
+            for e in lower_to_core_context(build_typing_context(typing_vars)).entries
+            if isinstance(e, C.VariableBinder)
+        ]
+    finally:
+        fresh_counter.counter = old
+    i, b, s = t_int, t_bool, t_string
+    x, y, z, r, p, a = [n(nm, id) for nm, id in zip(["x", "y", "z", "r", "p", "a"], range(201, 207))]
+    fn, g, h = [n(nm, id) for nm, id in zip(["f", "g", "h"], range(220, 223))]
+    tx, tyformal = [n(nm, id) for nm, id in zip(["x", "y"], range(240, 242))]
+    vx, vy, vr0 = L.LiquidVar(tx), L.LiquidVar(tyformal), L.LiquidVar(r)
+    pos = ref(i, app(">=", vx, lit(0)), tx)
+    zero = ref(i, lit(False))
+    codomain = ref(i, app("==", vr0, L.LiquidApp(fn, [vx])), r)
+    two = ab(pos, ab(i, ref(i, app("==", vr0, L.LiquidApp(fn, [vx, vy])), r), tyformal), tx)
+    schema = ab(pos, codomain, tx)
+    poly = Y.TypePolymorphism(a, Y.Kind.BASE, schema)
+    rpoly = Y.RefinementPolymorphism(p, ab(i, b), schema)
+    types = [
+        i,
+        Y.Top(),
+        pos,
+        schema,
+        ab(i, i),
+        two,
+        poly,
+        rpoly,
+        ab(pos, zero, tx),
+        ab(i, ref(i, app("==", vr0, L.LiquidApp(fn, [app("-", vx, lit(1))])), r), tx),
+        t("Box", pos, ident=70, refinements=[Y.LiquidPredicate((x,), lit(False))]),
+    ]
+
+    def var(n):
+        return T.Var(n)
+
+    def val(v, ty=i):
+        return T.Literal(v, ty)
+
+    def call(fun, *args):
+        for arg in args:
+            fun = T.Application(fun, arg)
+        return fun
+
+    def op(name, *args):
+        return call(T.TypeApplication(var(n(name)), i), *args)
+
+    def lam(body, *params):
+        for param in reversed(params):
+            body = T.Abstraction(param, body)
+        return body
+
+    dec = op("-", var(x), val(1))
+    guard = op("==", var(x), val(0))
+
+    def native(code):
+        return call(T.TypeApplication(var(n("native")), i), val(code, s))
+
+    body_values = [
+        var(x),
+        val(3),
+        op("+", var(x), val(1)),
+        call(var(fn), dec),
+        call(var(g), var(x)),
+        call(var(h), var(x)),
+        call(var(n("Box_mk", 99)), var(x)),
+        call(var(n("$field:Box:0")), var(x)),
+        T.If(guard, val(0), call(var(fn), dec)),
+        native("x + 1"),
+        call(var(n("native", 99)), var(x)),
+        call(var(n("uninterpreted")), var(x)),
+        call(var(p), var(x)),
+        T.Let(
+            z,
+            dec,
+            call(var(fn), var(z)),
+        ),
+        T.Hole(n("missing", 7)),
+    ]
+    implementations = (
+        [lam(v, x) for v in body_values]
+        + [lam(v, x, y) for v in body_values[0:5]]
+        + [
+            var(n("native")),
+            var(n("uninterpreted")),
+            T.TypeAbstraction(a, Y.Kind.BASE, lam(var(x), x)),
+            T.RefinementAbstraction(p, ab(i, b), lam(call(var(p), var(x)), x)),
+            T.Annotation(lam(var(x), x), schema),
+        ]
+    )
+    es = [*prelude, var_entry(g, ab(i, i)), var_entry(h, ab(ab(i, i), i)), var_entry(fn, schema)]
+    registry = {
+        "groups": {"Box": ["Box_mk"]},
+        "fields": {"Box_mk": ["Int"]},
+        "parameter_counts": {"Box": 0},
+        "measures": {"Box": ["Box_size"]},
+        "structural_measures": {},
+    }
+    for ty in types:
+        yield req("erase_return", ty=encode("type", ty))
+        for name in [fn, g]:
+            yield req("reflect_result", name=encode("name", name), ty=encode("type", ty))
+        for term, metric, context in itertools.product(implementations, [False, True], [False, True]):
+            yield req(
+                "reflection",
+                es,
+                registry=registry,
+                name=encode("name", fn),
+                ty=encode("type", ty),
+                term=encode("term", term),
+                metric=metric,
+                context=context,
+            )
+    for term in implementations:
+        yield req("native_value", term=encode("term", term))
+    # Array native body recognition uses exact code, head identity and type
+    # shape, including borrowed-read Copy evidence and shadowed natives.
+    array = t("Array", i)
+    ev = t("Copy", i)
+    array_cases = [
+        ("Array_size", [x], [array], i, var(n("uninterpreted"))),
+        ("Array_mk_1", [x], [i], array, native("[x]")),
+        ("Array_mk_2", [x, y], [i, i], array, native("[x, y]")),
+        ("Array_mk_concat", [x, y], [array, array], array, native("x + y")),
+        ("Array_get", [x, y], [array, i], i, native("x[y]")),
+        ("Array_take", [x, y], [array, i], i, native("x[y]")),
+        ("Array_get", [z, x, y], [ev, array, i], i, native("x[y]")),
+    ]
+    for name, params, args, ret, term in array_cases:
+        for body in [
+            term,
+            native("bad code"),
+            var(n("uninterpreted", 2)),
+            call(var(n("native", 3)), val("x[y]", s)),
+            T.TypeApplication(term, i),
+        ]:
+            for out in [ret, b]:
+                yield req(
+                    "array_body",
+                    name=encode("name", n(name)),
+                    params=encode("names", params),
+                    types=encode("types", args),
+                    result=encode("type", out),
+                    term=encode("term", body),
+                )
+            ty = ret
+            for n0, t0 in reversed(list(zip(params, args))):
+                ty = ab(t0, ty, n0)
+            for name0 in [n(name), fn]:
+                yield req(
+                    "reflection",
+                    es,
+                    name=encode("name", name0),
+                    ty=encode("type", ty),
+                    term=encode("term", lam(body, *params)),
+                    metric=False,
+                    context=True,
+                )
+    # Termination metrics, including lexicographic tuples, no metric, malformed
+    # arity, branch and let scopes, explicit non-decrease/unbounded descent.
+    for call_ms, entry_ms in itertools.product([[lit(0)], [vx], [vx, vy], [lit(1), lit(0)], []], repeat=2):
+        yield req("lexicographic", call=encode("liquids", call_ms), entry=encode("liquids", entry_ms))
+    recursive_bodies = [
+        call(var(fn), dec),
+        call(var(fn), var(x)),
+        call(var(fn), op("+", var(x), val(1))),
+        T.If(guard, val(0), call(var(fn), dec)),
+        T.Let(z, dec, call(var(fn), var(z))),
+        T.If(guard, call(var(fn), var(x)), call(var(fn), dec)),
+        call(var(g), dec),
+        val(0),
+        call(lam(call(var(fn), var(z)), z), dec),
+        T.Annotation(call(var(fn), dec), i),
+        T.If(T.Hole(n("guard", 88)), call(var(fn), var(x)), val(0)),
+        call(var(fn), dec, var(y)),
+    ]
+    for sig in [ab(i, i, tx), ab(pos, i, tx), ab(pos, zero, tx), schema]:
+        for body in recursive_bodies:
+            for metrics in [[], [var(x)], [val(0)], [T.Hole(n("metric", 99))]]:
+                rec = T.Rec(fn, sig, lam(body, x), val(0), decreasing_by=tuple(metrics))
+                entries = [*prelude, var_entry(fn, sig), var_entry(g, ab(i, i))]
+                for context in [False, True]:
+                    yield req("termination", entries, term=encode("term", rec), context=context)
+                # The actual body checker includes the declared binding itself;
+                # use the lexical prelude, not a second prebound signature.
+                if body is not recursive_bodies[8]:
+                    yield req(
+                        "check",
+                        [*prelude, var_entry(g, ab(i, i))],
+                        term=encode("term", rec),
+                        ty=encode("type", Y.Top()),
+                    )
+                    yield req("synth", [*prelude, var_entry(g, ab(i, i))], term=encode("term", rec))
+    for sig in [two, ab(i, ab(i, zero, tyformal), tx), ab(i, ab(i, i, tyformal), tx)]:
+        for body in [
+            call(var(fn), dec, var(y)),
+            call(var(fn), var(x), op("-", var(y), val(1))),
+            call(var(fn), var(x), var(y)),
+            call(var(g), dec, var(y)),
+            T.If(guard, val(0), call(var(fn), dec, var(y))),
+        ]:
+            for metrics in [[], [var(x)], [var(x), var(y)]]:
+                comp = T.MutualCompanion(g, sig, tuple(metrics), (x, y), lam(val(0), x, y))
+                for companions in [(), (comp,), (T.MutualCompanion(g, sig, (), (x, y), None),)]:
+                    rec = T.Rec(fn, sig, lam(body, x, y), val(0), decreasing_by=tuple(metrics), companions=companions)
+                    entries = [*prelude, var_entry(fn, sig), var_entry(g, sig)]
+                    yield req("termination", entries, term=encode("term", rec), context=True)
+                    yield req("check", prelude, term=encode("term", rec), ty=encode("type", Y.Top()))
+                    yield req("synth", prelude, term=encode("term", rec))
+    # Branch evidence and retained/erased relation checks, source actual
+    # constructor signatures and dependent field case.
+    box = t("Box", ident=70)
+    ctor = n("Box_mk", 99)
+    boxref = ref(box, app("==", L.LiquidVar(r), app("Box_mk", L.LiquidVar(tx), ident=99)), r)
+    ctor_ty = ab(i, boxref, tx)
+    bes = [*prelude, ctor_entry(n("Box", 70)), var_entry(ctor, ctor_ty), var_entry(z, box)]
+    handlers = [lam(var(x), x), lam(val(1), x), lam(lam(var(y), y), x), val(0)]
+    cases = [ab(i, i, tx), ab(pos, i, tx), ab(i, ab(i, i, tyformal), tx), i]
+    for handler, case, case_name in itertools.product(
+        handlers, cases, [n("case_mk", 90), n("case_missing", 91), n("mk", 90)]
+    ):
+        args = dict(
+            handler=encode("term", handler),
+            case=encode("type", case),
+            tyname="Box",
+            case_name=encode("name", case_name),
+            scrut=encode("name", z),
+        )
+        yield req("branch_evidence", bes, registry=registry, **args)
+        yield req("match_obligation", bes, registry=registry, safe_case=encode("type", ab(i, i, tx)), **args)
+    for actual, sort, index in itertools.product(
+        [
+            box,
+            t("Box", ident=70, refinements=[Y.LiquidPredicate((x,), app(">", L.LiquidVar(x), lit(0)))]),
+            ref(box, lit(True)),
+            Y.Top(),
+        ],
+        [ab(i, b), ab(i, ab(i, b)), i],
+        [0, 1],
+    ):
+        yield req(
+            "stored_predicate",
+            bes,
+            registry=registry,
+            actual=encode("type", actual),
+            sort=encode("type", sort),
+            index=index,
+        )
+
+
+def connected_recursive(ctx, term):
+    try:
+        result = value(lambda: observe(P.check(ctx, term, Y.Top())))
+    except P.CoreTypeCheckingError as exc:
+        result = {"error": type(exc).__name__}
+    return {"stage": "recursive_constraints", "result": result}
+
+
+def connected_recursion_corpus():
+    from desugar_differential import corpus as sources
+
+    prototype = next(iter(sources()))
+    for source in [
+        "def f(x:Int):Int:=x+1;",
+        "def f(x:Int):{r:Int|r>x}:=x+1;",
+        "def f(x:Int):{r:Int|_}:=x+1;",
+        "def f(x:Int):{r:Int|r>x}:=x;",
+        "def f(n:Int|n>=0):Int decreasing_by [n]:=if n=0 then 1 else n*f(n-1); def main(_:Int):Int:=f 5;",
+        "def f(n:Int):Int decreasing_by [n]:=f(n-1); def main(_:Int):Int:=0;",
+        "def f(n:Int):{r:Int|r>r} decreasing_by [n]:=f(n-1); def exploit(n:Int):{b:Bool|b}:=let x:=f n in false; def main(_:Int):Int:=0;",
+        "def f(n:Int)(m:Int):{r:Int|r>r}:=f n m; def main(_:Int):Int:=0;",
+        "def f(n:Int|n>=0)(m:Int|m>=0):Int decreasing_by [n,m]:=if n>0 then f(n-1)m else if m>0 then f n (m-1) else 0;",
+        "def f(n:Int|n>=0):Int decreasing_by [n]:=if n=0 then 0 else let p:=n-1 in f p;",
+        "def f(n:Int|n>=0):{r:Int|r=n+n} decreasing_by [n]:=if n=0 then 0 else f(n-1)+2;",
+        "def f(n:Int|n>=0):Int:=if n=0 then 0 else f(n-1);",
+        "def f(n:Int):Int:=f(n-1);",
+        "def f(x:Int):Int:=x+1; def g(x:Int):{r:Int|_}:=f x;",
+        "def f(x:Int):Int:=x+1; def g(x:Int):{r:Int|r=f x}:=f x;",
+        "def f(x:a):a:=x;",
+        "def id : forall t:B, forall <p:t -> Bool>, (x:t<p>)->t<p>:=Λ t:B=>Λ <p:t -> Bool>=>fun x=>x;",
+    ]:
+        yield {
+            **prototype,
+            "request": {
+                **prototype["request"],
+                "source": source,
+                "lower": True,
+                "bind_result": True,
+                "check_recursive": True,
+                "wellformed": False,
+                "subtyping": False,
+            },
+        }
+    # Actual frozen recursion_soundness constructor decrease/nondecrease and
+    # mutual group source syntax. Compare generated obligations, not solver
+    # acceptance. The scrutinee type is bare, so no auxiliary query is needed.
+    extra = [
+        """inductive Nat
+        | zero : {n:Nat | size n = 0}
+        | succ (p:{q:Nat | size q >= 0}) : {n:Nat | size n = size p + 1}
+        + size (n:Nat) : Int
+        def depth (n:Nat) : Int decreasing_by [size n] :=
+          match n with
+          | zero => 0
+          | succ p => depth p + 1;
+        def main (_:Int) : Int := 0""",
+        """inductive Nat
+        | zero : {n:Nat | size n = 0}
+        | succ (p:{q:Nat | size q >= 0}) : {n:Nat | size n = size p + 1}
+        + size (n:Nat) : Int
+        def loop (n:Nat) : Int decreasing_by [size n] :=
+          match n with
+          | zero => 0
+          | succ p => loop n;
+        def main (_:Int) : Int := 0""",
+        """inductive T | nil:T | cons(x:Int):T
+        def f(t:T):Int:=match t with | T.nil=>0 | T.cons x=>x;""",
+        """mutual
+        def even(n:{x:Int|x>=0}):Bool decreasing_by [n]:=if n=0 then true else odd(n-1);
+        def odd(n:{x:Int|x>=0}):Bool decreasing_by [n]:=if n=0 then false else even(n-1);
+        end
+        def main(x:Int):Int:=if even 10 then 1 else 0;""",
+        """mutual
+        def f(n:Int):Int decreasing_by [n]:=g n;
+        def g(n:Int):Int decreasing_by [n]:=f(n-1);
+        end
+        def main(x:Int):Int:=0;""",
+        """mutual
+        def f(n:Int)(m:Int):{r:Int|r>r}:=g n m;
+        def g(n:Int)(m:Int):{r:Int|r>r}:=f n m;
+        end
+        def main(x:Int):Int:=0;""",
+    ]
+    extra += [
+        """inductive Box a forall <p:a -> Bool>
+        | mk (value:a<p>) : (Box a)
+        def unwrap : forall a:B, forall <q:a -> Bool>, (b:(Box a<q>)) -> a<q> :=
+          Λ a:B => Λ <q:a -> Bool> => fun b => match b with | Box.mk value => value;""",
+        """inductive Box forall <p:Int -> Bool>
+        | mk (value:Int<p>) : Box
+        def unwrap(b:Box):{v:Int|v>0}:=match b with | Box.mk value=>value;""",
+        """inductive Nat
+        | zero : {n:Nat | size n = 0}
+        | succ (p:{q:Nat | size q >= 0}) : {n:Nat | size n = size p + 1}
+        + size (n:Nat) : Int
+        def impossible(n:{v:Nat|size v>0}):Int:=match n with | Nat.zero=>0 | Nat.succ p=>1;""",
+    ]
+    for source in extra:
+        yield {
+            **prototype,
+            "request": {
+                **prototype["request"],
+                "source": source,
+                "lower": True,
+                "bind_result": True,
+                "check_recursive": True,
                 "wellformed": False,
                 "subtyping": False,
             },

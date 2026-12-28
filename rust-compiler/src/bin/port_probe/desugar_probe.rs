@@ -46,6 +46,8 @@ pub struct Request {
     subtyping: bool,
     #[serde(default)]
     check_bodies: bool,
+    #[serde(default)]
+    check_recursive: bool,
 }
 fn error(e: DesugarError) -> Value {
     match e {
@@ -188,7 +190,9 @@ pub fn run(req: Request) -> Result<Value, String> {
                 &mut fresh,
                 &classes,
                 &constructors,
-                if req.check_bodies {
+                if req.check_recursive {
+                    super::lowering_probe::ConnectedStage::Recursive
+                } else if req.check_bodies {
                     super::lowering_probe::ConnectedStage::Bodies
                 } else if req.subtyping {
                     super::lowering_probe::ConnectedStage::Subtyping

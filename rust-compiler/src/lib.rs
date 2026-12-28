@@ -66,8 +66,11 @@ pub mod elaboration_types;
 
 pub mod inference_resolution;
 
+pub mod branch_evidence;
 pub mod core_check;
 pub mod core_liquid;
+pub mod core_recursor;
+pub mod core_reflection;
 pub mod core_typing;
 pub mod core_value_substitute;
 pub mod elaborate_term;
@@ -80,5 +83,6 @@ pub mod liquid_typing;
 pub mod lowering;
 pub mod refinement_instantiation;
 pub mod subtyping;
+pub mod termination;
 pub mod vcs;
 pub mod well_formed;

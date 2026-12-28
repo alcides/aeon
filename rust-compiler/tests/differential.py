@@ -228,8 +228,10 @@ def main():
         + list(subtyping_differential.corpus())
         + list(subtyping_differential.horn_corpus())
         + list(subtyping_differential.checker_corpus())
+        + list(subtyping_differential.recursion_corpus())
         + list(subtyping_differential.connected_corpus())
         + list(subtyping_differential.connected_checker_corpus())
+        + list(subtyping_differential.connected_recursion_corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],

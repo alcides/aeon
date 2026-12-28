@@ -5,6 +5,7 @@ use crate::{
     ast::{Liquid, LiquidNode, Literal, Term, TermNode, Type, TypeNode, default_location},
     bindings::BinderData,
     core_liquid::{self, substitute_vartype},
+    core_reflection::{self, Reflected},
     core_typing::{self as ct, TypingContext, TypingError, app, var},
     core_value_substitute::{
         substitution_in_type, substitution_liquid_in_term, substitution_liquid_in_type,
@@ -28,6 +29,7 @@ pub enum CheckError {
     WrongKind,
     RequiresBareTypes,
     Subtyping,
+    UnreachablePattern,
     Deferred(&'static str),
 }
 impl From<TypingError> for CheckError {
@@ -83,7 +85,7 @@ fn refined(name: Name, base: Type, refinement: Liquid) -> Type {
         default_location(),
     )
 }
-fn op(s: &str) -> bool {
+pub(crate) fn op(s: &str) -> bool {
     matches!(
         s,
         "==" | "!="
@@ -354,6 +356,25 @@ impl Checker<'_> {
     /// Guard preconditions are kept outside the hypotheses obtained from
     /// the guard's returned value. A nonliquefiable guard gets an opaque
     /// Boolean witness, not invented facts about its implementation.
+    fn declare(
+        &self,
+        n: Name,
+        ty: &Type,
+        c: Constraint,
+        t: &Term,
+        reflected: Option<&Reflected>,
+        keep: bool,
+    ) -> Result<Constraint> {
+        Ok(sub::implication_constraint(
+            n,
+            ty,
+            c,
+            Some(t.loc.clone()),
+            reflected.map(|(p, b)| (p.as_slice(), b)),
+            keep,
+            self.registry,
+        )?)
+    }
     fn guard(&mut self, ctx: &TypingContext, cond: &Term, depth: usize) -> Result<Guard> {
         let mut liq = core_liquid::liquefy(cond, self.registry)?;
         let (c, ty) = if matches!(*cond.node, TermNode::Hole { .. }) {
@@ -475,22 +496,170 @@ impl Checker<'_> {
     fn let_value(&mut self, ctx: &TypingContext, t: &Term, depth: usize) -> Result<OpenedValue> {
         let (c, ty) = self.synth_at(ctx, t, depth + 1)?;
         let (binders, ty) = open(ty);
-        // Lambda reflection is its own trust boundary. Until the full source
-        // reflection gate is ported, do not manufacture a declaration for it.
-        if matches!(
-            *ty.node,
-            TypeNode::Abstraction { .. }
-                | TypeNode::Polymorphism { .. }
-                | TypeNode::RefinementPolymorphism { .. }
-        ) {
-            return Err(CheckError::Deferred("function-valued let reflection"));
-        }
         Ok((c, binders, ty))
+    }
+    /// Body, continuation and termination are separate obligations. In
+    /// particular the termination obligation has no self-reflected premise.
+    fn recursive(
+        &mut self,
+        ctx: &TypingContext,
+        t: &Term,
+        expected: Option<&Type>,
+        depth: usize,
+    ) -> Result<Inferred> {
+        let TermNode::Rec {
+            var_name,
+            var_type,
+            var_value,
+            body,
+            decreasing_by,
+            companions,
+            ..
+        } = &*t.node
+        else {
+            return Err(TypingError::Assertion.into());
+        };
+        let checking = expected.is_some();
+        let declared = if checking {
+            horn::fresh(ctx, var_type, self.fresh)?
+        } else {
+            var_type.clone()
+        };
+        if let Some(expected) = expected
+            && ctx.is_trusted(var_name)
+        {
+            let trusted = ctx.with_var(var_name.clone(), declared.clone());
+            let c = self.check_at(&trusted, body, expected, depth + 1)?.0;
+            return Ok((
+                self.declare(var_name.clone(), &declared, c, body, None, true)?,
+                expected.clone(),
+            ));
+        }
+        let group_has_metric =
+            !decreasing_by.is_empty() && companions.iter().all(|c| !c.decreasing_by.is_empty());
+        let hyp = if group_has_metric {
+            declared.clone()
+        } else {
+            core_reflection::erase_return_refinement(&declared)?
+        };
+        let mut rec_ctx = ctx.with_var(var_name.clone(), hyp);
+        let mut comp_types = vec![];
+        for comp in companions {
+            let ty = if checking {
+                horn::fresh(ctx, &comp.ty, self.fresh)?
+            } else {
+                comp.ty.clone()
+            };
+            let hyp = if group_has_metric {
+                ty.clone()
+            } else {
+                core_reflection::erase_return_refinement(&ty)?
+            };
+            rec_ctx = rec_ctx.with_var(comp.name.clone(), hyp);
+            comp_types.push(ty);
+        }
+        let old = self.reflection_call_identities;
+        self.reflection_call_identities =
+            core_reflection::checking_reflected_result(var_name, var_type);
+        let c1 = self.check_at(&rec_ctx, var_value, var_type, depth + 1);
+        self.reflection_call_identities = old;
+        let mut c1 = c1?.0;
+        let next = ctx.with_var(var_name.clone(), declared.clone());
+        let mut term_ctx = None;
+        for (comp, ty) in companions.iter().zip(&comp_types) {
+            term_ctx = Some(
+                term_ctx
+                    .as_ref()
+                    .unwrap_or(&next)
+                    .with_var(comp.name.clone(), ty.clone()),
+            );
+        }
+        let (c2, mut t2) = if let Some(expected) = expected {
+            (
+                self.check_at(&next, body, expected, depth + 1)?.0,
+                expected.clone(),
+            )
+        } else {
+            self.synth_at(&next, body, depth + 1)?
+        };
+        let reflected = core_reflection::reflected_impl_for(
+            var_name,
+            &declared,
+            var_value,
+            group_has_metric,
+            Some(ctx),
+            self.registry,
+        )?;
+        let keep = core_reflection::is_trusted_native_value(var_value);
+        c1 = self.declare(
+            var_name.clone(),
+            &declared,
+            c1,
+            var_value,
+            reflected.as_ref(),
+            keep,
+        )?;
+        let c2 = self.declare(
+            var_name.clone(),
+            &declared,
+            c2,
+            body,
+            reflected.as_ref(),
+            true,
+        )?;
+        let metric = crate::termination::termination_metric_constraints(
+            t,
+            Some(term_ctx.as_ref().unwrap_or(&next)),
+            self,
+            depth + 1,
+        )?;
+        let metric = self.declare(var_name.clone(), &declared, metric, var_value, None, keep)?;
+        for (comp, ty) in companions.iter().zip(comp_types) {
+            let reflected = if group_has_metric {
+                comp.value
+                    .as_ref()
+                    .map(|value| {
+                        core_reflection::reflected_impl_for(
+                            &comp.name,
+                            &ty,
+                            value,
+                            true,
+                            Some(&rec_ctx),
+                            self.registry,
+                        )
+                    })
+                    .transpose()?
+                    .flatten()
+            } else {
+                None
+            };
+            let keep = comp
+                .value
+                .as_ref()
+                .is_some_and(core_reflection::is_trusted_native_value);
+            c1 = self.declare(
+                comp.name.clone(),
+                &ty,
+                c1,
+                var_value,
+                reflected.as_ref(),
+                keep,
+            )?;
+        }
+        if !checking && t2.free_term_vars().contains(var_name) {
+            t2 = t2.with_binders(vec![(var_name.clone(), var_type.clone())]);
+        }
+        Ok((conjoin(conjoin(c1, c2), metric), t2))
     }
     pub fn synth(&mut self, ctx: &TypingContext, t: &Term) -> Result<Inferred> {
         self.synth_at(ctx, t, 0)
     }
-    fn synth_at(&mut self, ctx: &TypingContext, t: &Term, depth: usize) -> Result<Inferred> {
+    pub(crate) fn synth_at(
+        &mut self,
+        ctx: &TypingContext,
+        t: &Term,
+        depth: usize,
+    ) -> Result<Inferred> {
         if depth > 512 {
             return Err(TypingError::ResourceLimit.into());
         }
@@ -753,7 +922,16 @@ impl Checker<'_> {
                 if t1.free_term_vars().contains(var_name) {
                     return Err(TypingError::Assertion.into());
                 }
-                let mut inner = self.implication(var_name.clone(), &t1, c2, body)?;
+                let refl = core_reflection::reflected_impl_for(
+                    var_name,
+                    &t1,
+                    var_value,
+                    false,
+                    Some(ctx),
+                    self.registry,
+                )?;
+                let mut inner =
+                    self.declare(var_name.clone(), &t1, c2, body, refl.as_ref(), false)?;
                 for (n, ty) in opened.iter().rev() {
                     inner = self.implication(n.clone(), ty, inner, body)?;
                 }
@@ -799,9 +977,7 @@ impl Checker<'_> {
                 bs.extend(extra);
                 Ok((conjoin(guard.c, inner), joined.with_binders(bs)))
             }
-            TermNode::Rec { .. } => Err(CheckError::Deferred(
-                "recursive definition trust and termination",
-            )),
+            TermNode::Rec { .. } => self.recursive(ctx, t, None, depth + 1),
             _ => Err(TypingError::Assertion.into()),
         }
     }
@@ -811,7 +987,7 @@ impl Checker<'_> {
     /// The optional inferred type belongs to this exact term in this exact
     /// context. The caller reuses it for existential introduction rather than
     /// running an argument's inference a second time.
-    fn check_at(
+    pub(crate) fn check_at(
         &mut self,
         ctx: &TypingContext,
         t: &Term,
@@ -918,7 +1094,16 @@ impl Checker<'_> {
                     .unwrap_or(ctx)
                     .with_var(var_name.clone(), t1.clone());
                 let c2 = self.check_at(&local, body, ty, depth + 1)?.0;
-                let mut inner = self.implication(var_name.clone(), &t1, c2, body)?;
+                let refl = core_reflection::reflected_impl_for(
+                    var_name,
+                    &t1,
+                    var_value,
+                    false,
+                    Some(ctx),
+                    self.registry,
+                )?;
+                let mut inner =
+                    self.declare(var_name.clone(), &t1, c2, body, refl.as_ref(), false)?;
                 for (n, ty) in opened.into_iter().rev() {
                     inner = self.implication(n, &ty, inner, body)?;
                 }
@@ -956,11 +1141,7 @@ impl Checker<'_> {
                 }
                 conjoin(guard.c, inner)
             }
-            (TermNode::Rec { .. }, _) => {
-                return Err(CheckError::Deferred(
-                    "recursive definition trust and termination",
-                ));
-            }
+            (TermNode::Rec { .. }, _) => self.recursive(ctx, t, Some(ty), depth + 1)?.0,
             (_, TypeNode::RefinementPolymorphism { name, sort, body }) => {
                 let mut captured = None;
                 if matches!(
@@ -1005,10 +1186,10 @@ impl Checker<'_> {
                 ));
             }
             _ => {
-                if matches!(*t.node, TermNode::Application { .. })
-                    && matches!(&*head(t).node,TermNode::Var{name} if name.pretty().strip_suffix("_rec").is_some_and(|n|self.registry.groups.contains_key(n)))
+                if let Some(c) =
+                    crate::core_recursor::try_check_recursor(self, ctx, t, ty, depth + 1)?
                 {
-                    return Err(CheckError::Deferred("dependent recursor motive"));
+                    return Ok((c, None));
                 }
                 let (c, s) = self.synth_at(ctx, t, depth + 1)?;
                 let cp = self.sub(ctx, &s, ty, t)?;
@@ -1123,7 +1304,7 @@ mod tests {
         }
     }
     #[test]
-    fn unsupported_recursive_rule_never_returns_truth() {
+    fn recursive_declaration_constructs_obligations() {
         let x = Name::new("x", 1);
         let i = Type::builtin("Int");
         let rec = term(TermNode::Rec {
@@ -1139,9 +1320,10 @@ mod tests {
         let ctx = TypingContext::new(vec![]);
         let registry = ConstructorRegistry::default();
         let mut fresh = FreshCounter::default();
-        assert!(matches!(
-            Checker::new(&mut fresh, &registry).check(&ctx, &rec, &i),
-            Err(CheckError::Deferred(_))
-        ));
+        assert!(
+            Checker::new(&mut fresh, &registry)
+                .check(&ctx, &rec, &i)
+                .is_ok()
+        );
     }
 }

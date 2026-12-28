@@ -1076,3 +1076,77 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   constructed VCs for division, branching, let and explicit abstract
   refinement polymorphism (five definitions in four source inputs).
   These are not verified proof outcomes.
+
+## Checkpoint 20 — recursive checking, termination, reflection and constructor cases
+
+- `core_reflection.rs`: return-only refinement erasure for an unproved
+  recursive hypothesis, exact native builtin-head recognition (only for source
+  constraint signature selection), source reflection-result flag and candidate
+  logical-body extraction. Match lambda/type formals and substitute identities;
+  reject Horn/opaque native/refinement-dependent bodies, use structured
+  result identity for external first-order symbols, registered datatype
+  operations/constructors/measures. Recursive body candidates need metric
+  metadata and a separate termination obligation. Actual Array logical body
+  recognition requires exact native code spelling/types/head identity and
+  Copy evidence agreement; no source code execution. Source function-valued
+  Let now uses this reflection gate.
+- `core_check.rs`: actual Rec synth and check (including mutual sibling
+  signatures, check-mode freshening, weakening hypotheses when the group
+  lacks a metric, scoped reflection-call flag and restoration, continuation
+  scope/escaping existential). Separate body, continuation and termination
+  constraints; the latter never assumes self-reflection. No ordinary source
+  declaration is automatically added to the trusted artifact set.
+- `termination.rs`: independent actual metric construction with ordered
+  caller and callee formals/types, source alpha alignment, path and let/beta
+  substitution, nested lambda facts and branch-handler constructor evidence,
+  existential handler peeling, cross-member calls against the caller's entry
+  metric, strict lexicographic decrease **and nonnegative callee metrics**.
+  Wrap scopes and abstract predicate declarations explicitly, preserve source
+  conjunctions/locations. Native-only resource or deferred failures are not
+  treated as missing optional source facts. No SMT outcomes.
+- `branch_evidence.rs` and `core_recursor.rs`: one shared constructor
+  equation/evidence for both termination and match checking. Specialize
+  dependent motive and actual arguments, retained datatype relations or safe
+  erased evidence, bound explicit/implicit predicate claims with actual
+  field obligations, including computed scrutinee witness handling.
+  Implement narrow syntactic unreachable-pattern rejection. Auxiliary
+  entailment for other nontrivially refined scrutinees is explicitly deferred
+  until native SMT; no fabricated reachability result. Full ownership/QTT,
+  array-valued core literal checking, solver and module trust remain pending.
+- Added 2,584 independent leaf/typed requests (2,509 value/VC responses, 75
+  source errors) for reflection/array recognition, type erasure/native-head
+  gate, exact metric construction and Rec checking/synthesis (including
+  mutual group cases), lexicographic constraints and branch evidence/field
+  relation obligations. 26 connected actual source inputs use full bound
+  core Rec checking, including pinned constructor decrease/nondecrease,
+  explicit and inferred integer descent without bounds, lexicographic and
+  valid guarded recursion, mutually recursive definitions, absurd
+  codomain/continuation poisoning, retained/erased relation matches and
+  obviously unreachable branch. No source body result has been promoted to
+  native entailment. Source reference compare raw fields, freshness, key and
+  projection and error class; unsupported auxiliary entailment is not counted
+  as a matched success.
+- Validation: 123 Rust tests (six added), Cargo build/fmt/Clippy; 83 focused
+  Python source tests (76 across recursion soundness, explicit metrics,
+  termination, mutual recursion, recursive reflection and match path
+  sensitivity; seven refined match and predicate safety controls, four
+  heavyweight synthesis tests deselected). Source tests validate the
+  reference only. Previous head Rust and Docs workflows passed; full Python
+  application workflow failed separately. Exact aggregate and generator/
+  precommit results reported below.
+- Next: actual ownership/linearity (QTT usage, alias projection, loans and
+  ordered borrow/consume, resource types), array-valued core literals,
+  native SMT/Horn and entailment. Keep the source branch reachability
+  query/fallback, termination validity, whole-constraint Horn assignment,
+  proof discharge and unfolding/deadline limits explicit. Then full driver
+  preconditions before refinement evaluation, theorem/module artifacts,
+  native evaluator/LLVM/CLI/LSP/synthesis. Do not equate generation of a
+  falseable metric condition with a verified recursive function.
+- Exact final corpus: **45,669 requests, zero mismatches** (4m39.661s).
+  All three generated table checks and repository pre-commit passed. Eight
+  actual connected programs executed the Rust probe with Python absent
+  from PATH: seven full recursive-constraint results (guarded and unbounded
+  recursion, structural decrease/nondecrease, mutual recursion, retained
+  and erased relation match), one syntactic UnreachablePatternError. The
+  separate source solver acceptance/rejection tests passed (76 in 20.85s,
+  seven in 12.25s); they do not discharge the native VCs.

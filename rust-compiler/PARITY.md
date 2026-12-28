@@ -805,3 +805,61 @@ core and declared lexical input signatures, independently comparing checked
 nonrecursive definitions, including conflicting refinement obligations.
 They do not mark any declarations or modules trusted, execute refinement
 precondition checks/folding, check recursion or certify compiled artifacts.
+
+## Recursive definitions, termination, reflection and constructor cases
+
+A recursive body does not obtain its declared refined codomain as an
+inductive hypothesis without the whole group's metric. Erasing the return
+contract leaves argument refinements and multiplicities intact; nested
+datatype return arguments are erased, as are return-side relation arguments.
+Check-mode freshens declared and sibling signatures; synth-mode preserves
+the source signatures. The body, continuation and termination obligations
+remain separate; the termination condition may not assume that same
+definition's reflection. Sibling signatures and formals follow the actual
+mutual-group metadata; a sibling without an appropriate metric cannot
+establish descent. Explicit trusted declarations are still controlled by
+the context's trusted-artifact set; native builtin-head recognition only
+chooses the source declaration signature, not an arbitrary trusted module.
+
+Reflection recognizes actual lowered lambda and type signature structure,
+aligns value formals to type formals, rejects Horn bodies, opaque native
+identities and refinement-parameter-dependent bodies, and admits external
+symbols only as in the source structured result-identity gate. Array logical
+bodies require the exact checked implementation pattern, argument types and
+builtin name identity (including Copy evidence); no native Python string is
+executed. Recursive reflection availability is conditional on the separate
+termination VC. Neither an identity nor metric metadata asserts validity.
+
+Native termination construction traverses the actual recursive body,
+including beta/let substitution, call paths, nested lexical refinements and
+generated constructor branch facts; it aligns caller and callee formals, uses
+each sibling's actual metric, rejects malformed/incompatible measures, and
+requires strict lexicographic descent plus nonnegative callee measures.
+Earlier path and binder facts cannot leak into unrelated paths. The source
+failure to infer an optional type omits only that evidence; native-only
+resource/deferred errors propagate instead of being mistaken for a source
+failure. Explicit work/depth boundaries return errors. Termination VCs are
+not discharged here.
+
+Motive-directed checking re-instantiates generated eliminators at the
+expected result type and actual scrutinee type arguments. Retained
+datatype relations use a common predicate, erased relations have separate
+safe constructor evidence that bounds the proposed stronger relation;
+preserve field scope, constructor result equations and branch hypotheses.
+Computed predicate scrutinees are scoped under a single witness. The source
+narrow syntactic contradiction check rejects obviously unreachable
+branches; other refined-scrutinee reachability cases require auxiliary SMT
+entailment, currently an explicit deferred result (not fabricated reachable
+or unreachable). Nondependent computed scrutinees use ordinary
+synth/check. Native solver-free parity covers source cases not requiring
+that auxiliary query. Full ownership/QTT, array-valued core literals,
+native solver, trusted-module verification, refinement execution/folding,
+theorem checking, runtime and public entry points are outstanding.
+
+Compare complete raw types, constraint structures/locations, legacy keys
+and name projections, fresh counts, reflection candidate bodies, occurrence
+paths through actual VCs and error categories. Connected tests run actual
+program construction through core checking over the full bound term,
+including structurally correct and incorrect recursion, mutual definitions,
+and retained/erased datatype match examples; these are constraint-generation
+results, not native verification outcomes.
