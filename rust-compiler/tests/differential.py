@@ -48,6 +48,7 @@ import ownership_differential  # noqa: E402
 import smt_prepare_differential  # noqa: E402
 import runtime_differential  # noqa: E402
 import refinement_exec_differential  # noqa: E402
+import verification_driver_differential  # noqa: E402
 
 
 def kind(value):
@@ -61,6 +62,8 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "verification_driver":
+        return verification_driver_differential.oracle(r)
     if op == "refinement_exec":
         return refinement_exec_differential.oracle(r)
     if op == "runtime":
@@ -267,6 +270,8 @@ def main():
         runtime_differential.connected_corpus(),
         refinement_exec_differential.corpus(),
         refinement_exec_differential.connected_corpus(),
+        verification_driver_differential.corpus(),
+        verification_driver_differential.direct_corpus(),
         smt_prepare_differential.connected_set_corpus(),
         smt_prepare_differential.connected_datatype_corpus(),
         smt_prepare_differential.connected_real_corpus(),

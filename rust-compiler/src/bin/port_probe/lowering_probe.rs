@@ -183,6 +183,7 @@ pub enum ConnectedStage {
     Preconditions,
     Runtime,
     RefinementExec,
+    CheckCore { strict: bool },
 }
 pub fn connected(
     ctx: &ElaborationScope,
@@ -221,7 +222,9 @@ pub fn connected(
     };
     if matches!(
         stage,
-        ConnectedStage::Preconditions | ConnectedStage::RefinementExec
+        ConnectedStage::Preconditions
+            | ConnectedStage::RefinementExec
+            | ConnectedStage::CheckCore { .. }
     ) {
         use aeon_compiler::preconditions::{Precheck, PreconditionError};
         let typed_ctx = aeon_compiler::core_typing::TypingContext::from_initialized_scope(corectx);
@@ -239,7 +242,7 @@ pub fn connected(
             }
             Err(_) => json!({"stage":"preconditions","status":"unsupported"}),
         };
-        if !matches!(stage, ConnectedStage::RefinementExec) || result["status"] != "valid" {
+        if matches!(stage, ConnectedStage::Preconditions) || result["status"] != "valid" {
             return result;
         }
         use aeon_compiler::refinement_exec::{FoldError, Folder, has_user_hole};
@@ -270,6 +273,31 @@ pub fn connected(
             Ok(v) => v,
             Err(_) => return json!({"stage":"binding","result":err(LowerError::Binding)}),
         };
+        if let ConnectedStage::CheckCore { strict } = stage {
+            use aeon_compiler::{
+                ast::{TypeNode, default_location},
+                verification_driver::{CheckOptions, CheckedCore},
+            };
+            let ctx = aeon_compiler::core_typing::TypingContext::from_initialized_scope(bctx);
+            let bt = core_bind::populate_mutual_companions(&bt);
+            let report = CheckedCore::check(
+                &ctx,
+                &bt,
+                &Type::new(TypeNode::Top, default_location()),
+                l.fresh,
+                registry,
+                CheckOptions {
+                    timeout_ms: 1000,
+                    source_path: Some(source_path),
+                    strict_decidable: strict,
+                },
+            );
+            let mut result = super::verification_driver_probe::report(&report);
+            result["accepted"] = json!(report.accepted() && deferred.is_empty());
+            result["output"] = json!(output);
+            result["deferred"] = json!(deferred);
+            return result;
+        }
         return json!({"stage":"refinement_execution","status":status,"term":folded,"output":output,"deferred":deferred,"bound_context":encode(&bctx),"bound_core":core_bind::populate_mutual_companions(&bt)});
     }
     let core = match l.lower_to_core(&term) {

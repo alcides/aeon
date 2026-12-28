@@ -1311,3 +1311,40 @@ identity rule for synthesis targets. Do not let a hole suppress a failing
 precondition. Native foreign execution not available to the folder is explicitly
 recorded as deferred; resource violations are distinct. Full program acceptance
 still requires the later core/ownership/termination proof and driver phases.
+
+## Whole checked core and strict source warnings
+
+The checked-core API applies the same whole-term sequence as
+`check_type_errors`: expected-type well-formedness, genuine core checking
+(including native auxiliary entailment), one complete projected VC with
+global Horn solving, then the independent ownership check. A thrown core
+error returns before ownership; an ordinary failed refinement proof and
+ownership violations are both reported, in that order. The diagnostic-only
+per-definition recovery proposed separately in #746 is **not** included.
+An unknown/unsupported proof and a failed projection cannot become successful
+compilation. Preserve the whole failing obligation if decomposition cannot
+identify a culprit or runs out of its bounded diagnostic work.
+
+For diagnostic decomposition, re-project using the same fresh supply;
+infer one global Horn assignment over that projected VC and apply it
+before splitting into scoped conjuncts. Split only mandatory conjunctions
+in the conclusion (never disjunctions), preserve declaration/refinement
+markers and locations, and prefer the innermost real goal/obligation span.
+The native diagnostic retains the original scoped VC, precise available
+solver verdict and model, rather than inventing a simplified display
+predicate. Counterexample formatting, source excerpts, complete diagnostic
+payloads and the source display simplification/fallback locations on
+synthetic-only obligations remain separate renderer work.
+
+After a clean core check, scan false parameters and decidability in source
+order, de-duplicate authored spans according to the source rule and
+normalize source paths. An impossible parameter is a nonfatal warning
+even in strict mode; nonlinear multiplication, variable divisors,
+exponentiation and quantified predicates yield the original warning
+construct/message/span, with strict mode returning one rejection per
+warning. Do not initialize a runtime, code generator or synthesizer as
+part of this checked-core API. A checked open synthesis hole is not a
+closed executable. This API assumes theorem completion and correct
+module linking have occurred (the current connected source comparison
+uses theorem-free source with imports inlined). It is not yet a standalone
+file compiler or replacement CLI.

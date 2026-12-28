@@ -86,6 +86,8 @@ def connected(
     source_path=None,
     evaluate_core=False,
     execute_refinements=False,
+    check_core=False,
+    strict_decidable=False,
 ):
     try:
         term, errors = elaborate_collecting_errors(ctx, term, st_top)
@@ -97,7 +99,7 @@ def connected(
         corectx = L.lower_to_core_context(ctx)
     except Exception as e:
         return {"stage": "context", "result": err(e)}
-    if check_preconditions or execute_refinements:
+    if check_preconditions or execute_refinements or check_core:
         from aeon.verification.preconditions import check_refinement_calls, RefinementPreconditionError
         from ast_differential import encode_location
 
@@ -115,7 +117,7 @@ def connected(
             }
         except Exception:
             return {"stage": "preconditions", "status": "unsupported"}
-        if not execute_refinements:
+        if not execute_refinements and not check_core:
             return {"stage": "preconditions", "status": "valid"}
         import refinement_exec_differential as R
         from aeon.verification.refinement_exec import sterm_has_user_hole
@@ -141,6 +143,10 @@ def connected(
             bt = populate_mutual_companions(bt)
         except AssertionError:
             return {"stage": "binding", "result": {"error": "AssertionError"}}
+        if check_core:
+            import verification_driver_differential as V
+
+            return V.checked(bctx, bt, source_path, strict_decidable, output)
         return {
             "stage": "refinement_execution",
             "status": status,

@@ -70,6 +70,7 @@ pub struct Checker<'a> {
     pub reflection_call_identities: bool,
     pub(crate) auxiliary_entailment: Option<(AuxiliaryEntailment, u32)>,
     auxiliary_results: Vec<crate::smt_solver::Verdict>,
+    failure_location: Option<crate::location::Location>,
 }
 struct Guard {
     c: Constraint,
@@ -224,11 +225,15 @@ impl Checker<'_> {
             reflection_call_identities: false,
             auxiliary_entailment: None,
             auxiliary_results: vec![],
+            failure_location: None,
         }
     }
     pub fn with_native_entailment(mut self, timeout_ms: u32) -> Self {
         self.auxiliary_entailment = Some((crate::entailment::entailment, timeout_ms));
         self
+    }
+    pub fn failure_location(&self) -> Option<&crate::location::Location> {
+        self.failure_location.as_ref()
     }
     pub fn auxiliary_results(&self) -> &[crate::smt_solver::Verdict] {
         &self.auxiliary_results
@@ -765,6 +770,7 @@ impl Checker<'_> {
         Ok((c, ty.clone()))
     }
     pub fn synth(&mut self, ctx: &TypingContext, t: &Term) -> Result<Inferred> {
+        self.failure_location = None;
         self.synth_at(ctx, t, 0)
     }
     pub(crate) fn synth_at(
@@ -773,6 +779,13 @@ impl Checker<'_> {
         t: &Term,
         depth: usize,
     ) -> Result<Inferred> {
+        let result = self.synth_at_inner(ctx, t, depth);
+        if result.is_err() && self.failure_location.is_none() {
+            self.failure_location = Some(t.loc.clone());
+        }
+        result
+    }
+    fn synth_at_inner(&mut self, ctx: &TypingContext, t: &Term, depth: usize) -> Result<Inferred> {
         if depth > 512 {
             return Err(TypingError::ResourceLimit.into());
         }
@@ -1099,12 +1112,32 @@ impl Checker<'_> {
         }
     }
     pub fn check(&mut self, ctx: &TypingContext, t: &Term, ty: &Type) -> Result<Constraint> {
+        self.failure_location = None;
         Ok(self.check_at(ctx, t, ty, 0)?.0)
     }
     /// The optional inferred type belongs to this exact term in this exact
     /// context. The caller reuses it for existential introduction rather than
     /// running an argument's inference a second time.
     pub(crate) fn check_at(
+        &mut self,
+        ctx: &TypingContext,
+        t: &Term,
+        ty: &Type,
+        depth: usize,
+    ) -> Result<(Constraint, Option<Type>)> {
+        let result = self.check_at_inner(ctx, t, ty, depth);
+        if let Err(ref err) = result
+            && self.failure_location.is_none()
+        {
+            self.failure_location = Some(if matches!(err, CheckError::Wellformedness) {
+                ty.loc.clone()
+            } else {
+                t.loc.clone()
+            });
+        }
+        result
+    }
+    fn check_at_inner(
         &mut self,
         ctx: &TypingContext,
         t: &Term,

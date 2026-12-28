@@ -1922,3 +1922,84 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   dynamic libz3 or Python library linked. Exact prior revision Rust and
   Docs workflows passed (52392862006, 52392861999); independent Python
   workflow 52392861991 failed.
+
+## Checkpoint 30: aggregate core verification and source warnings
+
+- `verification_driver.rs` ports the actual source whole-core checker
+  sequence from `aeon/typechecking/typeinfer.py::check_type_errors`:
+  expected-type well-formedness, native core constraint construction with
+  real auxiliary entailment, full lexical projection, contextual qualifier
+  extraction and whole Horn solve, then ownership aggregation. A core
+  exception returns immediately; failed refinement obligations precede
+  ownership errors. The native checker records the deepest failing term
+  (expected type span for well-formedness); unreachable match handlers retain
+  their explicit location. Full invalid source remains invalid even if
+  diagnostic localization fails. Unknown/unsupported/resource failure never
+  turns into success or a fabricated counterexample.
+- On actual invalid whole proof, construct the source's second projected
+  VC with the same fresh supply; compute one global Horn assignment and
+  apply it to the whole projected constraint before CNF splitting. Rebuild
+  exact lexical wrappers, drop literal-true conclusions, split only
+  conclusion conjunctions (including the source one-conjunct rule), check
+  the resulting mandatory parts under actual scopes and report real failure
+  verdicts. If no culprit is found or bounded diagnostic work runs out,
+  retain an error for the whole obligation. Bound lexical spine duplication,
+  reconstruction and actual query count separately. Do not attach a model
+  from an earlier fresh-name projection to a changed diagnostic VC.
+- The diagnostic structures include original scoped obligations (not
+  display-simplified proof text), real solver verdicts, prioritized source
+  positions, exact ownership payloads and strict warning information.
+  Source-equivalent VC display simplification, source excerpts, full core
+  error type payloads, counterexample rendering and synthetic-only fallback
+  location parity are unfinished; do not infer them from matching
+  diagnostic classes and real authored spans.
+- `refinement_warnings.rs` ports `decidability.py` and
+  `false_parameters.py` with the actual term/type field traversal order,
+  including distinct annotation/type-application ordering, nested
+  existential/forall/refinement traversal, defensively constructed
+  exponentiation and quantifier names, holes and Horn applications counted as variable-bearing
+  and exact source text. False parameters inherit the nearest authored
+  term span if their type's span is synthetic; warning path normalization
+  accepts existing/missing paths, excludes imported and synthesized spans.
+  Preserve the distinct source de-duplication keys. Strict mode turns every
+  decidability warning into its corresponding rejection only after a
+  successful core check; false parameter warnings remain nonfatal even
+  with strict mode enabled. An earlier check error suppresses both scans.
+- Actual focused comparisons in the new corpus: 62 connected source
+  programs after real preconditions/folding/second lowering/binding,
+  plus 109 direct requests (96 predicate classifications, four raw
+  warning scans and nine raw whole-core checks). All fifteen frozen
+  LiquidJava-style Lock, Reader, Email and Downloader source test inputs
+  (including the actual examples) agree; whole tests include invalid
+  disjunction vs conjunction, multiple invalid functions, invalid
+  refinement plus unused linear binding, actual zero-divisor rejection,
+  folded true and false List.all, false parameter warnings, default vs
+  strict nonlinear multiplication/division/modulo, source-open hole
+  behavior and precondition-before-fold rejection. Seven actual
+  reachability and seven Horn/tournament/List cases now also use the
+  whole checker, plus an unreachable match with unrelated ownership
+  violation which must return only the core error and a Boolean false
+  value (not an impossible parameter). The direct oracle independently
+  calls actual `check_type_errors`, `classify_refinement`, and the two
+  warning collectors; compares ordered classes, exact diagnostic
+  positions, exact ownership payloads and all warning fields.
+- Native PATH-absent smoke checks these 62 actual connected programs
+  with explicit acceptance and rejection controls. The current seam is
+  a checked-core library API, not a fully linked file compiler. The
+  remaining main-driver integration must include real theorem completion,
+  residual library holes, dependency contexts and checked artifact
+  trust, source warnings after the complete program check, and real
+  outside-checkout `--check` with no Python/runtime/synthesis initialization.
+  No cutover/merge. Python implementation remains authoritative.
+- Verification: **63,596 aggregate differential requests, zero mismatches**
+  (7m1.749s), including all 171 new comparisons. Earlier focused
+  PATH-absent 171 requests also matched independently. Native
+  all-target/all-feature build, **164 unit tests**, fmt and Clippy
+  -D warnings passed. The frozen original Python protocol, decidability,
+  precondition, refinement-execution, division-by-zero and refined-match
+  suites passed **78 tests**. All three generated-table checks and all
+  three native PATH-absent smoke scripts passed (175 connected programs);
+  no dynamic libz3 or Python library linked. All pre-commit hooks passed.
+  Previous exact checkpoint 29 Rust and Docs workflows succeeded
+  (52402900310, 52402900047); independent Python application workflow
+  52402900063 failed. No source production Python files changed.

@@ -226,7 +226,7 @@ pub fn goal_context(ctx: &TypingContext, goal: &Liquid) -> Result<TypingContext>
 // Python Path.resolve is non-strict: authored files may not yet exist
 // (editor buffers). Resolve existing symlink prefixes and normalize the
 // remaining missing components, not just paths canonicalize can open.
-fn resolve_source_path(file: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_source_path(file: &str) -> Option<PathBuf> {
     let absolute = std::path::absolute(file).ok()?;
     let mut resolved = PathBuf::new();
     for component in absolute.components() {
