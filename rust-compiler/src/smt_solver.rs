@@ -1,20 +1,21 @@
 //! Native Z3 discharge for the supported concrete carrier fragment.
-//! This is an explicit partial verifier: Horn clauses, reals and abstract/
+//! This is an explicit partial verifier: Horn clauses and abstract/
 //! inductive carrier encodings are not guessed. Guarded reflection uses actual
 //! solver decisions, and unsupported paths remain unproved.
 use crate::{
     ast::{Liquid, LiquidNode, Literal, Type, TypeNode},
     inductives::ConstructorRegistry,
     name::{FreshCounter, Name},
+    smt_numeric::{self, HostNumber},
     smt_prepare::{Clause, Scope, prepare_clause_with_specializer, walk_scoped},
     smt_reflect::{GuardDecision, ReflectionPreparation, evaluate_guarded, prepare_reflection},
     vcs::Constraint,
 };
 use serde::Serialize;
-use std::{collections::HashMap, str::FromStr, sync::Arc};
+use std::{cmp::Ordering, collections::HashMap, rc::Rc, str::FromStr, sync::Arc};
 use z3::{
     Config, FuncDecl, Params, SatResult, Solver, Sort, Symbol,
-    ast::{Ast, Bool, Dynamic, Int, Seq, Set, String as ZString},
+    ast::{Ast, Bool, Dynamic, Int, Real, Seq, Set, String as ZString},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -46,6 +47,7 @@ fn classify(result: SatResult, model: Option<String>, reason: Option<String>) ->
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Carrier {
     Int,
+    Real,
     Bool,
     String,
     Unit,
@@ -55,11 +57,16 @@ enum Carrier {
 }
 #[derive(Clone, Debug)]
 struct Value {
-    ast: Dynamic,
+    data: ValueData,
     carrier: Carrier,
     // Preserve literal-table element shape for the source's balanced symbolic
     // indexing encoding. Never assume a variable contains known elements.
-    elements: Option<Vec<Value>>,
+    elements: Option<Rc<Vec<Value>>>,
+}
+#[derive(Clone, Debug)]
+enum ValueData {
+    Ast(Dynamic),
+    Host(HostNumber),
 }
 type Result<T> = std::result::Result<T, String>;
 fn unsupported<T>(reason: impl Into<String>) -> Result<T> {
@@ -68,7 +75,7 @@ fn unsupported<T>(reason: impl Into<String>) -> Result<T> {
 impl Value {
     fn new(a: &dyn Ast, carrier: Carrier) -> Self {
         Self {
-            ast: Dynamic::from_ast(a),
+            data: ValueData::Ast(Dynamic::from_ast(a)),
             carrier,
             elements: None,
         }
@@ -79,17 +86,63 @@ impl Value {
     fn int(a: Int) -> Self {
         Self::new(&a, Carrier::Int)
     }
+    fn host(n: HostNumber) -> Self {
+        let carrier = match n {
+            HostNumber::Int(_) => Carrier::Int,
+            HostNumber::Float(_) => Carrier::Real,
+        };
+        Self {
+            data: ValueData::Host(n),
+            carrier,
+            elements: None,
+        }
+    }
+    fn ast(&self) -> Result<Dynamic> {
+        Ok(match &self.data {
+            ValueData::Ast(a) => a.clone(),
+            ValueData::Host(HostNumber::Int(v)) => Dynamic::from_ast(
+                &Int::from_str(&v.to_string()).map_err(|_| "invalid integer numeral")?,
+            ),
+            ValueData::Host(HostNumber::Float(v)) => Dynamic::from_ast(&smt_numeric::real(*v)?),
+        })
+    }
+    fn coerced(&self) -> Result<Self> {
+        Ok(Self {
+            data: ValueData::Ast(self.ast()?),
+            carrier: self.carrier.clone(),
+            elements: self.elements.clone(),
+        })
+    }
     fn as_int(&self) -> Result<Int> {
-        self.ast.as_int().ok_or_else(|| "expected Int".into())
+        self.ast()?.as_int().ok_or_else(|| "expected Int".into())
+    }
+    fn as_real(&self) -> Result<Real> {
+        match self.carrier {
+            Carrier::Int => Ok(self.as_int()?.to_real()),
+            Carrier::Real => self.ast()?.as_real().ok_or_else(|| "expected Real".into()),
+            _ => unsupported("expected numeric carrier"),
+        }
+    }
+    fn numeric(&self) -> bool {
+        matches!(self.carrier, Carrier::Int | Carrier::Real)
+    }
+    fn as_carrier(&self, c: &Carrier) -> Result<Dynamic> {
+        if &self.carrier == c {
+            self.ast()
+        } else if *c == Carrier::Real && self.carrier == Carrier::Int {
+            Ok(Dynamic::from_ast(&self.as_real()?))
+        } else {
+            unsupported("SMT domain mismatch")
+        }
     }
     fn as_bool(&self) -> Result<Bool> {
-        self.ast.as_bool().ok_or_else(|| "expected Bool".into())
+        self.ast()?.as_bool().ok_or_else(|| "expected Bool".into())
     }
     fn as_array(&self) -> Result<Seq> {
         if !matches!(self.carrier, Carrier::Array(_)) {
             return unsupported("expected Array");
         }
-        self.ast
+        self.ast()?
             .as_seq()
             .ok_or_else(|| "expected Array sequence".into())
     }
@@ -97,7 +150,7 @@ impl Value {
         if !matches!(self.carrier, Carrier::SetInt | Carrier::SetBool) {
             return unsupported("expected concrete Set");
         }
-        self.ast
+        self.ast()?
             .as_set()
             .ok_or_else(|| "expected concrete Set".into())
     }
@@ -132,7 +185,7 @@ fn carrier(t: &Type, d: usize) -> Result<Carrier> {
                     _ => unsupported("abstract set macro expansion not yet ported"),
                 }
             }
-            "Float" => unsupported("Real/Float translation not yet ported"),
+            "Float" => Ok(Carrier::Real),
             // Lowered scalar TypeVars use lowercase constructor names in
             // source get_sort. Open parametric carriers remain unsupported.
             _ if args.is_empty()
@@ -227,6 +280,7 @@ impl<'a> Translator<'a> {
     fn sort(&self, c: &Carrier) -> Sort {
         match c {
             Carrier::Int => Sort::int(),
+            Carrier::Real => Sort::real(),
             Carrier::Bool => Sort::bool(),
             Carrier::String => Sort::string(),
             Carrier::Unit => self.unit_sort.clone(),
@@ -304,20 +358,18 @@ impl<'a> Translator<'a> {
         if fun.domain.len() != args.len() {
             return unsupported(format!("wrong SMT arity for {n}"));
         }
-        if !args.iter().zip(&fun.domain).all(|(v, t)| &v.carrier == t) {
-            // Do not repair a mismatched declared function by silently giving
-            // it a new uninterpreted signature. This is a deferred boundary.
-            return unsupported(format!("SMT domain mismatch for {n}"));
-        }
-        let args: Vec<&dyn Ast> = args.iter().map(|v| &v.ast as &dyn Ast).collect();
+        let actual: Vec<Dynamic> = args
+            .iter()
+            .zip(&fun.domain)
+            .map(|(v, t)| v.as_carrier(t))
+            .collect::<Result<_>>()?;
+        let args: Vec<&dyn Ast> = actual.iter().map(|v| v as &dyn Ast).collect();
         Ok(Value::new(&fun.decl.apply(&args), fun.result.clone()))
     }
     fn literal(&self, l: &Literal) -> Result<Value> {
         Ok(match l {
             Literal::Bool(v) => Value::bool(Bool::from_bool(*v)),
-            Literal::Int(v) => {
-                Value::int(Int::from_str(&v.0.to_string()).map_err(|_| "invalid integer numeral")?)
-            }
+            Literal::Int(v) => Value::host(HostNumber::Int(v.0.clone())),
             Literal::String(s) => {
                 // Match Z3Py StringVal's escape conversion (including embedded
                 // NUL and non-ASCII; backslash escapes are passed through).
@@ -335,7 +387,7 @@ impl<'a> Translator<'a> {
                 Value::new(&ast, Carrier::String)
             }
             Literal::Unit => Value::new(&self.unit, Carrier::Unit),
-            Literal::Float(_) => return unsupported("Real/Float translation not yet ported"),
+            Literal::Float(bits) => Value::host(HostNumber::Float(f64::from_bits(*bits))),
         })
     }
     fn arity(args: &[Value], expected: usize) -> Result<()> {
@@ -352,7 +404,14 @@ impl<'a> Translator<'a> {
         if !args.iter().all(|v| v.carrier == first.carrier) {
             return unsupported("heterogeneous SMT array literal");
         }
-        let seqs: Vec<_> = args.iter().map(|v| Seq::unit(&v.ast)).collect();
+        let items = args
+            .iter()
+            .map(Value::coerced)
+            .collect::<Result<Vec<_>>>()?;
+        let seqs = items
+            .iter()
+            .map(|v| Ok(Seq::unit(&v.ast()?)))
+            .collect::<Result<Vec<_>>>()?;
         let refs: Vec<_> = seqs.iter().collect();
         let seq = if seqs.len() == 1 {
             seqs[0].clone()
@@ -360,7 +419,7 @@ impl<'a> Translator<'a> {
             Seq::concat(&refs)
         };
         let mut v = Value::new(&seq, Carrier::Array(Box::new(first.carrier.clone())));
-        v.elements = Some(args.to_vec());
+        v.elements = Some(Rc::new(items));
         Ok(v)
     }
     fn array_concat(&self, args: &[Value]) -> Result<Value> {
@@ -380,7 +439,13 @@ impl<'a> Translator<'a> {
             .iter()
             .map(|v| v.elements.as_ref())
             .collect::<Option<Vec<_>>>()
-            .map(|vs| vs.into_iter().flatten().cloned().collect());
+            .and_then(|vs| {
+                let total = vs
+                    .iter()
+                    .try_fold(0usize, |n, items| n.checked_add(items.len()))?;
+                (total <= 65536)
+                    .then(|| Rc::new(vs.into_iter().flat_map(|x| x.iter().cloned()).collect()))
+            });
         Ok(v)
     }
     fn array_get(&self, a: &Value, j: &Value) -> Result<Value> {
@@ -397,18 +462,18 @@ impl<'a> Translator<'a> {
             {
                 return Ok(items[idx].clone());
             }
-            fn choose(items: &[Value], index: &Int, lo: usize, hi: usize) -> Dynamic {
+            fn choose(items: &[Value], index: &Int, lo: usize, hi: usize) -> Result<Dynamic> {
                 if hi - lo == 1 {
-                    return items[lo].ast.clone();
+                    return items[lo].ast();
                 }
                 let mid = (lo + hi) / 2;
-                index.lt(Int::from_u64(mid as u64)).ite(
-                    &choose(items, index, lo, mid),
-                    &choose(items, index, mid, hi),
-                )
+                Ok(index.lt(Int::from_u64(mid as u64)).ite(
+                    &choose(items, index, lo, mid)?,
+                    &choose(items, index, mid, hi)?,
+                ))
             }
             let valid = Bool::and(&[&index.ge(0), &index.lt(Int::from_u64(items.len() as u64))]);
-            let selected = valid.ite(&choose(items, &index, 0, items.len()), &array.nth(index));
+            let selected = valid.ite(&choose(items, &index, 0, items.len())?, &array.nth(index));
             return Ok(Value::new(&selected, (**elem).clone()));
         }
         Ok(Value::new(&array.nth(index).simplify(), (**elem).clone()))
@@ -433,17 +498,61 @@ impl<'a> Translator<'a> {
         Ok(match name {
             "==" | "!=" => {
                 Self::arity(args, 2)?;
-                if args[0].carrier != args[1].carrier {
-                    return unsupported("incompatible equality carriers");
-                }
-                let eq = args[0]
-                    .ast
-                    .safe_eq(&args[1].ast)
-                    .map_err(|_| "incompatible equality sorts")?;
+                let a = &args[0];
+                let b = &args[1];
+                let eq = if let (ValueData::Host(x), ValueData::Host(y)) = (&a.data, &b.data) {
+                    Bool::from_bool(x.compare(y) == Some(Ordering::Equal))
+                } else if a.numeric()
+                    && b.numeric()
+                    && (a.carrier == Carrier::Real || b.carrier == Carrier::Real)
+                {
+                    a.as_real()?
+                        .safe_eq(&b.as_real()?)
+                        .map_err(|_| "incompatible numeric equality")?
+                } else {
+                    if a.carrier != b.carrier {
+                        return unsupported("incompatible equality carriers");
+                    }
+                    a.ast()?
+                        .safe_eq(&b.ast()?)
+                        .map_err(|_| "incompatible equality sorts")?
+                };
                 Value::bool(if name == "==" { eq } else { eq.not() })
             }
             "+" | "-" | "*" | "/" | "%" | "<" | "<=" | ">" | ">=" => {
                 Self::arity(args, 2)?;
+                let a = &args[0];
+                let b = &args[1];
+                if let (ValueData::Host(x), ValueData::Host(y)) = (&a.data, &b.data) {
+                    match name {
+                        "+" | "-" | "*" => return Ok(Value::host(x.arithmetic(name, y)?)),
+                        "<" | "<=" | ">" | ">=" => {
+                            let ord = x.compare(y);
+                            return Ok(Value::bool(Bool::from_bool(match name {
+                                "<" => ord == Some(Ordering::Less),
+                                "<=" => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
+                                ">" => ord == Some(Ordering::Greater),
+                                _ => matches!(ord, Some(Ordering::Greater | Ordering::Equal)),
+                            })));
+                        }
+                        _ => {} // source explicitly coerces division/modulo
+                    }
+                }
+                if a.carrier == Carrier::Real || b.carrier == Carrier::Real {
+                    let a = a.as_real()?;
+                    let b = b.as_real()?;
+                    return Ok(match name {
+                        "+" => Value::new(&Real::add(&[&a, &b]), Carrier::Real),
+                        "-" => Value::new(&Real::sub(&[&a, &b]), Carrier::Real),
+                        "*" => Value::new(&Real::mul(&[&a, &b]), Carrier::Real),
+                        "/" => Value::new(&a.div(&b), Carrier::Real),
+                        "%" => return unsupported("SMT modulo requires Int"),
+                        "<" => Value::bool(a.lt(&b)),
+                        "<=" => Value::bool(a.le(&b)),
+                        ">" => Value::bool(a.gt(&b)),
+                        _ => Value::bool(a.ge(&b)),
+                    });
+                }
                 let a = args[0].as_int()?;
                 let b = args[1].as_int()?;
                 match name {
@@ -480,12 +589,19 @@ impl<'a> Translator<'a> {
             }
             "ite" => {
                 Self::arity(args, 3)?;
-                if args[1].carrier != args[2].carrier {
+                let carrier = if args[1].carrier == args[2].carrier {
+                    args[1].carrier.clone()
+                } else if args[1].numeric() && args[2].numeric() {
+                    Carrier::Real
+                } else {
                     return unsupported("ite branch sort mismatch");
-                }
+                };
                 Value::new(
-                    &args[0].as_bool()?.ite(&args[1].ast, &args[2].ast),
-                    args[1].carrier.clone(),
+                    &args[0].as_bool()?.ite(
+                        &args[1].as_carrier(&carrier)?,
+                        &args[2].as_carrier(&carrier)?,
+                    ),
+                    carrier,
                 )
             }
             "String_len" => {
@@ -493,7 +609,7 @@ impl<'a> Translator<'a> {
                 if args[0].carrier != Carrier::String {
                     return unsupported("expected String");
                 }
-                let seq = args[0].ast.as_seq().ok_or("String must be a sequence")?;
+                let seq = args[0].ast()?.as_seq().ok_or("String must be a sequence")?;
                 Value::int(seq.length())
             }
             "Set_sng" => {
@@ -791,7 +907,13 @@ mod tests {
             prove(call(
                 "==",
                 vec![
-                    Liquid::literal(Literal::from_float(1.0)),
+                    call(
+                        "%",
+                        vec![
+                            Liquid::literal(Literal::from_float(1.0)),
+                            Liquid::literal(Literal::from_float(1.0))
+                        ]
+                    ),
                     Liquid::literal(Literal::from_float(1.0))
                 ]
             )),
@@ -805,6 +927,49 @@ mod tests {
             Some(default_location()),
         );
         assert!(matches!(prove(horn), Verdict::Unsupported { .. }));
+    }
+    #[test]
+    fn host_float_and_symbolic_real_have_distinct_arithmetic() {
+        let f = |x| Liquid::literal(Literal::from_float(x));
+        let sum = call("+", vec![f(0.1), f(0.2)]);
+        assert!(matches!(
+            prove(call("==", vec![sum, f(0.3)])),
+            Verdict::Invalid { .. }
+        ));
+        let x = Name::new("x", 30);
+        let xv = Liquid::variable(x.clone());
+        let vc = Constraint::new(ConstraintNode::Implication {
+            name: x,
+            base: Type::builtin("Float"),
+            pred: call("==", vec![xv.clone(), f(0.1)]),
+            seq: Constraint::liquid(call("==", vec![call("+", vec![xv, f(0.2)]), f(0.3)]), None),
+            loc: None,
+        });
+        assert!(
+            verify(
+                &vc,
+                Scope::default(),
+                &mut FreshCounter::default(),
+                &ConstructorRegistry::default(),
+                1000
+            )
+            .proved()
+        );
+        assert!(
+            prove(call(
+                "==",
+                vec![call("/", vec![f(7.0), f(-8.0)]), f(-0.875)]
+            ))
+            .proved()
+        );
+        assert!(matches!(
+            prove(call(
+                "==",
+                vec![call("/", vec![f(f64::INFINITY), f(1.0)]), f(0.0)]
+            )),
+            Verdict::Unsupported { .. }
+        ));
+        assert!(prove(call("!=", vec![f(f64::NAN), f(f64::NAN)])).proved());
     }
     #[test]
     fn symbolic_array_index_and_out_of_bound_obligation() {

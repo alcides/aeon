@@ -1036,18 +1036,34 @@ Full datatype guards remain outstanding.
 
 `smt_solver::verify` links the **official native Z3 5.4.1** library through
 the pinned Rust wrapper, not Python, a subprocess fallback, or a fake
-boolean evaluator. The current supported fragment is Int, Bool, String,
+boolean evaluator. The current supported fragment is Int, Float (Real), Bool, String,
 single-inhabitant Unit, finite sequence Array over supported element
 sorts, concrete Int/Bool set carriers (Int singleton/empty and typed
 concrete membership/union/intersection/difference/subset), and
 well-typed first-order uninterpreted functions over these carriers.
 Integer division/modulo implement the source's divisor-sign floor
 semantics, also for two literal operands and division by zero's
-unconstrained SMT term; no zero-divisor obligation is skipped. String
+unconstrained SMT term; no zero-divisor obligation is skipped. The
+numeric translator preserves raw host Int/Float values until source
+coercion: literal-only `+`, `-`, `*` and comparisons retain arbitrary
+integer/IEEE double semantics, while division/modulo explicitly cross
+into SMT arithmetic. All symbolic Float variables, sequence elements,
+and first-order signatures use the same Z3 Real carrier, not Float64.
+Finite host Float values become exact shortest-decimal rational numerals
+(Python RealVal), not their binary ratio; shortest ties round to even and
+asymmetric IEEE rounding intervals retain a roundtripping coefficient.
+Non-finite host comparisons can be evaluated, but non-finite coercion
+is unsupported, as is Real modulo. Integer-to-Real promotion follows
+Z3 arithmetic at symbolic boundaries. Exact mixed host int/float
+comparisons retain integer precision; too-large int-to-float conversion
+and over-budget host arithmetic return unsupported. String
 literals use source Z3Py escape conversion (including NUL and Unicode).
 Arrays use actual native sequence theory; known literal tables retain
 the balanced symbolic-index conditional with the original out-of-bounds
-read, not an unconditional in-bounds assumption. Unused declarations
+read, not an unconditional in-bounds assumption. Known element tables
+store already coerced SMT elements, with thread-local shared ownership;
+concatenations above 65,536 known elements fall back to the exact native
+sequence read rather than materialising an exponential table. Unused declarations
 are not materialized. Exact scope and actual argument sorts are checked
 before calling a function. Each independent clause uses a fresh solver
 and native context; only unsatisfiability of the negated implication (or
@@ -1057,10 +1073,10 @@ No proof cache is keyed by legacy source alpha keys, and no unknown
 becomes success.
 
 This is intentionally still a **partial verification seam**, not full
-compiler acceptance. Real/Float semantics, exact inductive datatypes
+compiler acceptance. Exact inductive datatypes
 and selectors/recognizers/recursive measures, custom/opaque sorts and
 abstract set macros, unresolved Horn assignments, unsupported function
-domains and malformed mixed scalar coercions return unsupported. The
+domains and remaining malformed scalar coercions return unsupported. The
 source's recovery rebinds some mismatched uninterpreted function domains
 during translation; do not silently assume that behavior in the native
 fragment. Higher-order, explicit custom sort scopes and unported
@@ -1081,6 +1097,14 @@ elaboration, lowering, binding, core checker, entailment projection and
 native solver; it does not yet include all source driver/Horn/ownership/
 execution steps. It includes all seven real frozen
 `native_refinement_recursion_test.py` examples (four valid, three invalid),
-and raw native array payloads at the actual packaged Array types. Native
+and raw native array payloads at the actual packaged Array types.
+The Float extension adds the exact four frozen Float division programs,
+positive and negative refined arithmetic, Float arrays, and the original
+`normal_below_7_good.ae` / `normal_below_7_bad.ae` programs with Array and
+Math imports. Both sides verify the good and reject the bad example at
+this proof seam; no stochastic execution or empirical probability claim.
+The debug native probe uses a bounded 64 MiB stack to accommodate the
+actual deep imported definition spine (the default main stack overflowed).
+Production stack-safe traversal remains an end-to-end hardening item. Native
 PATH-absent smoke tests verify the pinned library version and SAT
 counterexample, with no dynamic libz3 dependency.

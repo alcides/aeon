@@ -492,7 +492,16 @@ def source_verdict(vc, ctx=None, timeout_ms=1000):
             if verdict == z3.unknown:
                 return "unknown"
         return "valid"
-    except (z3.Z3Exception, AssertionError, KeyError, TypeError, ValueError, ZeroDivisionError, AttributeError):
+    except (
+        z3.Z3Exception,
+        AssertionError,
+        KeyError,
+        TypeError,
+        ValueError,
+        ZeroDivisionError,
+        AttributeError,
+        OverflowError,
+    ):
         return "unsupported"
 
 
@@ -633,7 +642,10 @@ def connected_smt(ctx, term):
             base = Y.base(current.var_type)
             if isinstance(base, Y.TypeConstructor) and base.name.name == "Array":
                 results = []
-                for items in [[], [1, 2], [1, -2], [True, False], [[1], [2, 3]], [[1], [True]]]:
+                samples = [[], [1, 2], [1, -2], [True, False], [[1], [2, 3]], [[1], [True]]]
+                if base.args and Y.base(base.args[0]) == Y.t_float:
+                    samples = [[], [0.1, 0.2], [0.1, -0.2], [0.0], [1, 2], [True, False]]
+                for items in samples:
                     literal = T.Literal(items, base, current.var_value.loc)
                     try:
                         c = P.check(local, literal, current.var_type)
@@ -770,3 +782,167 @@ def unicode_cases():
         ty = ab(t(name, ident=5), t(name, ident=5), x)
         ctx = S.SMTContext(["Top"], {str(fun): ty}, {}, [], {})
         yield req("specialize_terms", ctx, terms=encode("liquids", [app("f", lit(1), ident=70)]))
+
+
+def real_validity_cases():
+    """Use actual source SMT translation for raw IEEE and symbolic Real cases.
+
+    Compare the exact decimal coefficient in the solver, not a rounded model
+    or a tolerance. Each host-literal test and each symbolic test crosses a
+    different boundary of Python's _translate_liq.
+    """
+    import math
+    import struct
+    from decimal import Decimal
+
+    f, i = Y.t_float, Y.t_int
+    x, y, j, h = n("x", 14), n("y", 15), n("j", 16), n("h", 70)
+    xv, yv, jv = map(L.LiquidVar, (x, y, j))
+
+    def prove(goal, premises=(), functions=None, variables=None):
+        sc = S.SMTContext(["Top"], functions or {}, variables or {str(x): f, str(y): f, str(j): i}, list(premises), {})
+        return req("verify", sc, vc=enc_c(V.LiquidConstraint(goal)), timeout_ms=1000)
+
+    for a, b in itertools.product([-7.0, -0.0, 0.1, 0.2, 1.5, 7.0], [-8.0, 0.0, 0.3, 2.5]):
+        for op, result in [("+", a + b), ("-", a - b), ("*", a * b)]:
+            yield prove(app("==", app(op, lit(a), lit(b)), lit(result)))
+            yield prove(app("!=", app(op, lit(a), lit(b)), lit(result)))
+        for op in ["<", "<=", ">", ">=", "==", "!="]:
+            yield prove(app(op, lit(a), lit(b)))
+        if b != 0:
+            # Python host division is NOT used here. Known exact fractions of
+            # binary-friendly inputs and raw decimal coercion are checked by
+            # the source oracle instead of assuming host a / b is the target.
+            yield prove(app("==", app("/", lit(a), lit(b)), lit(a / b)))
+        else:
+            yield prove(app("==", app("/", lit(a), lit(b)), lit(0.0)))
+    yield prove(app("!=", app("+", lit(0.1), lit(0.2)), lit(0.3)))
+    yield prove(app("==", app("+", xv, lit(0.2)), lit(0.3)), [app("==", xv, lit(0.1))])
+    yield prove(app("==", app("/", lit(7.0), lit(-8.0)), lit(-0.875)))
+    yield prove(app("==", app("%", lit(7.0), lit(-8.0)), lit(0.0)))
+    for value in [math.inf, -math.inf, math.nan]:
+        # Host-only comparison does not call RealVal; coercion does.
+        for op in ["==", "!=", "<", ">="]:
+            yield prove(app(op, lit(value), lit(value)))
+            yield prove(app(op, xv, lit(value)))
+        yield prove(app("==", app("/", lit(value), lit(1.0)), lit(1.0)))
+    for k in [2**53, 2**53 + 1, -(2**53 + 1), 2**80 + 1, 10**400]:
+        for op in ["==", "<", ">=", "+"]:
+            expr = app(op, lit(k), lit(9007199254740992.0))
+            yield prove(app("==", expr, lit(0.0)) if op == "+" else expr)
+    # Exact Python repr roundtrips across the whole finite exponent range,
+    # including subnormal and adjacent representable values. The test divides
+    # neither with Python nor with a rounded Float to form the expected value.
+    rng = random.Random(49024)
+    values = [
+        0.1,
+        -0.0,
+        1e23,
+        1e-300,
+        1e300,
+        5e-324,
+        float.fromhex("0x1.fffffffffffffp1023"),
+        math.nextafter(1.0, 0.0),
+        math.nextafter(1.0, 2.0),
+        1.0000000000000002,
+    ]
+    while len(values) < 160:
+        v0 = struct.unpack(">d", rng.getrandbits(64).to_bytes(8, "big"))[0]
+        if math.isfinite(v0):
+            values.append(v0)
+    # Every asymmetric power-of-two rounding boundary whose nearest decimal
+    # at repr precision fails to roundtrip, plus sampled adjacent floats.
+    from fractions import Fraction
+
+    for exponent in range(-1074, 1024):
+        value = math.ldexp(1.0, exponent)
+        d = Decimal(str(value)).normalize()
+        scale = d.as_tuple().exponent
+        coeff = int(d.scaleb(-scale))
+        nearest = round(Fraction(value) / Fraction(10) ** scale)
+        if nearest != coeff:
+            values.extend((value, -value))
+        if exponent % 113 == 0:
+            values.extend((value, math.nextafter(value, 0.0), math.nextafter(value, math.inf)))
+    for v0 in values:
+        numerator, denominator = Decimal(str(v0)).as_integer_ratio()
+        premise = [app("==", xv, lit(v0))]
+        product = app("*", xv, lit(denominator))
+        yield prove(app("==", product, lit(numerator)), premise)
+        yield prove(app("==", product, lit(numerator + 1)), premise)
+    for a, b in [(0.1, 0.2), (-7.0, 8.0), (1e-10, 2.0), (5e-324, 1.0)]:
+        premise = [app("==", xv, lit(a)), app("==", yv, lit(b))]
+        for op in ["+", "-", "*", "/", "<", ">=", "=="]:
+            expr = app(op, xv, yv)
+            if op in ["+", "-", "*", "/"]:
+                yield prove(app("==", expr, app(op, lit(a), lit(b))), premise)
+            else:
+                yield prove(expr, premise)
+    # Native first-order calls and symbolic sequence read preserve SMT values
+    # after coercion, rather than accidentally resuming host float arithmetic.
+    arr = app("__array_literal", lit(0.1), lit(0.2))
+    selected = app("__array_get", arr, jv)
+    concat = app("__array_concat", arr, arr)
+    for premises in [
+        [app("==", jv, lit(0))],
+        [app("==", jv, lit(1))],
+        [app(">=", jv, lit(0)), app("<", jv, lit(2))],
+        [],
+    ]:
+        for goal in [
+            app("==", selected, lit(0.1)),
+            app(">", selected, lit(0.0)),
+            app("==", app("+", selected, lit(0.2)), lit(0.3)),
+            app("==", app("__array_get", concat, app("+", jv, lit(2))), selected),
+        ]:
+            yield prove(goal, premises)
+    yield prove(app("==", app("+", app("__array_get", arr, lit(0)), lit(0.2)), lit(0.3)))
+    yield prove(app("==", app("+", app("ite", lit(True), lit(0.1), lit(0.2)), lit(0.2)), lit(0.3)))
+    fn = {str(h): ab(f, f, x)}
+    for v0 in [lit(0.1), lit(1), xv, jv]:
+        call = app("h", v0, ident=70)
+        yield prove(app("==", call, lit(0.3)), [app("==", call, lit(0.3))], fn)
+        yield prove(app("==", call, lit(0.4)), [app("==", call, lit(0.3))], fn)
+
+
+def connected_real_corpus():
+    import ast
+    from pathlib import Path
+    from desugar_differential import corpus as sources
+
+    proto = next(iter(sources()))
+    root = Path(__file__).resolve().parents[2]
+    tree = ast.parse((root / "tests/division_by_zero_test.py").read_text())
+    programs = []
+    for fn in tree.body:
+        if isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_float_"):
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and "def " in node.value:
+                    programs.append(node.value)
+    programs += [
+        "def f(x:Float):{r:Float|r = x + 0.1}:=x + 0.1; def main(_:Int):Int:=0;",
+        "def f(x:Float):{r:Float|r = x + 0.2}:=x + 0.1; def main(_:Int):Int:=0;",
+        "def f(x:{v:Float|v>=0.0}):{r:Float|r>=0.0}:=x*2.0; def main(_:Int):Int:=0;",
+        "def f(x:Float):{r:Float|r>=0.0}:=x*2.0; def main(_:Int):Int:=0;",
+        "def main(_:Int):{r:Float|r=0.875}:=7.0/8.0;",
+        "def main(_:Int):{r:Float|r=0.876}:=7.0/8.0;",
+        "def f(x:Float):Float:=x/0.0; def main(_:Int):Int:=0;",
+        "import Array; def port_values:(Array {v:Float|v>0.0}):=?h;",
+        "import Array; def port_values:{a:(Array Float)|Array.size a=2}:=?h;",
+    ]
+    programs += [
+        (root / "examples/probabilistic" / f"normal_below_7_{kind}.ae").read_text() for kind in ("good", "bad")
+    ]
+    for source in programs:
+        yield {
+            **proto,
+            "request": {
+                **proto["request"],
+                "source": source,
+                "package": str(root / "aeon"),
+                "lower": True,
+                "bind_result": True,
+                "check_smt": True,
+                "wellformed": False,
+            },
+        }

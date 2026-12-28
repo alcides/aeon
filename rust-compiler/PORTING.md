@@ -1379,3 +1379,75 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   generation checks passed. Previous-head Rust and Docs CI passed;
   separate Python application CI failed. Independent Python source
   product/dependencies remain unchanged.
+
+## Checkpoint 24 — native Float/Real verification and exact decimal coercion
+
+- `smt_numeric.rs` ports the actual source numeric boundary (`smt.py`
+  `_translate_liq`, `_coerce_numeric`, `base_functions`): raw Int/Float
+  remain host BigInt/f64 until the source crosses into Z3. Host-only
+  arithmetic and comparison keep Python's rounding (notably
+  `0.1 + 0.2 != 0.3`), while symbolic `x = 0.1` establishes
+  `x + 0.2 = 0.3`. Division/modulo explicitly coerce first;
+  signed integer division/modulo unchanged, Real division fractional,
+  modulo on Real unsupported. Exact mixed int/Float comparisons do not
+  round the integer; int-to-float overflow and non-finite coercion remain
+  unsupported, while host-only NaN/infinity comparisons are evaluated.
+  Raw integer arithmetic has a conservative million-bit result bound.
+- Shortest-roundtrip decimal mantissa/exponent becomes arbitrary-precision
+  rational, matching `RealVal(str(f64))`. Select nearest coefficient at
+  formatter precision, ties to even, but retain the known roundtripping
+  coefficient if the nearer candidate leaves the IEEE interval. This
+  matters at asymmetric power-of-two boundaries: the initial test exposed
+  that 2^-1017 (`7.120236347223045e-307`) would otherwise be encoded as
+  `7.120236347223044e-307`. The exact source equality was valid and the
+  pre-fix Rust proof invalid; now pinned as a native unit and differential
+  regression, with all similarly characterized asymmetric powers and
+  sampled adjacent floats. No binary IEEE ratio is used as the SMT literal.
+- `smt_solver.rs`: one Real carrier for Float variables, first-order
+  signatures, Float sequence elements, mixed symbolic Int-to-Real
+  promotion, typed ite and division. Actual source #234 regression gate:
+  the original `normal_below_7_good.ae` and `normal_below_7_bad.ae` with
+  `open Array` and `open Math`, and `fracBelow : Array Float -> Float ->
+  Float`, reach actual SMT: original good accepted, original bad rejected.
+  A source literal-table element has already crossed the Z3 coercion
+  boundary, so reading `0.1` from a Float array and adding `0.2` uses Real,
+  not f64. Literal array metadata is `Rc<Vec<Value>>` within its one native
+  context; bounded concatenation metadata falls back to exact `Seq.nth`,
+  no proof by resource assumption. No z3_api/version change.
+- The full imported Math definition spine overflowed the default native
+  debug main stack. The probe now uses an explicit bounded 64 MiB stack;
+  both exact original examples run, including without Python on PATH.
+  This is a probe harness resource budget, not a claim that the eventual
+  production driver has stack-safe recursive traversals.
+- Add 1,035 direct independent source-translation/Z3 comparisons and 15
+  connected programs. The connected stage reaches actual SMT in 13 (7
+  valid, 6 invalid): all four frozen Float division cases, refined
+  arithmetic, literal fractional division, zero divisor, and the original
+  good/bad probabilistic pair. Two actual packaged Array Float types
+  classify 12 raw candidate payloads (4 valid, 4 invalid, 4 type errors).
+  Characterization includes exact decimal coefficient/denominator proofs
+  from Python `Decimal(str(value))`, subnormals, maximum finite float,
+  signed zero, non-finite coercion, mixed large ints, ULP neighbors,
+  uninterpreted functions, symbolic arrays and host-to-SMT transitions.
+  Python oracle classifies actual integer conversion `OverflowError` as
+  an unsupported translation, not a proof.
+- Next: native custom/opaque sort identities and exact inductive datatypes,
+  explicit sort-directed constructor translation (same nil object used at
+  List Int and List Bool, both orders), recursive measures only from the
+  checked registry, abstract set macros. Then whole-constraint Horn
+  solving, auxiliary recursor entailment, driver precondition-first
+  evaluation and checked artifacts/proofs. #698's Real-model-to-Float
+  conversion (tiny positive numbers, subnormals, large rational components,
+  algebraics, checked candidates) belongs to later native synthesis, not
+  this proof translation. Python compiler remains authoritative.
+- Verified final full differential gate: **59,161 requests, zero mismatches**
+  (1,050 added; 5m20.357s). Focused new corpus: 512 valid, 506 invalid,
+  17 unsupported low-level proof translations plus 15 connected programs;
+  all 1,050 agreed. 145 native unit tests; all-target/all-feature build,
+  Clippy with warnings denied, fmt, all three generation checks, and
+  PATH-absent connected Float corpus passed. The earlier preliminary
+  aggregate was interrupted after a newly discovered asymmetric rounding
+  boundary warranted a fix; it is not counted. Prior-head Rust and Docs
+  CI succeeded; independent Python application CI failed separately.
+  Frozen Python reference tests `smt_modulo_runtime_test.py` and
+  `division_by_zero_test.py`: **61 passed** in 11.41s (six warnings).

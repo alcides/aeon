@@ -180,7 +180,7 @@ pub fn connected(
             let base = var_type.base();
             if matches!(&*base.node,TypeNode::Constructor{name,..} if name.pretty()=="Array") {
                 let i = |v: i64| CoreValue::Int(DecimalInt(v.into()));
-                let samples = vec![
+                let mut samples = vec![
                     vec![],
                     vec![i(1), i(2)],
                     vec![i(1), i(-2)],
@@ -194,6 +194,18 @@ pub fn connected(
                         CoreValue::Array(vec![CoreValue::Bool(true)]),
                     ],
                 ];
+                if matches!(&*base.node, TypeNode::Constructor{args,..} if args.first().is_some_and(|a| a.base().source_eq(&Type::builtin("Float"))))
+                {
+                    let f = CoreValue::from_float;
+                    samples = vec![
+                        vec![],
+                        vec![f(0.1), f(0.2)],
+                        vec![f(0.1), f(-0.2)],
+                        vec![f(0.0)],
+                        vec![i(1), i(2)],
+                        vec![CoreValue::Bool(true), CoreValue::Bool(false)],
+                    ];
+                }
                 let mut results = vec![];
                 for items in samples {
                     let literal = Term::new(

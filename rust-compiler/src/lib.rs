@@ -102,4 +102,5 @@ pub mod smt_prepare;
 
 pub mod smt_reflect;
 
+mod smt_numeric;
 pub mod smt_solver;

@@ -490,6 +490,17 @@ fn execute(request: Request) -> Result<Value, String> {
     })
 }
 fn main() -> io::Result<()> {
+    // Real packaged Math + Array imports exercise the recursively represented
+    // definition spine. A debug build can exceed the platform main stack.
+    // Keep an explicit bounded stack for this probe, not an unbounded retry.
+    std::thread::Builder::new()
+        .name("aeon-port-probe".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(run_probe)?
+        .join()
+        .map_err(|_| io::Error::other("probe thread panicked"))?
+}
+fn run_probe() -> io::Result<()> {
     let stdin = io::stdin();
     let mut output = io::stdout().lock();
     for line in stdin.lock().lines() {
