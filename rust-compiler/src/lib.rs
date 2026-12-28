@@ -47,3 +47,7 @@ pub mod induction;
 pub mod source_imports;
 
 pub mod desugar_helpers;
+
+pub mod desugar_types;
+
+pub mod desugar_proofs;

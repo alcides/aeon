@@ -351,3 +351,48 @@ expression strings are preserved at this AST stage solely for parity;
 native evaluation/code generation must implement verified semantics
 without running hidden Python. No full desugaring integration, subtype
 verification, reflection, solver, checked artifact or execution claim.
+
+## Definition type preparation and source proof preparation
+
+Compare independent parsing of source definitions (including several files,
+optional pre-binding and class expansion) followed by the actual source
+passes in the selected order. A bare parametric constructor's fresh arguments
+are shared inside one definition, not across definitions; explicit type
+applications and higher-kinded arguments can remain unsaturated. Compare
+full typed AST, fresh counter, source tags, argument quantities, metadata
+resets, inferred variable kinds and forall ordering. Collect free variables
+from signatures and embedded body types, honoring explicit type abstractions.
+Implicit refinement parameters require an unresolved predicate applied to
+its own refinement binder. Concrete predicates and same-file/imported
+symbols remain concrete; inconsistent predicate sorts are an error. Verify
+a different-file bare predicate does not accidentally suppress generalization,
+and rforalls are inserted inside a leading forall exactly as in the source.
+
+Compare first-declaration constructor canonicalization, exact-ID then
+normalized textual concrete-type substitutions, nested refinements (including
+the source's substitution traversal boundaries), context-variable and
+uninterpreted signatures, constructor maps, and the source's removal of
+instance-context metadata on reconstruction. Include explicit typed terms
+with companion signatures, elaboration-only holes, and source locations;
+canonicalization does not normalize predicate bodies or introduce trust.
+
+Compare GPU import injection, inlining only fully applied standard
+`Refinement_` definitions in predicate positions, and `_` marker expansion to
+body equality or a public application identity for recursive/equation-based
+bodies. Native/uninterpreted bodies, unsupported constructs, malformed
+recursor handler arities, missing termination metrics and recursive values
+must not be treated as reflected facts. A generated metric remains a proof
+obligation; no native solver/termination evidence is installed by these
+passes. The inliner has an explicit depth/fuel limit on pathological
+recursive/exponential source inlining rather than an implicit Python
+recursion failure (not an equivalence or successful verification claim).
+
+Tactic lowering compares allocation order, unique hole identifiers, script
+order, collision behavior with preexisting metadata and partially completed
+definition metadata. Use both actual source parsing and constructed SBy
+nodes: many current parser proof forms lower before this pass and therefore
+do not exercise its late allocation. The native tactic metadata contains
+only tactic scripts; arbitrary decorator metadata/queue composition and
+execution are still pending. Proof holes remain holes, not evidence. These
+passes are staged components; whole-program desugaring and verification are
+not yet available natively.

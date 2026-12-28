@@ -528,3 +528,46 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   Then integrate actual module context and full desugar orchestration with
   pre-binding and imported typeclasses in the reference order; elaborate,
   lower, typecheck/verify and link. Maintain native-only runtime end state.
+
+### Checkpoint 10 — definition type preparation and source proof preparation
+
+- `desugar_types.rs`: native bare parametric constructor expansion with a
+  per-definition fresh-argument cache; implicit forall discovery across
+  signature and body, with inferred kinds and explicit scope; implicit
+  refinement parameter inference including source-file and imported names,
+  sort consistency and forall nesting. Native definition and imported
+  constructor canonicalization, exact-ID and normalized textual concrete
+  replacement, conditional traversal based on used variables and nested
+  refinements, context signatures/maps and source metadata resets.
+- `desugar_proofs.rs`: source `_` reflection expansion, recursion detection,
+  metric inference and unreflectable-construct checks (including actual
+  registered recursor handlers); source standard refinement predicate
+  inlining; native import detection and `@gpu` scope injection; native
+  lowering of tactic blocks to distinct holes and ordered script metadata,
+  including existing metadata collisions. Neither generated equations nor
+  inferred metrics nor script metadata establish proof or solver trust.
+  Recursive predicate inlining is bounded with an explicit failure, not
+  acceptance; this pathological resource-bound behavior is documented
+  separately from ordinary source parity.
+- New differential probes independently parse source or transform explicitly
+  typed fixtures, compare every intermediate phase's AST and fresh counter,
+  actual error category/message, imported context fields/maps,
+  inferred sorts and tactic metadata. Constructed SBy fixtures are explicit
+  because some proof syntax is lowered by the parser itself. No hidden
+  Python execution in the Rust code.
+- Next: decorator metadata/queue processing (surface and core boundary),
+  provider hoisting including native-expression lexical dependencies, then
+  full native desugar orchestration with actual source sessions, registry
+  clearing, import scopes, local/combined inductives and mutual-group
+  restoration. Finish elaboration, lowering, verifier, linking, execution
+  and CLI/LSP/synthesis. The Python compiler remains authoritative.
+- Verification: **1,041 new differential requests** (732 definition/type/
+  context requests and 309 reflection/proof-preparation requests, including
+  actual class/inductive expansion for higher-kinded dictionary types and
+  explicit tactic metadata fixtures). Aggregate **24,571 requests, zero
+  mismatches**. 59 native unit tests; 57 focused existing Python tests
+  (reflection, higher-kinded classes, parametric refinements, GPU scope),
+  build, fmt, Clippy and pre-commit passed. Native type and reflection
+  preparation also ran with no Python on PATH. Previous head's Rust and
+  Docs CI passed; the separate full Python workflow still failed. New CI
+  pending. Not an end-to-end checked compiler yet.

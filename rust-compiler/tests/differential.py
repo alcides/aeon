@@ -34,6 +34,8 @@ import name_resolution_differential  # noqa: E402
 import interfaces_differential  # noqa: E402
 import inductive_differential  # noqa: E402
 import desugar_helpers_differential  # noqa: E402
+import desugar_types_differential  # noqa: E402
+import desugar_proofs_differential  # noqa: E402
 
 
 def kind(value):
@@ -47,6 +49,10 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "desugar_proofs":
+        return desugar_proofs_differential.oracle(r)
+    if op == "desugar_types":
+        return desugar_types_differential.oracle(r)
     if op == "desugar_helpers":
         return desugar_helpers_differential.oracle(r)
     if op == "inductive_pipeline":
@@ -182,6 +188,8 @@ def main():
         + list(interfaces_differential.corpus())
         + list(inductive_differential.corpus())
         + list(desugar_helpers_differential.corpus())
+        + list(desugar_types_differential.corpus())
+        + list(desugar_proofs_differential.corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],
