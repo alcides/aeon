@@ -117,6 +117,10 @@ impl Metadata {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct DecoratorError {
+    // Earlier leaf probe compares the historical category/message boundary.
+    // Keep the generated input and raw parser error for full-phase diagnostics.
+    #[serde(skip)]
+    pub generated_type_error: Option<Box<(String, crate::core_parser::ParseError)>>,
     pub category: String,
     pub message: String,
     pub loc: Option<Location>,
@@ -124,6 +128,7 @@ pub struct DecoratorError {
 impl DecoratorError {
     pub fn new(category: &str, message: impl Into<String>) -> Self {
         Self {
+            generated_type_error: None,
             category: category.into(),
             message: message.into(),
             loc: None,
@@ -131,6 +136,7 @@ impl DecoratorError {
     }
     fn invalid(d: &Decorator, reason: &str) -> Self {
         Self {
+            generated_type_error: None,
             category: "InvalidDecoratorArgumentError".into(),
             message: format!("@{}: {reason}", d.name.pretty()),
             loc: Some(d.loc.clone()),
@@ -637,13 +643,13 @@ impl<F: FnMut(&str) -> Result<String>> Expander<'_, F> {
                 } else {
                     "Float"
                 };
-                let ty = parse_type(
-                    &format!("{{v:(Array {element}) | Array_size v = {text}}}"),
-                    "<prelude>",
-                    self.fresh,
-                )
-                .map_err(|e| match e {
-                    SurfaceError::Syntax(s) => DecoratorError::new(s.category, ""),
+                let generated = format!("{{v:(Array {element}) | Array_size v = {text}}}");
+                let ty = parse_type(&generated, "<prelude>", self.fresh).map_err(|e| match e {
+                    SurfaceError::Syntax(error) => {
+                        let mut result = DecoratorError::new(error.category, "");
+                        result.generated_type_error = Some(Box::new((generated, *error)));
+                        result
+                    }
                     _ => DecoratorError::new("ParseError", e.to_string()),
                 })?;
                 extras.push(optimizer(
@@ -739,6 +745,7 @@ impl<F: FnMut(&str) -> Result<String>> Expander<'_, F> {
                 deferred.push(d.clone())
             } else {
                 return Err(DecoratorError {
+                    generated_type_error: None,
                     category: "UnknownDecoratorError".into(),
                     message: format!(
                         "Unknown decorator named {n}, in function {}.",

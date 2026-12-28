@@ -171,7 +171,7 @@ pub struct ElaborationScope {
     pub constructor_defs: UnqualifiedScope,
     pub instances: TypeBinders,
 }
-fn type_binder(td: &TypeDecl) -> Binder<SType> {
+pub(crate) fn type_binder(td: &TypeDecl) -> Binder<SType> {
     Binder::new(
         SharedName::new(td.name.clone()),
         BinderData::TypeConstructor {

@@ -457,3 +457,36 @@ executed in Rust. Name collection over all relevant definition/term/type
 fields and dependency-first stable traversal preserve cycles, exact symbol
 identity and last-by-name lookup behavior; hoisted definitions are not
 checked or trusted. Native module/compiler orchestration still pending.
+
+## Connected desugaring and preparation boundary
+
+The native desugar phase now composes the prior native preparation passes in
+reference order. Compare actual independent parse, theorem-statement check,
+induction expansion, prebinding with classes deferred, `desugar` and optional
+final context/term binding. The prelude's 29 source signatures are parsed by
+the native surface type parser on an independent import-time counter (not
+evaluated); compare their exact context entries and the source overwrite order
+of extra variables. Compare the entire returned desugared term and context,
+all declaration, constructor and metadata fields, fresh state and partial
+constructor/class registry state on failure, and the post-bind term/context.
+Compare actual source and generated decorator syntax diagnostics, exact theorem
+statement diagnostics, namespace/qualified-name errors, source import errors,
+and decorator/CSV errors.
+
+Main-source tests access shared temporary filesystem fixtures and actual
+checked-in library files, including transitive dependencies; module-path tests
+also supply explicit ordered interface descriptors and compare against the
+same source metadata path. They do not claim independent dependency verification,
+export artifact generation, or a compiled-unit cache. In the native module path
+with no supplied dependency interfaces and a file import, return an explicit
+missing-interface result rather than attempting an unimplemented recursive
+compiler. Partial supplied metadata has the source helper's skip behavior; a
+later compile driver must check missing/rejected units before accepting any
+module. Imported induction metadata is supplied by the caller, as in the
+source driver; full checked dependency preparation is still pending.
+The theorem-statement check rejects explicit holes in statements but does not
+complete or accept theorem bodies. The post-bind term is elaboration input,
+not an inferred or verified core term. In particular unexecuted native
+expressions, unresolved synthesis/proof obligations, core hooks and SMT
+cache/trust behavior remain outstanding. Whole-program native compilation is
+not yet claimed.

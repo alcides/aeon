@@ -46,7 +46,7 @@ pub struct SourceRequest {
     package_only: bool,
     steps: Vec<Step>,
 }
-fn source_error(error: SurfaceError, source: &str, filename: &str) -> Value {
+pub(super) fn source_error(error: SurfaceError, source: &str, filename: &str) -> Value {
     match error {
         SurfaceError::Semantic(e) => json!({"semantic":e}),
         SurfaceError::Syntax(error) => {
@@ -56,7 +56,7 @@ fn source_error(error: SurfaceError, source: &str, filename: &str) -> Value {
         }
     }
 }
-fn err(error: ResolveError) -> Value {
+pub(super) fn err(error: ResolveError) -> Value {
     match error {
         ResolveError::MissingModule {
             ref import,

@@ -1,6 +1,7 @@
 use aeon_compiler::{
     bindings::Scope,
     core_parser,
+    desugar::DependencyInterfaces,
     import_interfaces::{self as i, ElaborationScope, ImportInterface, ImportedExport},
     name::{FreshCounter, Name},
     name_resolution::{QualifiedScope, UnqualifiedScope},
@@ -28,12 +29,14 @@ pub struct Request {
     constructor_defs: Vec<(String, Name)>,
     instances: Vec<(Name, String)>,
 }
-pub fn run(req: Request) -> Result<Value, String> {
-    let mut fresh = FreshCounter::default();
-    let mut units = HashMap::new();
-    for spec in req.units {
+pub(super) fn load_units(
+    specs: Vec<UnitSpec>,
+    fresh: &mut FreshCounter,
+) -> Result<DependencyInterfaces, String> {
+    let mut units = DependencyInterfaces::default();
+    for spec in specs {
         let file = format!("{}.ae", spec.name);
-        let p = parse_program(&spec.source, &file, &mut fresh).map_err(|e| e.to_string())?;
+        let p = parse_program(&spec.source, &file, fresh).map_err(|e| e.to_string())?;
         let exports = spec
             .exports
             .into_iter()
@@ -42,7 +45,7 @@ pub fn run(req: Request) -> Result<Value, String> {
                     bare,
                     ImportedExport {
                         internal_name: n,
-                        sugar_type: parse_type(&s, &file, &mut fresh).map_err(|e| e.to_string())?,
+                        sugar_type: parse_type(&s, &file, fresh).map_err(|e| e.to_string())?,
                     },
                 ))
             })
@@ -67,6 +70,12 @@ pub fn run(req: Request) -> Result<Value, String> {
             },
         );
     }
+    Ok(units)
+}
+pub fn run(req: Request) -> Result<Value, String> {
+    let mut fresh = FreshCounter::default();
+    let deps = load_units(req.units, &mut fresh)?;
+    let units = deps.as_map();
     let p = parse_program(&req.source, "Main.ae", &mut fresh).map_err(|e| e.to_string())?;
     let entries = super::context_bind_probe::entries(req.context, |s| {
         parse_type(s, "Main.ae", &mut fresh).map_err(|e| e.to_string())
@@ -87,9 +96,9 @@ pub fn run(req: Request) -> Result<Value, String> {
         constructor_defs: UnqualifiedScope::from_entries(req.constructor_defs),
         instances,
     };
-    let scopes = i::handle_import_interfaces(&p.imports, &p.type_decls, &units, HashMap::new());
-    let (classes, instances) = i::collect_interface_typeclasses(&p, &units);
-    let ctx = match i::extend_elaboration_context(&ctx, &p.imports, &units) {
+    let scopes = i::handle_import_interfaces(&p.imports, &p.type_decls, units, HashMap::new());
+    let (classes, instances) = i::collect_interface_typeclasses(&p, units);
+    let ctx = match i::extend_elaboration_context(&ctx, &p.imports, units) {
         Ok(c) => {
             json!({"entries":super::context_bind_probe::encode(&c.entries),"constructor_to_type":c.constructor_to_type,"constructor_defs":c.constructor_defs,"instances":c.instances})
         }

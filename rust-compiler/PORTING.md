@@ -623,3 +623,43 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   Cargo build/fmt/Clippy and repository pre-commit passed. Native lexical
   and decorator probe ran with no Python on PATH. Previous head Rust and Docs
   CI passed; separate Python workflow still failed. New CI pending.
+
+### Checkpoint 12 — connected surface desugaring and preparation
+
+- `desugar.rs` composes actual prebound source → elaboration-input preparation:
+  GPU import insertion, source/metadata class collection, constructor state
+  reset, class/inductive expansion, reversed file import processing, native
+  provider ordering, local/combined inductive and type declaration folding,
+  datatype constructors/measures, dotted and local namespace name resolution,
+  refinement predicates/reflection, decorators and tactics, implicit
+  polymorphism, mutual companion restoration, canonical type and context
+  construction, and final match lowering. Both source-inlined and supplied
+  module-interface paths use the same connected phase; ordered interfaces
+  preserve the source first-declaration priority. All 29 source prelude
+  signatures use the native type parser with independent fresh state and
+  preserve the source entry overwrite order. Native expressions remain AST
+  strings, not executed.
+- `surface_prepare.rs`: theorem statement-hole check, induction expansion and
+  prebinding with deferred typeclass expansion, and final binding of the
+  actual resulting term/context. Unfinished proof bodies are not verified;
+  their later rejection is a separate required gate. Generated decorator-type
+  syntax failures retain actual parser diagnostics for the connected phase.
+- New connected differential corpus uses actual Python `desugar`, not a
+  reassembled expected sequence of leaf calls. Compare complete desugared IR,
+  context, metadata, constructor maps, local/combined inductives, bound output
+  and registry/fresh state, including failures. Cover actual source fixtures,
+  real packaged libraries (Refinement, Copy, List, Either, Math), namespace,
+  mutual recursion, theorem statements, typeclass instances, CSV files,
+  explicit extra-variable overrides and ordered supplied module interfaces.
+- Verification: **504 additional connected requests, zero mismatches**;
+  aggregate **26,783 requests, zero mismatches**. 73 native Rust unit tests,
+  60 focused Python reference tests passed (11 deselected), Cargo build,
+  formatter and Clippy passed. Previous-head Rust and Docs workflows passed;
+  full Python workflow failed separately. No end-to-end checked compiler yet.
+- Next: native elaboration context, fresh unification variables, unification
+  constraints, typeclass resolution, inference/checking with diagnostics,
+  then lower native elaborated AST into core. Continue core verification,
+  ownership/termination, SMT/Horn and actual proof completion, checked module
+  compilation/linking, artifact codec, evaluation/codegen and native public
+  entrypoints. Supplied metadata is not a trusted CompiledUnit. No full Rust
+  compiler or cutover claim.

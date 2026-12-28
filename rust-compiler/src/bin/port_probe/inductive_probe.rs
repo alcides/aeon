@@ -28,7 +28,7 @@ fn parse_error(e: SurfaceError, source: &str, filename: &str) -> Value {
         }
     }
 }
-fn inductive_error(e: InductiveError) -> Value {
+pub(super) fn inductive_error(e: InductiveError) -> Value {
     match e {
         InductiveError::TypeError(msg) => json!({"error":"TypeError","message":msg}),
         InductiveError::ValueError(msg) => json!({"error":"ValueError","message":msg}),

@@ -30,31 +30,34 @@ from surface_ops_differential import decode, kind
 import ast_differential as core
 
 
+def load_units(specs):
+    units = {}
+    for spec in specs:
+        filename = spec["name"] + ".ae"
+        p = parse_main_program(spec["source"], filename=filename)
+        ty = mk_parser("type", filename=filename)
+        exports = {bare: ModuleExport(bare, decode(n), ty(s), parse_core_type("Int")) for bare, n, s in spec["exports"]}
+        entries = [UninterpretedBinder(decode(n), parse_core_type(s)) for n, s in spec["uninterpreted"]]
+        units[spec["name"]] = SimpleNamespace(
+            dependencies=spec["dependencies"],
+            type_decls=p.type_decls,
+            inductive_decls=p.inductive_decls,
+            class_decls=p.class_decls,
+            instance_decls=p.instance_decls,
+            qualified_scope={tuple(k): decode(n) for k, n in spec["qualified"]},
+            exports=exports,
+            constructor_to_type={k: decode(v) for k, v in spec["constructor_to_type"]},
+            typing_ctx=TypingContext(entries, _ensure_builtins=False),
+        )
+    return units
+
+
 def oracle(r):
     req = r["request"]
     old = fresh_counter.counter
     fresh_counter.counter = 0
     try:
-        units = {}
-        for spec in req["units"]:
-            filename = spec["name"] + ".ae"
-            p = parse_main_program(spec["source"], filename=filename)
-            ty = mk_parser("type", filename=filename)
-            exports = {
-                bare: ModuleExport(bare, decode(n), ty(s), parse_core_type("Int")) for bare, n, s in spec["exports"]
-            }
-            entries = [UninterpretedBinder(decode(n), parse_core_type(s)) for n, s in spec["uninterpreted"]]
-            units[spec["name"]] = SimpleNamespace(
-                dependencies=spec["dependencies"],
-                type_decls=p.type_decls,
-                inductive_decls=p.inductive_decls,
-                class_decls=p.class_decls,
-                instance_decls=p.instance_decls,
-                qualified_scope={tuple(k): decode(n) for k, n in spec["qualified"]},
-                exports=exports,
-                constructor_to_type={k: decode(v) for k, v in spec["constructor_to_type"]},
-                typing_ctx=TypingContext(entries, _ensure_builtins=False),
-            )
+        units = load_units(req["units"])
         p = parse_main_program(req["source"], filename="Main.ae")
         ty = mk_parser("type", filename="Main.ae")
         entries = []

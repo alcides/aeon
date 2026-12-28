@@ -37,7 +37,7 @@ pub enum Request {
         phases: Vec<String>,
     },
 }
-fn encode_context(c: &ElaborationScope) -> Value {
+pub(super) fn encode_context(c: &ElaborationScope) -> Value {
     json!({"entries":super::context_bind_probe::encode(&c.entries),"constructor_to_type":c.constructor_to_type,"constructor_defs":c.constructor_defs,"instances":c.instances})
 }
 pub fn run(req: Request) -> Value {
