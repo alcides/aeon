@@ -5,8 +5,14 @@ mod ast_probe;
 mod context_bind_probe;
 #[path = "port_probe/context_probe.rs"]
 mod context_probe;
+#[path = "port_probe/interfaces_probe.rs"]
+mod interfaces_probe;
+#[path = "port_probe/module_probe.rs"]
+mod module_probe;
 #[path = "port_probe/name_graph.rs"]
 mod name_graph;
+#[path = "port_probe/name_resolution_probe.rs"]
+mod name_resolution_probe;
 #[path = "port_probe/surface_ops_probe.rs"]
 mod surface_ops_probe;
 
@@ -43,6 +49,19 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    ImportInterfaces {
+        request: interfaces_probe::Request,
+    },
+    ResolveNames {
+        request: name_resolution_probe::Request,
+    },
+    SourceSession {
+        request: module_probe::SourceRequest,
+    },
+    DependencyOrder {
+        roots: Vec<String>,
+        dependencies: std::collections::HashMap<String, Vec<String>>,
+    },
     SurfaceOps {
         request: surface_ops_probe::Op,
     },
@@ -156,6 +175,13 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::ImportInterfaces { request } => interfaces_probe::run(request)?,
+        Request::ResolveNames { request } => name_resolution_probe::run(request),
+        Request::SourceSession { request } => module_probe::run(request),
+        Request::DependencyOrder {
+            roots,
+            dependencies,
+        } => module_probe::order(roots, dependencies),
         Request::SurfaceOps { request } => request.run(),
         Request::BindContext {
             domain,

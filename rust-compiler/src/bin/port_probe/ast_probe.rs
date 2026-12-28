@@ -9,6 +9,18 @@ use serde_json::{Value, json};
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AstRequest {
+    LiftTerm {
+        value: Term,
+    },
+    LiftType {
+        value: Type,
+    },
+    LiftLiquid {
+        value: Liquid,
+    },
+    LiftPredicate {
+        value: Predicate,
+    },
     BindCoreTerm {
         value: Term,
         incoming: Vec<(String, Name)>,
@@ -64,6 +76,26 @@ impl AstRequest {
         use aeon_compiler::{core_bind, surface_bind::Renamings};
         let mut fresh = FreshCounter::default();
         match self {
+            Self::LiftTerm { value } => lift_result(if value.valid() {
+                aeon_compiler::lifting::lift(&value)
+            } else {
+                Err(aeon_compiler::lifting::LiftError::AssertionError)
+            }),
+            Self::LiftType { value } => lift_result(if value.valid() {
+                aeon_compiler::lifting::lift_type(&value)
+            } else {
+                Err(aeon_compiler::lifting::LiftError::AssertionError)
+            }),
+            Self::LiftLiquid { value } => lift_result(if value.valid() {
+                aeon_compiler::lifting::lift_liquid(&value)
+            } else {
+                Err(aeon_compiler::lifting::LiftError::AssertionError)
+            }),
+            Self::LiftPredicate { value } => lift_result(if value.body.valid() {
+                aeon_compiler::lifting::lift_predicate(&value)
+            } else {
+                Err(aeon_compiler::lifting::LiftError::AssertionError)
+            }),
             Self::BindCoreTerm {
                 value,
                 incoming,
@@ -166,4 +198,8 @@ impl AstRequest {
             }
         }
     }
+}
+
+fn lift_result<T: serde::Serialize>(result: Result<T, aeon_compiler::lifting::LiftError>) -> Value {
+    result.map(|v|json!({"value":v})).unwrap_or_else(|e|json!({"error":match e{aeon_compiler::lifting::LiftError::AssertionError=>"AssertionError",aeon_compiler::lifting::LiftError::ValueError=>"ValueError"}}))
 }

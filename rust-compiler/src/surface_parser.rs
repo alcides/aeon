@@ -246,6 +246,9 @@ fn label(name: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+pub(crate) fn python_nonprintable(c: char) -> bool {
+    contains_scalar(&tables().nonprintable, c)
+}
 fn repr_character(c: char) -> String {
     let value = match c {
         '\n' => "\\n".into(),
@@ -253,7 +256,7 @@ fn repr_character(c: char) -> String {
         '\t' => "\\t".into(),
         '\\' => "\\\\".into(),
         '\'' => return "\"'\"".into(),
-        c if contains_scalar(&tables().nonprintable, c) => {
+        c if python_nonprintable(c) => {
             let n = c as u32;
             if n <= 0xff {
                 format!("\\x{n:02x}")

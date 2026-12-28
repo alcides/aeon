@@ -252,3 +252,53 @@ instance ordering and is unit tested. Imported class discovery, hoisting and
 qualification in the full module pipeline, dictionary resolution at call
 sites and verification of instance method laws remain unported; a native
 dictionary AST is not a verified dictionary.
+
+## Source session, module scopes and interface-import seams
+
+Use actual temporary filesystem fixtures, not a precomputed resolution table.
+Compare ordered search containers (cwd, cwd/libraries, installed package,
+AEONPATH), fallback package discovery, canonical deduplication including
+relative roots and symlink aliases, source paths recorded even for misses,
+dotted module file names, override-only source files, universal-newline
+disk reading vs verbatim override strings, parsed ASTs and exact fresh-count
+state. Cache identity is compared across repeated canonical accesses and
+across clear/new session; a failed parse must not populate the parse cache.
+Compare missing-module diagnostics (ordered source container paths and
+locations), raw/rendered imported syntax errors and source semantic errors,
+package-only strict containment including symlink escapes, and filesystem
+error category/path where available. Host fixture absolute paths are the
+same on both sides. Non-UTF-8 path/surrogate representation, OS-specific error
+prose and Windows path/UNC behavior are not established by Linux fixtures.
+
+Compare source dependency-order projection on supplied module caches, with
+shared dependencies appearing once before consumers. This is the source
+link-order helper's observable behavior (including skipping missing cache
+entries and visited cycles), **not** permission to compile missing/cyclic
+source modules. Gather imported class/instance declarations in source DFS
+order with datatype opens excluded and parse cache reused. The metadata
+helper skips failed imports as Python does; complete compilation must report
+them rather than accepting the program.
+
+Compare name resolution over typed term/type inputs and independently parsed
+definitions/module scopes, including lexical shadowing, dependent argument
+and refinement scopes, nested method-call recovery from dotted syntax,
+known-module missing symbols, unqualified ambiguity, datatype constructor
+qualifier selection by insertion order, module-prefixing and refresh of
+constructor scopes. Source implementation drops specific metadata when
+rebuilding some definitions/recursive terms/instance arrows; preserve that
+observable behavior in this port rather than silently fixing it. Compare
+exact errors and source spans.
+
+Compare the metadata-only source helpers for supplied module interfaces:
+qualified/open/selective/aliased imports, existing seen modules, transitive
+class declarations, type declaration deduplication, imported elaboration
+entries and constructor maps. Context signature lifting uses the source
+core-to-surface conversion on typed core fixtures, including predicate
+conversion, implicit holes, source locations, exact literal bits, source
+unsupported existential/invalid shapes, and the source's removal of
+unresolved Horn-only refinements from lifted interfaces. Lifting a signature
+does not discharge any VC. Fixture descriptors explicitly do not represent
+trusted CompiledUnits; actual interface exports, source-cache invalidation,
+artifact hashing/serialization, checking and full linked execution remain
+required. Immutable AST name identity and context instance-list aliasing
+beyond tested scopes remain open.

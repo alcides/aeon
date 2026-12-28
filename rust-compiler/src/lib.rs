@@ -31,3 +31,11 @@ pub mod typeclasses;
 pub mod surface_substitute;
 
 pub mod surface_equality;
+
+pub mod name_resolution;
+
+pub mod module_resolution;
+
+pub mod lifting;
+
+pub mod import_interfaces;

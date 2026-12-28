@@ -406,3 +406,68 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   desugar; imported classes are gathered and expanded once during desugar,
   not preemptively by the isolated default binder. Keep actual compiler
   verification/CLI cutover gates.
+
+## Checkpoint 8 — source sessions, import and module name resolution, interface lifting
+
+- `module_resolution.rs`: real filesystem source resolver and explicit
+  compilation-local source session. Ordered search containers, package
+  fallback, platform path separator, canonical dedup of symlink aliases and
+  relative roots, symlink-aware parent/missing-suffix resolution and loop
+  detection, package-only containment, attempted source paths, override-only
+  files and universal-newline disk reading, and parsed-module cache keyed
+  by canonical path. Cache returns shared immutable AST handles; clears and
+  independent sessions are observable. Parse failures do not cache; imported
+  syntax diagnostics carry the actual filename/source excerpt. Missing
+  module message uses source path-list repr; tested IO categories/path, not
+  platform-specific OS error prose. Linux filesystem fixtures only;
+  non-UTF-8/Windows paths remain unverified. CompilationOptions carries
+  source defaults and positive-value validation; solver options not active
+  until verification. No compiled-unit cache or trusted source acceptance.
+- Native `file_imports`, DFS dependency-order projection and imported
+  typeclass metadata discovery (including shared dependency diamond and
+  repeated local datatype opens). The source metadata helper skips errors;
+  this cannot count as successful source compilation. Cyclic/missing cache
+  entry ordering matches the source helper only; actual graph compilation,
+  cycle diagnostics and cache invalidation remain pending.
+- `name_resolution.rs`: qualified and ordered unqualified/constructor scopes,
+  lexical term/type/definition reference resolution, dependent refinements,
+  match pattern qualifiers, unknown-qualifier nested method recovery,
+  ambiguous opens, local module prefixing and refresh of inductive
+  constructor scopes. Preserve source-specific metadata omissions on
+  reconstructed definitions, recursive terms and instance arrows rather than
+  changing behavior during migration (recorded separately for later fixes).
+  Full source import inlining requires inductive expansion and is outstanding.
+- `import_interfaces.rs`: metadata-only import interface descriptors,
+  module-qualified/aliased/open/selective scope construction from supplied
+  interfaces, type declaration deduplication, dependency-first imported
+  class/instance metadata, and extension of elaboration scope and
+  constructor maps with imported declarations, exports and uninterpreted
+  signatures. Existing entry handles remain shared; instance values are
+  copied, mutable instance-list identity is not yet ported. Descriptors are
+  explicitly not checked artifacts and are never assigned trust.
+- `lifting.rs`: all public source core-to-surface lift operations plus
+  predicate-to-term/lift, including conditional predicates, implicit holes,
+  exact source/synthesized spans, quantities, and reference behavior of
+  dropping unresolved Horn-only refinements from exposed signatures.
+  Unsupported existential or malformed liquid nodes reject. Actual
+  lower-to-core, SMT checking, proof obligations and dictionary verification
+  are still to be migrated.
+- **2,081 added differential requests, zero mismatches**: 106 real-filesystem
+  source-session traces (1,268 operations including cache identity, aliases,
+  overlays, errors, fresh counter and source paths), 184 dependency-order
+  graphs, 881 name/scope resolutions, 71 metadata-interface/extended-context
+  cases, 839 constructed core-to-surface lifts (393 liquid, 373 terms, 67
+  types, 6 predicates). Aggregate **22,759 differential requests, zero
+  mismatches**. Native 45 unit
+  tests, Cargo build/fmt/Clippy and 122 focused Python source tests passed
+  (compilation sessions/units, shared imports, syntax diagnostics, context
+  linking, package-only import resolution). Previous checkpoint Rust and Docs
+  green; Python workflow failed separately. No end-to-end Rust compilation
+  claim: source Python run of the shared-dependency execution test is
+  reference-only.
+- Next: migrate `sugar/inductives.py` (inference/expansion of inductive
+  refinement params, constructors, measures, recursors), `sugar/induction.py`
+  and remaining pure desugaring transforms, then integrate actual source
+  imports/recursive body inlining, canonical declarations and full
+  desugar/lowering/elaboration. Preserve actual compile_program pre-binding
+  with expand_classes=False until imported classes have been gathered.

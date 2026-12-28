@@ -25,7 +25,7 @@ pub struct Entry {
     #[serde(default)]
     is_typeclass: bool,
 }
-fn entries<T>(
+pub(super) fn entries<T>(
     spec: Vec<Entry>,
     mut parse: impl FnMut(&str) -> Result<T, String>,
 ) -> Result<Vec<Binder<T>>, String> {
@@ -57,7 +57,7 @@ fn entries<T>(
         })
         .collect()
 }
-fn encode<T: Clone + serde::Serialize>(scope: &Scope<T>) -> Vec<Value> {
+pub(super) fn encode<T: Clone + serde::Serialize>(scope: &Scope<T>) -> Vec<Value> {
     scope.entries().iter().map(|e| {
         let name=e.name().value();
         match e.data() {

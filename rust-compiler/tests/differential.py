@@ -29,6 +29,9 @@ import binding_differential  # noqa: E402
 import context_differential  # noqa: E402
 import typeclass_differential  # noqa: E402
 import surface_ops_differential  # noqa: E402
+import module_differential  # noqa: E402
+import name_resolution_differential  # noqa: E402
+import interfaces_differential  # noqa: E402
 
 
 def kind(value):
@@ -42,6 +45,12 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "import_interfaces":
+        return interfaces_differential.oracle(r)
+    if op == "resolve_names":
+        return name_resolution_differential.oracle(r)
+    if op in ("source_session", "dependency_order"):
+        return module_differential.oracle(r)
     if op == "surface_ops":
         return surface_ops_differential.oracle(r)
     if op == "bind_context":
@@ -162,6 +171,9 @@ def main():
         + list(context_differential.bind_corpus())
         + list(typeclass_differential.corpus())
         + list(surface_ops_differential.corpus())
+        + list(module_differential.corpus())
+        + list(name_resolution_differential.corpus())
+        + list(interfaces_differential.corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],

@@ -280,6 +280,22 @@ def attempt(f):
 def oracle(r):
     r = r["request"]
     codec = r["kind"]
+    if codec in ("lift_term", "lift_type", "lift_liquid", "lift_predicate"):
+        from aeon.sugar.lifting import lift, lift_type, lift_liquid
+        from aeon.core.predicates import predicate_to_term
+        from surface_ast_differential import encode as surface_encode
+
+        domain = codec.removeprefix("lift_")
+        try:
+            val = decode(domain, r["value"])
+            result = (
+                lift(predicate_to_term(val))
+                if domain == "predicate"
+                else {"term": lift, "type": lift_type, "liquid": lift_liquid}[domain](val)
+            )
+            return {"value": surface_encode(result)}
+        except (ValueError, AssertionError) as e:
+            return {"error": type(e).__name__}
     if codec in ("bind_core_term", "bind_core_type", "bind_core_liquid", "populate_mutual"):
         from aeon.core.bind import bind_term, bind_type, bind_lq, populate_mutual_companions
 
