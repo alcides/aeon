@@ -1638,3 +1638,89 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   smoke 14 connected programs, 10 valid / 4 invalid, original Synquid
   witness pair exact, static native Z3 without Python.
   Frozen Python set and Synquid witness regression tests: **16 passed**.
+
+## Checkpoint 27 — typed predicate abstraction and one global Horn solution
+
+- `horn_solver.rs` ports the actual source `verification/horn.py`
+  vocabulary and fixpoint. Retain the ordered prelude including exact
+  unresolved TypeVar name; deduplicated slot/True/False/0/1 atom pool,
+  typed Cartesian product with first formal varying fastest, permissive
+  preliminary type-variable/numeric compatibility followed by actual
+  liquid sort inference/checking. Non-Bool uninterpreted/abstract
+  measures become single application atoms, Bool measures direct
+  qualifiers, no arbitrary nesting. Ordinary program functions and
+  reflected functions are excluded from generated measure vocabulary.
+  Source lowering functions are available for adapted explicit atoms;
+  prelude wins over scope. Adapt actual variable slots sequentially;
+  reject nonvariable slots or remaining out-of-scope variables, check
+  Bool with genuine logical context. Keep source full Name identity;
+  candidate set key ignores locations and normalizes signed zero,
+  retaining arity (no legacy prefix comparator as a proof key).
+  Extract source context atoms using the actual 512-atom default cap.
+  Source accepts candidates as hypotheses only, never proof.
+- Scoped initial assignment follows occurrence order/premise before
+  consequent, first occurrence per hole defines vocabulary. Locally
+  quantified abstract predicates enter descendant scope only when
+  `is_refinement`, not ordinary UFDs or reflection. Preserve this
+  marker through splitting/rewrapping. Source whole-assignment
+  application merges candidate conjunctions and substitutes actual
+  slots sequentially, including premises and reflected bodies;
+  empty candidates mean True only for inference variables.
+- Source `flat` splits conjunctions under exact lexical wrappers,
+  simplifies only contiguous initial implications with combined
+  premise on the final binder, preserves locations. Weakening extracts
+  declaration bindings and premise, applies the current global
+  assignment to premise once; each candidate is checked by the real
+  native Z3 backend under reconstructed source bindings (reflected
+  declaration becomes ordinary signature in the weakening obligation).
+  Restart after first changed head; finite monotone weakening. The
+  initial empty assignment is not accepted unless the full VC is
+  actually proved, and an independent unproved non-Horn clause
+  blocks inference. A single inferred assignment is then applied to
+  the merged consumer obligations and checked with native SMT.
+  Unproved candidates do not survive, but the eventual head and
+  consumer proofs must really succeed. On uncertainty, native retains
+  explicit Unknown/Unsupported statuses; no unchanged-assignment
+  infinite loop, no success from a failed auxiliary query, no cache
+  of source alpha keys taken as proof identity. Bounds: one million
+  candidate enumeration/constraint traversal operations, 4,096
+  hypotheses per hole, 100,000 whole SMT verification calls, explicit unsupported on
+  exhaustion, no successful timeout.
+- Direct probe compares whole logical candidate ASTs including full
+  IDs/argument arity but excluding locations and source unordered
+  qualifier order; actual Python `build_initial_assignment`,
+  `horn_assignment`, and `solve` are the oracle. **142 new requests:
+  84 vocabulary comparisons, 51 direct solved-constraint comparisons,
+  seven connected programs; 21 valid and 37 invalid actual proof
+  outcomes (including connected cases)**. Includes Int/Bool/Float/
+  String/type variable/nominal/sets, nonvariable/repeated slots, custom
+  measure required in a proof, scoped abstract predicates vs runtime
+  functions, bound >=7/>=42 explicit qualifier and missing/out-of-scope
+  control, shared-hole conflicting seed versus satisfiable consumer,
+  two coupled heads in both orders, independent false and True shortcut.
+  Exact #518 tournament winner > 0 accepted and winner > 10 rejected
+  at actual frontend/core-check/entailment/Horn/SMT seam. The five
+  previously Horn-blocked imported List programs all reach actual
+  native verification: three valid, two invalid. Seven connected
+  cases are now also in the CI native Python-absent PATH smoke.
+  Two native unit tests pin shared-head actual proof after global
+  substitution and the True shortcut with invalid/unsupported controls.
+  Existing raw SMT seam remains intentionally distinct for earlier
+  unresolved-Horn characterization. No Python source/product edits.
+- Next: actual auxiliary recursor branch reachability (obvious
+  contradiction first, real native entailment otherwise, only proven
+  impossibility rejects, failed auxiliary query leaves authoritative
+  branch VC). Then actual driver preconditions before refinement
+  execution/folding, driver ownership and termination/checking,
+  global assignment before diagnostic dissection, proof completion,
+  module/artifact trust, runtime/native synthesis, LLVM, CLI/LSP.
+  Use original refined-match and LiquidHaskell controls, precondition
+  diagnostics and higher-order refinement examples. No cutover.
+- Prior exact checkpoint26 Rust CI 52372073986 and Docs CI
+  52372073883 succeeded; independent Python 52372073866 failed.
+  Local final full differential: **62,601 requests, zero mismatches**
+  (142 additional, 5m46.401s). All-target/all-feature build, 152 native
+  unit tests, formatting and Clippy -D warnings passed; three generated
+  table checks passed. Native PATH-absent smoke seven connected cases
+  (4 valid, 3 invalid); no dynamic libz3 dependency. Frozen Python
+  Horn and tournament tests: **23 passed**. All pre-commit hooks passed.

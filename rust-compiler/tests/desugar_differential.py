@@ -87,6 +87,7 @@ def oracle(r):
                         req.get("check_linearity", False),
                         req.get("check_entailment", False),
                         req.get("check_smt", False),
+                        req.get("check_horn", False),
                     )
                 elif req.get("elaborate"):
                     result = elaborate_term_differential.connected(ctx, term, req.get("complete_elaboration", False))
@@ -116,7 +117,7 @@ def oracle(r):
             cls = session.state(InstanceRegistry)
             return {
                 "result": result,
-                "fresh": None if req.get("check_smt") else str(fresh_counter.counter),
+                "fresh": None if req.get("check_smt") or req.get("check_horn") else str(fresh_counter.counter),
                 "registry": {f.name: deepcopy(getattr(registry, f.name)) for f in fields(registry)},
                 "typeclasses": {
                     "classes": {k: encode(v) for k, v in cls.classes.items()},

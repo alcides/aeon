@@ -76,6 +76,7 @@ pub mod core_value_substitute;
 pub mod elaborate_term;
 pub mod elaboration_remove;
 pub mod horn;
+pub mod horn_solver;
 pub mod inference_diagnostics;
 mod inference_terms;
 mod instance_resolution;

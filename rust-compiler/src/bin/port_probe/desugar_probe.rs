@@ -54,6 +54,8 @@ pub struct Request {
     check_entailment: bool,
     #[serde(default)]
     check_smt: bool,
+    #[serde(default)]
+    check_horn: bool,
 }
 fn error(e: DesugarError) -> Value {
     match e {
@@ -196,7 +198,9 @@ pub fn run(req: Request) -> Result<Value, String> {
                 &mut fresh,
                 &classes,
                 &constructors,
-                if req.check_smt {
+                if req.check_horn {
+                    super::lowering_probe::ConnectedStage::Horn
+                } else if req.check_smt {
                     super::lowering_probe::ConnectedStage::Smt
                 } else if req.check_entailment {
                     super::lowering_probe::ConnectedStage::Entailment
@@ -230,6 +234,6 @@ pub fn run(req: Request) -> Result<Value, String> {
         json!({"desugared":before,"bound_program":if req.bind_result{json!(d.program)}else{Value::Null},"bound_context":if req.bind_result{encode_context(&d.elabcontext)}else{Value::Null}})
     })();
     Ok(
-        json!({"result":result,"fresh":if req.check_smt{Value::Null}else{json!(fresh.count().to_string())},"registry":constructors,"typeclasses":classes,"extra_vars":extra_vars}),
+        json!({"result":result,"fresh":if req.check_smt || req.check_horn{Value::Null}else{json!(fresh.count().to_string())},"registry":constructors,"typeclasses":classes,"extra_vars":extra_vars}),
     )
 }

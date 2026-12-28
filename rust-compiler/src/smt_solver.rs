@@ -1,5 +1,5 @@
 //! Native Z3 discharge for concrete, opaque and exact datatype carriers.
-//! This remains a partial verifier: Horn assignments are not guessed.
+//! This is the SMT layer; whole-constraint Horn assignments are solved separately.
 //! Abstract sets use the source macro; guarded reflection uses actual
 //! solver decisions, and unsupported paths remain unproved.
 use crate::{

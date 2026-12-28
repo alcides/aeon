@@ -1194,3 +1194,38 @@ actual deep imported definition spine (the default main stack overflowed).
 Production stack-safe traversal remains an end-to-end hardening item. Native
 PATH-absent smoke tests verify the pinned library version and SAT
 counterexample, with no dynamic libz3 dependency.
+
+## Whole-constraint Horn verification seam
+
+The independent comparison now also runs the actual source
+`aeon.verification.horn` candidate generation, global assignment and
+verification against the native predicate-abstraction implementation. Compare
+initial and weakened candidate ASTs (including name IDs, literal values and
+application arity, omitting candidate locations and comparing unordered candidate
+membership (the source extra-atom set has no stable order)), and the actual final proof verdict.
+The normalized comparison does not conflate an inferred predicate with a proof.
+The typed product retains the source prelude, concrete slot constants, typed
+custom measure applications, logical predicate declarations, and scoped
+qualifier adaptation. First occurrence controls a hole's vocabulary; all
+occurrences receive the same solution. The true-assignment shortcut checks the
+entire unchanged obligation after substitution, including explicit contracts.
+Independent invalid obligations cannot be repaired by unrelated holes.
+Every Horn-head clause is checked again after weakening; only then verify the
+remaining consumers using that same assignment. No per-diagnostic solution,
+no local premise invented from an unknown, no success from unsupported or
+unknown SMT results. A bounded non-progressing or exhausted inference is
+explicitly not proved. The source Boolean solve interface can collapse
+inconclusive results to rejection or throw; native retains distinct statuses,
+and does not reproduce an infinite unchanged-assignment loop.
+The source qualifier enumeration and its existing abstractions are preserved
+rather than treated as general-purpose CHC solving or a claim of completeness.
+
+Connected verification now accepts the original eight-player Horn tournament
+with winner > 0 and rejects the exact winner > 10 mutation. The five previously
+Horn-blocked imported List programs (unrefined construction, Int and Bool
+length one, and their wrong lengths) reach actual native Horn+SMT: three
+valid, two invalid. This connection is the pure frontend/core-check/entailment
+seam, not the complete precondition/evaluation/ownership/proof/artifact
+driver. Native PATH-absent smoke runs all seven. Auxiliary recursor
+reachability, checking every required driver phase, synthesizing unknown
+programs, and full runtime/CLI/LSP verification remain separate gates.

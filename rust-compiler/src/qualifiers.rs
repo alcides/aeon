@@ -20,13 +20,16 @@ type Result<T> = std::result::Result<T, QualifierError>;
 /// full application arity. The legacy prefix comparator is inconsistent with
 /// the Python application's hash; it is not safe as a Rust set key.
 #[derive(Eq, PartialEq, Hash)]
-enum Key {
+pub(crate) enum Key {
     Scalar(Literal),
     Nan(usize),
     Var(Name),
     Horn(Name),
     App(Name, Vec<Key>),
     Unliquefiable,
+}
+pub(crate) fn candidate_key(atom: &Liquid) -> Result<Key> {
+    Collector::new().key(atom, 0)
 }
 struct Collector {
     seen: HashSet<Key>,

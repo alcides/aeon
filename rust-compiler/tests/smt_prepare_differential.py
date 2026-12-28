@@ -6,6 +6,7 @@ copies the flatten logic and never claims these clauses have been proved.
 """
 
 import itertools
+import json
 from unittest.mock import patch
 import random
 
@@ -80,6 +81,19 @@ def flatten_at(c, ctx, phase):
     return records
 
 
+def horn_candidate_wire(term):
+    """Compare complete logical ASTs, ignoring only source location."""
+
+    def strip_locs(v):
+        if isinstance(v, dict):
+            return {k: strip_locs(x) for k, x in v.items() if k != "loc"}
+        if isinstance(v, list):
+            return [strip_locs(x) for x in v]
+        return v
+
+    return strip_locs(encode("liquid", term))
+
+
 def oracle(r):
     r = r["request"]
     a = r["action"]
@@ -126,6 +140,40 @@ def oracle(r):
                         }
                     }
                 }
+
+            if a["kind"] == "horn":
+                from aeon.verification import horn as H
+                from core_typing_differential import ctx as typing_context
+                import z3
+
+                c = dec_c(a["vc"])
+                tc = None if a["entries"] is None else typing_context(a["entries"])
+                atoms = None if a["atoms"] is None else frozenset(decode("liquids", a["atoms"]))
+                try:
+                    if a["initial"]:
+                        assignment = H.build_initial_assignment(c, tc, atoms)
+                        status = "initial"
+                    else:
+                        assignment = H.horn_assignment(c, tc, atoms)
+                        status = "valid" if H.solve(c, tc, atoms) else "invalid"
+                    result = {
+                        "assignment": [
+                            [
+                                encode("name", n),
+                                sorted(
+                                    (horn_candidate_wire(q) for q in qs),
+                                    key=lambda v: json.dumps(
+                                        v, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                                    ),
+                                ),
+                            ]
+                            for n, qs in assignment.items()
+                        ],
+                        "status": status,
+                    }
+                except (z3.Z3Exception, AssertionError, KeyError, TypeError, ValueError, AttributeError):
+                    result = {"assignment": [], "status": "unsupported"}
+                return {"result": {"value": result}}
 
             if a["kind"] == "verify":
                 return {"result": {"value": {"status": source_verdict(dec_c(a["vc"]), ctx, a["timeout_ms"])}}}
@@ -665,7 +713,7 @@ def validity_cases():
         yield verify(l, vc=V.Conjunction(c0, c0))
 
 
-def connected_smt(ctx, term):
+def connected_smt(ctx, term, horn=False):
     from aeon.typechecking import typeinfer as P
     from aeon.typechecking.entailment import entailment_context
     from aeon.core import terms as T
@@ -704,6 +752,15 @@ def connected_smt(ctx, term):
         projected = entailment_context(ctx, vc)
     except (AssertionError, ValueError) as e:
         return {"stage": "projection", "result": {"error": type(e).__name__}}
+    if horn:
+        from aeon.verification import horn as H
+        import z3
+
+        try:
+            status = "valid" if H.solve(projected, typing_ctx=ctx) else "invalid"
+        except (z3.Z3Exception, AssertionError, KeyError, TypeError, ValueError, AttributeError):
+            status = "unsupported"
+        return {"stage": "native_horn", "status": status}
     return {"stage": "native_smt", "status": source_verdict(projected)}
 
 
@@ -1492,3 +1549,138 @@ def main (_:Int) : Int := 0;""",
                 "wellformed": False,
             },
         }
+
+
+def horn_cases():
+    """Exercise exact source vocabulary and a globally shared assignment."""
+    from core_typing_differential import var_entry
+
+    x, y = n("x", 80), n("y", 81)
+    p, f, k, j = n("p", 82), n("measure", 83), n("k", 84), n("j", 85)
+    xv, yv = L.LiquidVar(x), L.LiquidVar(y)
+    i, b, r = Y.t_int, Y.t_bool, Y.t_float
+
+    def hole(name, *slots):
+        return Y.LiquidHornApplication(name, list(slots))
+
+    def goal(l):
+        return V.LiquidConstraint(l)
+
+    def invoke(c, entries=None, atoms=(), initial=True):
+        return req(
+            "horn",
+            vc=enc_c(c),
+            entries=entries,
+            atoms=None if atoms is None else encode("liquids", atoms),
+            initial=initial,
+        )
+
+    def imp(name, ty, predicate, body):
+        return V.Implication(name, ty, predicate, body)
+
+    def conjunction(*cs):
+        return itertools.accumulate(cs, V.Conjunction)
+
+    def both(*cs):
+        return list(conjunction(*cs))[-1]
+
+    def hf(h, v, ty=i):
+        return hole(h, (v, ty))
+
+    # Actual source vocabulary, including ordered typed products, abstract
+    # types, literal slots, repeated argument names and adapted user atoms.
+    sets = [Y.t_set, Y.TypeConstructor(n("Set", 0), [i]), Y.TypeConstructor(n("Token", 0))]
+    types = [i, b, r, Y.t_string, Y.TypeVar(n("a", 91)), *sets]
+    for ty in types:
+        for slots in [
+            [],
+            [(xv, ty)],
+            [(xv, ty), (yv, i)],
+            [(xv, ty), (xv, ty)],
+            *([[(lit(0), ty)]] if ty == i else []),
+        ]:
+            c = goal(hole(k, *slots))
+            yield invoke(c)
+            yield invoke(c, atoms=[app(">=", xv, lit(7)), app("==", xv, yv), app("!=", xv, lit(0)), lit(True)])
+
+    pred_ty = Y.AbstractionType(x, i, b)
+    meas_ty = Y.AbstractionType(x, i, i)
+    h = goal(hf(k, xv))
+    for category in ["variable", "uninterpreted", "refinement"]:
+        entries = [var_entry(p, pred_ty, category), var_entry(f, meas_ty, category)]
+        for slots in [[(xv, i)], [(xv, i), (yv, b)], [(xv, r), (yv, i)]]:
+            c = goal(hole(k, *slots))
+            yield invoke(c, entries, [app("==", app("measure", xv), yv), app(">", xv, lit(4)), L.LiquidApp(p, [xv])])
+    outside = goal(hf(j, xv))
+    for c in [
+        V.UninterpretedFunctionDeclaration(p, pred_ty, h, is_refinement=True),
+        V.UninterpretedFunctionDeclaration(p, pred_ty, h),
+        V.ReflectedFunctionDeclaration(p, pred_ty, (x,), lit(True), h),
+    ]:
+        yield invoke(both(c, outside))
+        # Same unknown seen in two scopes: the first occurrence controls the vocabulary.
+        yield invoke(both(c, h))
+        yield invoke(both(h, c))
+    # One unknown receives one solution for both seed and consumers.
+    # Invalid side cannot be made valid by solving each consumer independently.
+    for seed in [0, 1, -1, 2]:
+        head = imp(x, i, app("==", xv, lit(seed)), goal(hf(k, xv)))
+        for op, value in [(">", 0), (">=", 0), ("==", seed), ("!=", seed)]:
+            use = imp(y, i, hf(k, yv), goal(app(op, yv, lit(value))))
+            c = both(head, use)
+            yield invoke(c, initial=False)
+            yield invoke(both(c, goal(lit(False))), initial=False)
+    yield invoke(imp(x, i, lit(True), goal(hf(k, xv))), initial=False)
+    yield invoke(both(imp(x, i, lit(True), goal(hf(k, xv))), imp(y, i, hf(k, yv), goal(lit(True)))), initial=False)
+    # Coupled unknowns: a second head must see the weakened first head.
+    seed = imp(x, i, app("==", xv, lit(0)), goal(hf(k, xv)))
+    link = imp(x, i, hf(k, xv), goal(hf(j, xv)))
+    for op in [">", ">=", "==", "!="]:
+        consumer = imp(y, i, hf(j, yv), goal(app(op, yv, lit(0))))
+        for c in [both(seed, link, consumer), both(link, seed, consumer)]:
+            yield invoke(c, initial=False)
+
+    # Explicit atoms from the source user's refinement can express bounds
+    # outside the built-in constant pool. An adapted atom that needs an
+    # out-of-scope variable must not become a new assumption.
+    for limit in [7, 42]:
+        seed = imp(x, i, app(">=", xv, lit(limit)), goal(hf(k, xv)))
+        consumer = imp(y, i, hf(k, yv), goal(app(">=", yv, lit(limit))))
+        for atoms in [[], [app(">=", xv, lit(limit))], [app(">=", xv, yv)]]:
+            yield invoke(both(seed, consumer), atoms=atoms, initial=False)
+
+    dataset = Y.TypeConstructor(n("Dataset", 0))
+    measure_ty = Y.AbstractionType(x, dataset, i)
+    m = L.LiquidApp(f, [xv])
+    h = goal(hole(k, (xv, dataset), (yv, i)))
+    for op in ["==", "!=", ">="]:
+        seed = imp(x, dataset, lit(True), imp(y, i, app("==", yv, m), h))
+        consumer = imp(x, dataset, lit(True), imp(y, i, hole(k, (xv, dataset), (yv, i)), goal(app(op, m, yv))))
+        c = V.UninterpretedFunctionDeclaration(f, measure_ty, both(seed, consumer))
+        yield invoke(c, [var_entry(f, measure_ty, "uninterpreted")], initial=False)
+
+
+def connected_horn_corpus():
+    from pathlib import Path
+    from desugar_differential import corpus as sources
+
+    prototype = next(iter(sources()))
+    root = Path(__file__).resolve().parents[2]
+    tournament = (root / "examples/verification/horn_tournament.ae").read_text()
+    for source in [tournament, tournament.replace("winner > 0", "winner > 10")]:
+        yield {
+            **prototype,
+            "request": {
+                **prototype["request"],
+                "source": source,
+                "package": str(root / "aeon"),
+                "bind_result": True,
+                "lower": True,
+                "check_horn": True,
+            },
+        }
+
+    for r in itertools.islice(connected_datatype_corpus(), 5):
+        r["request"]["check_smt"] = False
+        r["request"]["check_horn"] = True
+        yield r

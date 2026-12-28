@@ -23,6 +23,12 @@ enum Action {
         vc: Constraint,
         timeout_ms: u32,
     },
+    Horn {
+        vc: Constraint,
+        entries: Option<Vec<super::core_typing_probe::Entry>>,
+        atoms: Option<Vec<Liquid>>,
+        initial: bool,
+    },
     SolverVersion,
     ExpandSets {
         premise: Liquid,
@@ -73,6 +79,27 @@ enum Action {
 fn wire(c: Clause) -> Value {
     json!({"scope":c.scope.snapshot(),"premise":c.premise(),"conclusion":c.conclusion})
 }
+fn candidate_wire(l: &Liquid) -> Value {
+    fn strip_loc(v: &mut Value) {
+        match v {
+            Value::Object(m) => {
+                m.remove("loc");
+                for v in m.values_mut() {
+                    strip_loc(v);
+                }
+            }
+            Value::Array(a) => {
+                for v in a {
+                    strip_loc(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut v = json!(l);
+    strip_loc(&mut v);
+    v
+}
 pub fn run(req: Request) -> Value {
     let mut fresh = FreshCounter::default();
     let mut scope = req.scope.map(Scope::from_snapshot).unwrap_or_default();
@@ -87,6 +114,54 @@ pub fn run(req: Request) -> Value {
             // separately. Source validity's lazy early exit may also differ
             // in fresh allocation count from eager native preparation.
             return json!({"result":{"value":{"status":wire["status"]}}});
+        }
+        Action::Horn {
+            vc,
+            entries,
+            atoms,
+            initial,
+        } => {
+            use aeon_compiler::{core_typing::TypingContext, horn_solver};
+            let ctx = entries.map(|es| {
+                TypingContext::new(
+                    es.into_iter()
+                        .map(super::core_typing_probe::Entry::binder)
+                        .collect(),
+                )
+            });
+            let (assignment, status) = if initial {
+                match horn_solver::initial_assignment(
+                    &vc,
+                    ctx.as_ref(),
+                    atoms.as_deref().unwrap_or(&[]),
+                ) {
+                    Ok(a) => (a, "initial"),
+                    Err(_) => {
+                        return json!({"result":{"value":{"assignment":[],"status":"unsupported"}}});
+                    }
+                }
+            } else {
+                let (a, v) =
+                    horn_solver::solve(&vc, ctx.as_ref(), atoms.as_deref(), &mut fresh, reg, 1000);
+                (
+                    a,
+                    match v {
+                        aeon_compiler::smt_solver::Verdict::Valid => "valid",
+                        aeon_compiler::smt_solver::Verdict::Invalid { .. } => "invalid",
+                        aeon_compiler::smt_solver::Verdict::Unknown { .. } => "unknown",
+                        aeon_compiler::smt_solver::Verdict::Unsupported { .. } => "unsupported",
+                    },
+                )
+            };
+            let assignment = assignment
+                .into_iter()
+                .map(|(n, qs)| {
+                    let mut qs: Vec<_> = qs.iter().map(candidate_wire).collect();
+                    qs.sort_by_cached_key(Value::to_string);
+                    json!([n, qs])
+                })
+                .collect::<Vec<_>>();
+            return json!({"result":{"value":{"assignment":assignment,"status":status}}});
         }
         Action::SolverVersion => Ok(json!(aeon_compiler::smt_solver::solver_version())),
         Action::ExpandSets {
@@ -174,6 +249,7 @@ pub fn connected(
     term: &aeon_compiler::ast::Term,
     fresh: &mut FreshCounter,
     registry: &ConstructorRegistry,
+    horn: bool,
 ) -> Value {
     use aeon_compiler::{
         ast::{TypeNode, default_location},
@@ -270,6 +346,11 @@ pub fn connected(
         Ok(c) => c,
         Err(e) => return json!({"stage":"projection","result":super::core_typing_probe::error(e)}),
     };
+    if horn {
+        let (_, v) =
+            aeon_compiler::horn_solver::solve(&projected, Some(&ctx), None, fresh, registry, 1000);
+        return json!({"stage":"native_horn","status":json!(v)["status"]});
+    }
     let verdict =
         aeon_compiler::smt_solver::verify(&projected, Scope::default(), fresh, registry, 1000);
     json!({"stage":"native_smt","status":json!(verdict)["status"]})

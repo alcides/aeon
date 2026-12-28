@@ -253,6 +253,8 @@ def main():
         smt_prepare_differential.real_validity_cases(),
         smt_prepare_differential.datatype_validity_cases(),
         smt_prepare_differential.set_macro_cases(),
+        smt_prepare_differential.horn_cases(),
+        smt_prepare_differential.connected_horn_corpus(),
         smt_prepare_differential.connected_set_corpus(),
         smt_prepare_differential.connected_datatype_corpus(),
         smt_prepare_differential.connected_real_corpus(),

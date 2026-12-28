@@ -178,6 +178,7 @@ pub enum ConnectedStage {
     Linearity,
     Entailment,
     Smt,
+    Horn,
 }
 pub fn connected(
     ctx: &ElaborationScope,
@@ -221,12 +222,13 @@ pub fn connected(
         Ok(v) => v,
         Err(_) => return json!({"stage":"binding","result":err(LowerError::Binding)}),
     };
-    if matches!(stage, ConnectedStage::Smt) {
+    if matches!(stage, ConnectedStage::Smt | ConnectedStage::Horn) {
         return super::smt_prepare_probe::connected(
             bctx,
             &core_bind::populate_mutual_companions(&bt),
             l.fresh,
             registry,
+            matches!(stage, ConnectedStage::Horn),
         );
     }
     if matches!(stage, ConnectedStage::Entailment) {
