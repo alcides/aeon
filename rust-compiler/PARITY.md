@@ -707,3 +707,56 @@ It still deliberately does not check bodies, check source-level refinement
 call preconditions, execute closed predicates, discharge VCs, recognize
 trusted artifacts or evaluate programs. In particular a well-formed Bool
 predicate can be false; this is never evidence that its contract is proved.
+
+## Core verification-condition construction and subtyping
+
+Native verification conditions use typed immutable shared nodes for the six
+source variants: liquid, conjunction, implication, uninterpreted/reflected
+function declaration and type-variable declaration. Preserve source locations,
+predicate slots and the declaration's refinement flag. Structural equality is
+separate from the legacy comparison (including type/liquid comparator quirks
+and the declaration flag ignored by source equality). Literal true is the
+conjunction identity; a false conjunct is not silently discarded.
+
+Compare the exact source alpha key, including allocation order, branch-scope
+restoration, raw Horn representation, Unicode identifier classification and
+Python string escaping, and the source legacy variables_free_in projection.
+The source alpha key intentionally ignores some observable distinctions
+(e.g. quantity, refinement declaration flag, and most locations), and its
+existential fallback retains a dataclass representation. The free projection
+is not semantic free-variable analysis (source compares strings to Name and
+omits uninterpreted/type declarations). Neither of these legacy operations
+is sufficient as an independent proof/cache identity. A raw unresolved
+LiquidHole has process-address-dependent Python repr; native code rejects
+that key rather than fabricating a canonical proof key. Explicit depth/work
+limits return errors rather than successful checking.
+
+The dependent value substitution operations are distinct from type-variable
+substitution and from each other: matching refinement forall scopes differ,
+value/refinement binders shadow, the refined base remains outside its value
+binder, constructor predicate substitution avoids capture, and existential
+binder types are traversed until the matching binder. Nonliquefiable
+abstractions are left unchanged; unsupported implicit-refinement placeholders
+raise an error. Preserve actual source locations and multiplicity.
+
+Core subtyping constructs obligations, never solver outcomes: bare value
+types are wrapped with fresh singleton names, constructor argument covariance,
+invariant datatype predicate arguments (two directional implications after
+sort validation), erasure without reconstructing missing relations, dependent
+function argument contravariance/result covariance, borrow-vs-owner
+distinction, rigid polymorphic opening and arbitrary refinement predicate
+declaration. Existential-left binds implications in reverse order; source
+opaque right-existential behavior retains only the body, not a witness.
+Preserve declaration lowering including return-refinement erasure, trusted
+contract opt-in, first-order-only declarations, measure-specific polymorphic
+result rule, and reflection-domain signature without own postcondition.
+No unverified routine receives trust through this seam.
+
+The connected corpus reaches actual source programs, lowered bound contexts
+and lexical recursive signatures. Compare declaration constraints in an
+untrusted context plus reflexive signature subtyping obligations, raw VCs,
+fresh counts, exact legacy alpha keys and projected names. This is not
+synthesis/checking of term bodies, entailment, theorem discharge, ownership
+checking or source acceptance. The actual driver still requires precondition
+checks before refinement evaluation/folding; no proof or runtime result can
+be inferred from the shape of an obligation.

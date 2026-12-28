@@ -175,6 +175,7 @@ pub fn connected(
     classes: &Registry,
     registry: &ConstructorRegistry,
     wellformed: bool,
+    subtyping: bool,
 ) -> Value {
     let mut e = Elaborator::new(fresh);
     let scope = ElabScope::from_surface(ctx, &mut e.graph);
@@ -210,6 +211,14 @@ pub fn connected(
         Ok(v) => v,
         Err(_) => return json!({"stage":"binding","result":err(LowerError::Binding)}),
     };
+    if subtyping {
+        return super::subtyping_probe::connected(
+            bctx,
+            &core_bind::populate_mutual_companions(&bt),
+            l.fresh,
+            registry,
+        );
+    }
     if wellformed {
         return super::core_typing_probe::connected(
             bctx,

@@ -934,3 +934,69 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   Native source-to-well-formedness probe ran with Python absent from
   PATH, yielding 29 declaration checks, all well formed. This is not
   successful core body verification, SMT entailment or execution.
+
+## Checkpoint 18 — native verification conditions and core subtyping
+
+- `vcs.rs` ports every source constraint variant, full raw fields and
+  dedicated source equality (ignores the refinement declaration flag, respects
+  constraint locations), true-identity conjunction, the explicit constraint
+  stack and scoped alpha normalization. Python-compatible Unicode 15
+  printable/alphanumeric ranges are generated deterministically by
+  `tools/generate_vc_unicode.py` and checked in CI. The exact alpha-key
+  formatter preserves source scope allocation order, constructor predicate
+  parameters, Unicode string repr, raw Horn display and dataclass existential
+  fallback. Source key omits quantities/flags and most source locations:
+  it is not a structural proof cache key. The legacy free-name projection
+  deliberately preserves source str-vs-Name comparison and omissions.
+  An unresolved LiquidHole's process-specific source repr is rejected rather
+  than fabricated as a proof key.
+- `core_value_substitute.rs` ports direct liquid and term-derived dependent
+  substitution through the actual bound core types, not type-variable
+  substitution. Refined base is outside its value binder; predicate capture
+  avoidance freshens only the actual colliding parameters, existential
+  binder scopes stop at shadowing, and matching refinement forall sort
+  handling differs for the two operations. Preserve source locations and
+  multiplicities, nonliquid abstraction no-op, generic exception for
+  unsupported implicit-refinement placeholder.
+- `subtyping.rs` ports actual core subtyping and VC declaration generation.
+  Fresh singleton names, constructor argument covariance and invariant
+  datatype relation arguments (both directional implications, actual predicate
+  sort check, missing relations cannot be reconstructed), function domain
+  contravariance/dependent codomain covariance and borrow mismatch,
+  rigid forall opening and abstract predicate constraints, existential-left
+  assumptions and legacy opaque right-supertype behavior. First-order
+  declaration projection preserves parametric type constructors, omits
+  polymorphic bare type-variable results unless registered measures, and
+  erases untrusted function return contracts. Reflected signatures keep
+  domains without assuming own postconditions; keep-refinements is an
+  explicit caller input, not inferred trust.
+- Independent differential corpus compares exact raw VC, source equality,
+  alpha-key string, legacy free projection, type fields, outcomes and fresh
+  counter. 4,396 leaf/typed requests (4,240 values, 30 assertions, 126
+  unsupported replacement Exceptions) and 67 connected program requests:
+  actual lowered contexts and recursive declared signatures, with 32
+  successful constraint-construction results, 23 elaboration failures, eight
+  other preparation/parse results, two missing modules and two binding
+  failures. Source inputs include packaged libraries, explicit/captured
+  predicates, mutual recursion and refinement fixtures. The connected probe
+  generates untrusted declaration constraints and reflexive signature
+  subtyping obligations, not proof of bodies or successful verification.
+  JSON-lines transport splits at actual LF, not arbitrary Unicode line
+  separators inside JSON string values.
+- Verification: 111 native unit tests (10 new), Cargo build/fmt/Clippy;
+  145 focused source tests for subtyping, polymorphic soundness, constraint
+  simplification, existentials and preconditions, scoped borrowing, n-ary
+  and parametric refinements. Previous head Rust/Docs workflows passed;
+  separate Python application dependency failures remain. No Python
+  product changes. All three generation checks and pre-commit tracked below.
+- Next: actual core synthesis/check of term typing, selfification and
+  application/existential witnesses, refinement instantiation with explicit
+  predicates or Horn, then ownership and termination/reflection trust,
+  native SMT/Horn, proof completion and checked module linking. Respect
+  exact source driver precondition-before-folding, and never conflate
+  generation of constraints with successful entailment or execution.
+- Exact final corpus: **37,639 requests, zero mismatches** (3m46s).
+  All three generated table checks and repository pre-commit passed.
+  Native source-to-constraint probe with Python absent from PATH yielded
+  30 declaration constraints and four recursive signature subtyping
+  constructions. These are generated obligations, not proof outcomes.

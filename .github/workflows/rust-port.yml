@@ -34,6 +34,7 @@ jobs:
       - run: uv sync --frozen --extra tests --extra ml
       - run: .venv/bin/python rust-compiler/tools/generate_core_tables.py --check
       - run: .venv/bin/python rust-compiler/tools/generate_surface_tables.py --check
+      - run: .venv/bin/python rust-compiler/tools/generate_vc_unicode.py --check
       - run: rustup toolchain install 1.101.0 --profile minimal --component clippy --component rustfmt
       - working-directory: rust-compiler
         run: cargo +1.101.0 fmt --all -- --check

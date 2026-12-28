@@ -42,6 +42,8 @@ pub struct Request {
     lower: bool,
     #[serde(default)]
     wellformed: bool,
+    #[serde(default)]
+    subtyping: bool,
 }
 fn error(e: DesugarError) -> Value {
     match e {
@@ -185,6 +187,7 @@ pub fn run(req: Request) -> Result<Value, String> {
                 &classes,
                 &constructors,
                 req.wellformed,
+                req.subtyping,
             );
         }
         if req.elaborate {

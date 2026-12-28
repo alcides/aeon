@@ -43,6 +43,7 @@ import inference_differential  # noqa: E402
 import elaborate_term_differential  # noqa: E402
 import lowering_differential  # noqa: E402
 import core_typing_differential  # noqa: E402
+import subtyping_differential  # noqa: E402
 
 
 def kind(value):
@@ -62,6 +63,8 @@ def oracle(r):
         return decorator_differential.oracle(r)
     if op == "desugar_proofs":
         return desugar_proofs_differential.oracle(r)
+    if op == "subtyping":
+        return subtyping_differential.oracle(r)
     if op == "core_typing":
         return core_typing_differential.oracle(r)
     if op == "lowering":
@@ -222,6 +225,8 @@ def main():
         + list(lowering_differential.connected_corpus())
         + list(core_typing_differential.corpus())
         + list(core_typing_differential.connected_corpus())
+        + list(subtyping_differential.corpus())
+        + list(subtyping_differential.connected_corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],
@@ -233,7 +238,7 @@ def main():
         # not a per-program compiler or verification deadline.
         timeout=180,
     )
-    actual = [json.loads(line) for line in proc.stdout.splitlines()]
+    actual = [json.loads(line) for line in proc.stdout.rstrip("\n").split("\n")]
     if len(actual) != len(requests):
         raise AssertionError(f"Probe returned {len(actual)} responses for {len(requests)} requests")
     differences = []

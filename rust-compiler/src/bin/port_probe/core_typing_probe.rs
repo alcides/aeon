@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 #[derive(Deserialize)]
-struct Entry {
+pub(super) struct Entry {
     name: Name,
     data: Data,
 }
@@ -42,7 +42,7 @@ enum Data {
     },
 }
 impl Entry {
-    fn binder(self) -> Binder<Type> {
+    pub(super) fn binder(self) -> Binder<Type> {
         let data = match self.data {
             Data::Variable { ty } => BinderData::Variable(ty),
             Data::Uninterpreted { ty } => BinderData::Uninterpreted(ty),
@@ -124,16 +124,17 @@ enum Action {
         expected: Kind,
     },
 }
-fn error(e: TypingError) -> Value {
+pub(super) fn error(e: TypingError) -> Value {
     json!({"error":match e{
         TypingError::Assertion=>"AssertionError",
         TypingError::Value(_)=>"ValueError",
         TypingError::Liquid(_)=>"LiquidTypeCheckException",
         TypingError::Index=>"IndexError",
+        TypingError::UnableToLiquefy=>"Exception",
         TypingError::ResourceLimit=>"ResourceLimit",
     }})
 }
-fn value<T: serde::Serialize>(result: ct::Result<T>) -> Value {
+pub(super) fn value<T: serde::Serialize>(result: ct::Result<T>) -> Value {
     result.map(|v| json!({"value":v})).unwrap_or_else(error)
 }
 fn sorted<T: serde::Serialize>(items: impl IntoIterator<Item = T>) -> Vec<Value> {

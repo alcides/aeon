@@ -16,6 +16,7 @@ pub enum TypingError {
     Value(String),
     Liquid(String),
     Index,
+    UnableToLiquefy,
     ResourceLimit,
 }
 impl From<AstError> for TypingError {
