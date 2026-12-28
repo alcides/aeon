@@ -34,6 +34,9 @@ pub enum Step {
     FileImports {
         source: String,
     },
+    Inline {
+        source: String,
+    },
 }
 #[derive(Deserialize)]
 pub struct SourceRequest {
@@ -99,6 +102,7 @@ pub fn run(req: SourceRequest) -> Value {
     let mut fresh = FreshCounter::default();
     let mut parsed: Vec<Arc<aeon_compiler::surface_ast::Program>> = vec![];
     let mut out = vec![];
+    let mut registry = aeon_compiler::inductives::ConstructorRegistry::default();
     for step in req.steps {
         let result = match step {
             Step::Roots => s
@@ -145,6 +149,7 @@ pub fn run(req: SourceRequest) -> Value {
             }
             Step::NewSession => {
                 s = session();
+                registry.clear();
                 json!({"new_session":true})
             }
             Step::Collect { source } => {
@@ -154,6 +159,51 @@ pub fn run(req: SourceRequest) -> Value {
                         let (classes, instances) =
                             m::collect_imported_typeclasses(&p, &mut s, &mut fresh);
                         json!({"classes":classes,"instances":instances})
+                    }
+                    Err(e) => source_error(e, &source, &filename),
+                }
+            }
+            Step::Inline { source } => {
+                use aeon_compiler::inductives::InductiveError;
+                use aeon_compiler::source_imports::{self, InlineError};
+                let filename = s.cwd.join("Main.ae").to_string_lossy().to_string();
+                match parse_program(&source, &filename, &mut fresh) {
+                    Ok(p) => {
+                        let imports: Vec<_> = m::file_imports(&p).into_iter().cloned().collect();
+                        let mut seen = HashMap::new();
+                        let result = source_imports::handle_imports(
+                            &imports,
+                            &p.definitions,
+                            &p.type_decls,
+                            &mut s,
+                            &mut registry,
+                            &mut fresh,
+                            &mut seen,
+                        );
+                        let mut value = match result {
+                            Ok(p) => {
+                                json!({"definitions":p.definitions,"type_decls":p.type_decls,"inductives":p.inductive_decls,"qualified":p.qualified,"unqualified":p.unqualified})
+                            }
+                            Err(InlineError::Resolve(e)) => err(e),
+                            Err(InlineError::Resolution(e)) => {
+                                json!({"error":"NameResolutionError","message":e.message,"loc":e.loc})
+                            }
+                            Err(InlineError::Inductive(e)) => match e {
+                                InductiveError::TypeError(msg) => {
+                                    json!({"error":"TypeError","message":msg})
+                                }
+                                InductiveError::ValueError(msg) => {
+                                    json!({"error":"ValueError","message":msg})
+                                }
+                                InductiveError::KeyError(msg) => {
+                                    json!({"error":"KeyError","message":msg})
+                                }
+                                InductiveError::AssertionError => json!({"error":"AssertionError"}),
+                            },
+                        };
+                        value["seen"] = json!(seen);
+                        value["registry"] = json!(registry);
+                        value
                     }
                     Err(e) => source_error(e, &source, &filename),
                 }

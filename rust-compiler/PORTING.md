@@ -471,3 +471,60 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   imports/recursive body inlining, canonical declarations and full
   desugar/lowering/elaboration. Preserve actual compile_program pre-binding
   with expand_classes=False until imported classes have been gathered.
+
+## Checkpoint 9 — inductive expansion, structural induction, source inlining and spine construction
+
+- `inductives.rs`: all public source inductive rforall inference and
+  expansion operations, measure canonicalization, typed constructor metadata
+  registry, constructor/projection/measure/recursor definitions and predicate
+  parameter retention checks. Structural measure detection follows actual
+  declared equations (integer sums, direct recursive-field occurrence counts,
+  conjunction, either orientation, correct self binder), including the
+  existing Nat zero vs Tree leaf-one regression. Preserve source quirks in
+  generated fields and quantities (constructor vs recursor-handler metadata).
+  Registry replacement/clear behavior matches source metadata; actual SMT
+  cache clearing and recursive-function installation remain unported.
+- `induction.rs`: source proof-induction expansion over local/imported
+  datatypes, validate constructor and induction-hypothesis arity, synthesize
+  recursive calls and scoped let facts, preserve explicit metrics or add
+  structuralRank when the source has one. Preserve traversal into direct
+  term fields/match branches, exact ProofElaborationError location/message.
+  Does not itself check a theorem or termination.
+- `source_imports.rs`: source `handle_imports` over the real native source
+  session, inference/expansion, dependency-first inline order, module
+  prefixing, per-inductive public member aliases, local/import-shadowing and
+  visibility, preserved native-import definitions (not executed), selective
+  imports/open ambiguity, reexports, seen module state and constructor
+  scopes. Compare actual file resolution, registry, freshness and errors
+  against reference. Source traversal skips already-seen cycles; full
+  compile-cycle rejection, interface trust and compiled artifact lifecycle
+  remain separate.
+- `desugar_helpers.rs`: source main-tail selection, type-decl dedup by
+  arity, type-of-definition, actual unary Int recursive-call metric
+  inference, definition-to-SRec conversion and mutual companion signatures,
+  uninterpreted entries and source-order spine construction, pattern
+  lowering to generated recursors with declaration-order handlers. Source
+  unresolved matches/omitted handlers remain unresolved or explicit holes,
+  never a proof. These helpers are still isolated from the remaining
+  desugar stages; native strings in constructor/recursor AST nodes are
+  **not** executed by a Python runtime.
+- **771 added differential requests**: 437 inductive/proof requests
+  (443 phase traces), 12 new filesystem source-inline traces
+  (48 inline operations; repeated cache clears and independent sessions),
+  and 322 pure signature/spine/match helper requests. New registry lifetime
+  comparison snapshots the actual Python mutable state at each observation
+  (rather than inadvertently retaining later dict edits). Aggregate
+  **23,530 differential requests, zero mismatches** in the complete run.
+  Cargo build,
+  formatter, Clippy, 51 Rust unit tests and 63 focused existing Python tests
+  passed (inductive/measure, imports, recursion/termination, list induction,
+  indexed relation contracts). Previous checkpoint Rust and Docs workflows
+  passed; Python workflow still fails separately. No end-to-end Rust
+  compilation or checked theorem claim.
+- Next: migrate remaining pure desugaring stages: concrete type
+  canonicalization and scope replacement, bare parametric types and
+  implicit forall/rforall introduction, refinement-library inline and
+  reflection markers, tactic/metadata/decorator queues and provider hoisting.
+  Then integrate actual module context and full desugar orchestration with
+  pre-binding and imported typeclasses in the reference order; elaborate,
+  lower, typecheck/verify and link. Maintain native-only runtime end state.

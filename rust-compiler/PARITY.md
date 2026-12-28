@@ -302,3 +302,52 @@ trusted CompiledUnits; actual interface exports, source-cache invalidation,
 artifact hashing/serialization, checking and full linked execution remain
 required. Immutable AST name identity and context instance-list aliasing
 beyond tested scopes remain open.
+
+## Inductive expansion, structural induction, source inlining and spine seams
+
+Compare independently parsed programs passed through the exact reference
+phase order selected by a test (pre-binding without class expansion,
+class expansion where requested, inductive rforall inference, inductive
+expansion, or induction before binding). Observe every generated type
+declaration, constructor/projection/measure/recursor definition, source
+location, arity, quantity, instance flag, predicate parameter, name/ID,
+and the fresh-name counter. Compare the actual five constructor registry
+maps (ordered constructor groups, type parameter counts, field skeletons,
+all measures, structural measures) and class/instance registry state,
+including partial state after failures, repeated registration, and clear.
+This is constructor metadata, not trusted solver evidence. A measure
+is marked structural only on the source's exact constructor equations:
+direct recursive fields with correct multiplicities and constant zero/one,
+arbitrary-precision integer sums, either equation orientation, conjunction
+search, binder identity and canonical measure spelling. A misleading
+measure name or nonstructural contract never manufactures a recursive
+cardinality fact. Clearing native metadata does not yet cover the
+reference's SMT cache reset side effect, since verification is not ported.
+
+Compare induction expansion into real recursive calls, let-bound induction
+hypotheses and matches, field/hypothesis arity and constructor selection
+(local declaration wins over import), and structuralRank metric synthesis
+only when no explicit metric exists. Match exact ProofElaborationError
+message and source span. This phase rewrites proof AST, it does not prove
+termination or a theorem. The native source-import inlining seam observes
+actual filesystem parse/cache state, reverse import order, dependency-first
+definition order (including a diamond), prefixed definitions and
+constructor/measure aliases, lexical resolution, public/explicit exports,
+reexports, duplicate/aliased imports and ambiguity state, source registry
+state, fresh counter and seen module scopes. Missing/syntax/name-resolution
+errors stay errors; a dependency's parsed or inlined AST is not a trusted
+module. Preserve source-specific scope and metadata quirks rather than
+altering behavior during the port.
+
+Compare isolated definition signature construction, unary Int recursion
+metric inference, main tail/hole selection, type-declaration deduplication,
+mutual companion signatures, uninterpreted signature context insertion and
+nested SRec spines. Match lowering chooses the source's qualified or first
+compatible inductive, produces handlers in declaration order, preserves
+scope metadata and leaves unresolved matches or missing-case holes for a
+later checker. It does not claim exhaustive matching, successful synthesis
+or validation. Imperfect metadata propagation and Python-only native
+expression strings are preserved at this AST stage solely for parity;
+native evaluation/code generation must implement verified semantics
+without running hidden Python. No full desugaring integration, subtype
+verification, reflection, solver, checked artifact or execution claim.

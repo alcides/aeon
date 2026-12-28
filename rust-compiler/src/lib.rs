@@ -39,3 +39,11 @@ pub mod module_resolution;
 pub mod lifting;
 
 pub mod import_interfaces;
+
+pub mod inductives;
+
+pub mod induction;
+
+pub mod source_imports;
+
+pub mod desugar_helpers;

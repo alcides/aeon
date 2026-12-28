@@ -5,6 +5,10 @@ mod ast_probe;
 mod context_bind_probe;
 #[path = "port_probe/context_probe.rs"]
 mod context_probe;
+#[path = "port_probe/desugar_helpers_probe.rs"]
+mod desugar_helpers_probe;
+#[path = "port_probe/inductive_probe.rs"]
+mod inductive_probe;
 #[path = "port_probe/interfaces_probe.rs"]
 mod interfaces_probe;
 #[path = "port_probe/module_probe.rs"]
@@ -49,6 +53,12 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    DesugarHelpers {
+        request: desugar_helpers_probe::Request,
+    },
+    InductivePipeline {
+        steps: Vec<inductive_probe::Step>,
+    },
     ImportInterfaces {
         request: interfaces_probe::Request,
     },
@@ -175,6 +185,8 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::DesugarHelpers { request } => desugar_helpers_probe::run(request),
+        Request::InductivePipeline { steps } => inductive_probe::run(steps),
         Request::ImportInterfaces { request } => interfaces_probe::run(request)?,
         Request::ResolveNames { request } => name_resolution_probe::run(request),
         Request::SourceSession { request } => module_probe::run(request),

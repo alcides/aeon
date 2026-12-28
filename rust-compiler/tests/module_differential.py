@@ -5,6 +5,8 @@ results. Overrides and parse caches are compilation-local on each side.
 """
 
 from pathlib import Path
+from copy import deepcopy
+from dataclasses import fields
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -16,11 +18,12 @@ from aeon.compilation import resolve
 from aeon.compilation.session import CompilationSession, CompilationOptions
 from aeon.compilation.compile import _file_imports
 from aeon.compilation.link import collect_dependency_units
-from aeon.sugar.desugar import collect_imported_typeclasses
+from aeon.sugar.desugar import collect_imported_typeclasses, handle_imports
+from aeon.verification.constructor_registry import ConstructorRegistry
 from aeon.sugar.parser import parse_main_program
 from aeon.sugar.program import ImportAe
 from aeon.utils.name import fresh_counter
-from aeon.errors import AeonError, ModuleNotFoundAeonError
+from aeon.errors import AeonError, ModuleNotFoundAeonError, NameResolutionError
 from aeon.utils.location import FileLocation
 from lark.exceptions import UnexpectedCharacters, UnexpectedToken, VisitError
 from surface_ast_differential import encode
@@ -51,6 +54,11 @@ def fixture():
         "project/Shared.ae": "inductive Shared | mk (value:Int) : Shared\ndef value(s:Shared):Int := match s with | Shared.mk n => n;\nclass Eq (a:B) where eq:(x:a)->(y:a)->Bool;",
         "project/Consumer.ae": "import Shared; def identity(s:Shared):Shared := s; instance : Eq Int where eq x y := true;",
         "project/Other.ae": "import Shared; def increment(n:Int):Int := n + 1;",
+        "project/Exported.ae": "import Shared;\ninductive T | mk:T\nprivate def hidden:Int:=1; def f:Int:=hidden; def g:Int:=2;\nexport (f,mk); export Shared (value);",
+        "project/ConflictA.ae": "def f:Int:=1;",
+        "project/ConflictB.ae": "def f:Int:=2;",
+        "project/BadScope.ae": "import Shared; def x:Int:=Shared.not_found;",
+        "project/Native.ae": 'def load:Unit:=native_import "math"; def f:Int:=1;',
         "project/Shadow.ae": "def selected:Int:=1;",
         "project/libraries/Shadow.ae": "def selected:Int:=2;",
         "installed/aeon/libraries/Shadow.ae": "def selected:Int:=3;",
@@ -174,6 +182,42 @@ def oracle(req):
                             result = {"clear": True}
                         elif kind == "new_session":
                             result = {"new_session": True}
+                        elif kind == "inline":
+                            p = parse_main_program(op["source"], filename=str(Path.cwd() / "Main.ae"))
+                            seen = {}
+                            try:
+                                defs, tds, inds, q, u = handle_imports(
+                                    _file_imports(p), p.definitions, p.type_decls, seen
+                                )
+                                result = {
+                                    "definitions": encode(defs),
+                                    "type_decls": encode(tds),
+                                    "inductives": encode(inds),
+                                    "qualified": encode(q),
+                                    "unqualified": encode(u),
+                                }
+                            except NameResolutionError as e:
+                                result = {
+                                    "error": "NameResolutionError",
+                                    "message": str(e),
+                                    "loc": encode(e.position()),
+                                }
+                            except ModuleNotFoundAeonError as e:
+                                result = {
+                                    "error": "ModuleNotFoundAeonError",
+                                    "message": str(e),
+                                    "loc": encode(e.position()),
+                                    "containers": [str(p) for p in e.possible_containers],
+                                }
+                            except (UnexpectedToken, UnexpectedCharacters, VisitError, AeonError) as e:
+                                result = parse_error(e)
+                            except (TypeError, ValueError, KeyError) as e:
+                                result = {"error": type(e).__name__, "message": str(e)}
+                            except AssertionError:
+                                result = {"error": "AssertionError"}
+                            result["seen"] = {k: encode(v) for k, v in seen.items()}
+                            registry = session.state(ConstructorRegistry)
+                            result["registry"] = {f.name: deepcopy(getattr(registry, f.name)) for f in fields(registry)}
                         elif kind in ("collect", "file_imports"):
                             p = parse_main_program(op["source"], filename=str(Path.cwd() / "Main.ae"))
                             if kind == "collect":
@@ -359,6 +403,30 @@ def corpus():
                 step("collect", source=src),
                 step("new_session"),
                 step("collect", source=src),
+            ]
+        )
+    for source in (
+        "import Consumer; import Other; def main:Int:=1;",
+        "import Other; import Shared; import Consumer; def main:Int:=1;",
+        "import Shared as S; import Shared as S2; open Shared; def main:Int:=1;",
+        "import Nested.Leaf; import NestedAlias.Leaf; def main:Int:=1;",
+        "open ConflictA; open ConflictB; def main:Int:=f;",
+        "import Exported; def main:Int:=1;",
+        "import Native; def main:Int:=1;",
+        "import Missing; def main:Int:=1;",
+        "import Bad; def main:Int:=1;",
+        "import BadScope; def main:Int:=1;",
+        "import CycleA; def main:Int:=1;",
+        "open Shared; import Other; inductive Shared | mk : Shared\ndef main:Int:=1;",
+    ):
+        yield req(
+            [
+                step("inline", source=source),
+                step("inline", source=source),
+                step("clear"),
+                step("inline", source=source),
+                step("new_session"),
+                step("inline", source=source),
             ]
         )
     for seed in range(90):

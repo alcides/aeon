@@ -32,6 +32,8 @@ import surface_ops_differential  # noqa: E402
 import module_differential  # noqa: E402
 import name_resolution_differential  # noqa: E402
 import interfaces_differential  # noqa: E402
+import inductive_differential  # noqa: E402
+import desugar_helpers_differential  # noqa: E402
 
 
 def kind(value):
@@ -45,6 +47,10 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "desugar_helpers":
+        return desugar_helpers_differential.oracle(r)
+    if op == "inductive_pipeline":
+        return inductive_differential.oracle(r)
     if op == "import_interfaces":
         return interfaces_differential.oracle(r)
     if op == "resolve_names":
@@ -174,6 +180,8 @@ def main():
         + list(module_differential.corpus())
         + list(name_resolution_differential.corpus())
         + list(interfaces_differential.corpus())
+        + list(inductive_differential.corpus())
+        + list(desugar_helpers_differential.corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],
