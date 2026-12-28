@@ -396,3 +396,64 @@ only tactic scripts; arbitrary decorator metadata/queue composition and
 execution are still pending. Proof holes remain holes, not evidence. These
 passes are staged components; whole-program desugaring and verification are
 not yet available natively.
+
+## Surface decorators, display metadata and dependency ordering
+
+Compare independent source parsing and binding, then actual sugar decorator
+application, late tactic lowering and core queue collection. Preserve every
+registered sugar/core name, strict unknown-name and invalid-contract errors
+with source locations, IDE prefix/arity deferral, core-before-deferred
+ordering, argument validation and helper order (all primaries first, then
+helpers). The typed metadata carries documentation, hard bounds, recursion,
+property samples, error/cluster expressions, goals, examples, numeric
+training rows, legacy scalar/list I/O and registered constructor trees,
+parameter names, misses and tactic scripts. Goals retain their direction,
+length and kind; a `require` goal has zero length and a generated violation
+helper, not an already-satisfied contract. Preserve scalar representations
+including arbitrary integers, exact float bits and Boolean distinctions.
+Compare the full AST and metadata after each phase, including freshly
+allocated helper names and the pending core queue; metadata is not proof,
+execution, evaluation or authorization to emit LLVM/GPU code. The function
+metadata records are typed; the harness compares field membership/values,
+not the incidental iteration order of keys inside a metadata record.
+
+CSV comparison includes actual authorized fixture files and inline text,
+non-strict comma/quote handling (quoted newline, CRLF versus inline CR,
+escaped quotes, empty cells/rows, malformed records), declared scalar types,
+Unicode decimal digits, numeric/Boolean parsing, exact numeric-vs-categorical
+loss, and the same column/row error categories and messages. The native
+expander takes an explicit file-reading capability from its caller rather
+than using hidden ambient file/service access. It does not evaluate arbitrary
+expressions in examples or data. Complete platform-specific I/O diagnostics,
+rare Python repr Unicode categories and resource boundary cases remain open.
+
+Native `@example` text uses the surface expression/type printer with
+precedence, infix Unicode spelling, width-sensitive document layout,
+display-only beta/conditional normalization, unused-name handling and typed
+annotations. Compare independent actual source and typed terms, including
+nested groups past the 120-column layout width. The printer's local caches
+avoid repeated traversal of the same document choices. Display-only
+normalization has bounded work; whole-program AST formatting, the source
+recursor-schema restoration pass (including already-linked Core schemas and
+its fresh-name effects), and fallback induction dataclass repr are still
+pending. No compiler transformation or verification depends on display
+simplification.
+
+Compare native provider hoisting with Python's real symbol table and source
+hoister on the same strings and parsed programs, both before and after the
+stable native-import partition. The pinned RustPython parser is used only
+as an expression syntax parser (no interpreter/VM or imports). Global-name
+analysis observes lambda/default lexical scopes, comprehensions including
+Python 3.12's module-level inlined iteration names versus generator-local
+names, walrus scope/error rules, calls, subscripts, f-string expressions and
+Unicode 15.0 NFKC identifier normalization. Compare actual native expression
+strings from the repository's libraries/syntax examples and adversarial
+fixtures. A failed parse/scope analysis leaves the native diagnostic to a
+later compiler stage just as the reference hoister ignores syntax errors.
+There is no claim of complete Python 3.12 syntax or runtime compatibility;
+new syntax not accepted by the pinned parser and resource limits must be
+resolved before enabling native expression execution. No Python source is
+executed in Rust. Name collection over all relevant definition/term/type
+fields and dependency-first stable traversal preserve cycles, exact symbol
+identity and last-by-name lookup behavior; hoisted definitions are not
+checked or trusted. Native module/compiler orchestration still pending.

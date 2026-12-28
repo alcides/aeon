@@ -5,6 +5,8 @@ mod ast_probe;
 mod context_bind_probe;
 #[path = "port_probe/context_probe.rs"]
 mod context_probe;
+#[path = "port_probe/decorator_probe.rs"]
+mod decorator_probe;
 #[path = "port_probe/desugar_helpers_probe.rs"]
 mod desugar_helpers_probe;
 #[path = "port_probe/desugar_proofs_probe.rs"]
@@ -21,6 +23,8 @@ mod module_probe;
 mod name_graph;
 #[path = "port_probe/name_resolution_probe.rs"]
 mod name_resolution_probe;
+#[path = "port_probe/provider_probe.rs"]
+mod provider_probe;
 #[path = "port_probe/surface_ops_probe.rs"]
 mod surface_ops_probe;
 
@@ -57,6 +61,12 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    ProviderHoist {
+        request: provider_probe::Request,
+    },
+    Decorators {
+        request: decorator_probe::Request,
+    },
     DesugarProofs {
         request: desugar_proofs_probe::Request,
     },
@@ -195,6 +205,8 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::ProviderHoist { request } => provider_probe::run(request),
+        Request::Decorators { request } => decorator_probe::run(request),
         Request::DesugarProofs { request } => desugar_proofs_probe::run(request),
         Request::DesugarTypes { request } => desugar_types_probe::run(request),
         Request::DesugarHelpers { request } => desugar_helpers_probe::run(request),

@@ -51,3 +51,9 @@ pub mod desugar_helpers;
 pub mod desugar_types;
 
 pub mod desugar_proofs;
+
+pub mod surface_pretty;
+
+pub mod decorators;
+
+pub mod provider_hoist;

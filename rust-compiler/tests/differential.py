@@ -36,6 +36,8 @@ import inductive_differential  # noqa: E402
 import desugar_helpers_differential  # noqa: E402
 import desugar_types_differential  # noqa: E402
 import desugar_proofs_differential  # noqa: E402
+import decorator_differential  # noqa: E402
+import provider_differential  # noqa: E402
 
 
 def kind(value):
@@ -49,6 +51,10 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "provider_hoist":
+        return provider_differential.oracle(r)
+    if op == "decorators":
+        return decorator_differential.oracle(r)
     if op == "desugar_proofs":
         return desugar_proofs_differential.oracle(r)
     if op == "desugar_types":
@@ -190,6 +196,8 @@ def main():
         + list(desugar_helpers_differential.corpus())
         + list(desugar_types_differential.corpus())
         + list(desugar_proofs_differential.corpus())
+        + list(decorator_differential.corpus())
+        + list(provider_differential.corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],

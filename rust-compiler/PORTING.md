@@ -571,3 +571,55 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   preparation also ran with no Python on PATH. Previous head's Rust and
   Docs CI passed; the separate full Python workflow still failed. New CI
   pending. Not an end-to-end checked compiler yet.
+
+### Checkpoint 11 — surface decorators, display preparation and provider hoisting
+
+- `decorators.rs`: typed function metadata, goal and ground I/O values,
+  registry and arity/prefix splitting, every registered sugar decorator
+  (`bounded_cnf`, optimization and multi-objective helpers, `require`,
+  recursion/error/cluster/property, documentation, examples, CSV), and
+  ordered primary/helper definitions. Preserve numeric training extraction
+  only for the source's supported patterns, legacy list values vs registered
+  fully applied constructor trees, and runtime targets independently of
+  fitness. CSV text parsing has an explicit caller-supplied file reader,
+  Unicode 15.0 numeric digits, row width/types, quote/newline handling,
+  exact numeric or categorical error AST. Merge tactic metadata with other
+  function metadata. Collect core-phase decorator queue, do not run it.
+- `surface_pretty.rs`: native expression/type display and memoized doc
+  algebra, precedence/associativity, Unicode operator spelling, source
+  width/indent rules, display-only normalization and unused binders. Example
+  text and typed metadata compared with the source printer. Recursor-schema
+  display restoration and complete whole-program formatter/fallback repr
+  remain pending; nothing here counts as a proof or optimization.
+- `provider_hoist.rs`: stable native-import partition and native dependency
+  collection in bodies/signatures including lexical native-expression
+  globals. Pin RustPython parser 0.4.0 with `num-bigint` (syntax only, no
+  interpreter), Unicode normalization 0.1.22 (Unicode 15.0). Compare actual
+  CPython 3.12 symtable projection including nested lambda/comprehension,
+  inline versus generator locals, normalized identifiers and malformed
+  scope/syntax. Real provider ordering including class/inductive expansion,
+  exact Name references and source-order dependency traversal. Unsupported
+  native syntax and eventual native body execution remain open; the source
+  hoister's skipped invalid expressions are not accepted as checked code.
+- New differential probes use actual reference decorators, printer and
+  symtable, source AST and temporary CSV fixture files. No native expression,
+  property, fitness objective, core hook or tactic is evaluated by the probes.
+- Next: actual native desugaring orchestration (source-session imports,
+  pre-bound program and imported typeclasses, constructor maps and names,
+  decorators, metadata, mutual restoration, canonical contexts and spine)
+  then module-interface path. Native elaboration, lowering, verifier,
+  checked artifact/linking, execution, synthesis and public interfaces still
+  pending. Python stays the compiler of record.
+- Verification: **1,708 added differential requests** (647 decorator/pretty
+  requests, 1,061 native lexical/provider-order requests). Decorator corpus:
+  429 successful expansion requests, 87 decorator/data/syntax error requests,
+  129 successful term/type display requests and two parse errors. 1,288
+  decorator phase outputs. Native lexical corpus: 941 successfully analyzed
+  expressions and ten source syntax/scope failures; 110 complete provider
+  order requests, including actual class/inductive expansions. Aggregate
+  **26,279 requests, zero mismatches**. 70 native unit tests; 54 focused
+  existing Python tests (CSV, decorator phases/incremental, docs, examples,
+  minimize and pretty printing; three synthesis-heavy tests deselected),
+  Cargo build/fmt/Clippy and repository pre-commit passed. Native lexical
+  and decorator probe ran with no Python on PATH. Previous head Rust and Docs
+  CI passed; separate Python workflow still failed. New CI pending.

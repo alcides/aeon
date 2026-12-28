@@ -7,8 +7,10 @@ license = "MIT"
 
 [dependencies]
 num-bigint = "0.4"
+rustpython-parser = { version = "=0.4.0", default-features = false, features = ["num-bigint"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+unicode-normalization = "=0.1.22"
 unicode_names2 = "=1.1.0" # Python 3.12 reference uses Unicode 15.0
 
 [[bin]]
