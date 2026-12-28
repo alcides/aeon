@@ -23,3 +23,11 @@ pub mod surface_bind;
 pub mod core_bind;
 
 pub mod bindings;
+
+pub mod surface_analysis;
+
+pub mod typeclasses;
+
+pub mod surface_substitute;
+
+pub mod surface_equality;

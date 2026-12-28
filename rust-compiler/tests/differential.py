@@ -27,6 +27,8 @@ import surface_differential  # noqa: E402
 import surface_ast_differential  # noqa: E402
 import binding_differential  # noqa: E402
 import context_differential  # noqa: E402
+import typeclass_differential  # noqa: E402
+import surface_ops_differential  # noqa: E402
 
 
 def kind(value):
@@ -40,6 +42,8 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "surface_ops":
+        return surface_ops_differential.oracle(r)
     if op == "bind_context":
         return context_differential.bind_oracle(r)
     if op == "binding_context":
@@ -156,6 +160,8 @@ def main():
         + list(binding_differential.corpus())
         + list(context_differential.corpus())
         + list(context_differential.bind_corpus())
+        + list(typeclass_differential.corpus())
+        + list(surface_ops_differential.corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],

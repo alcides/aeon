@@ -207,3 +207,48 @@ rebuilds are not yet full parity; do not treat these seams as proof of
 elaboration or typechecking completeness. Test probe records explicit source
 assertion categories, not full Python assertion prose. Full semantic
 diagnostics and resource limits remain separate requirements.
+
+## Surface transformations and typeclass expansion seams
+
+Typed surface AST fixture operations now compare `get_type_vars` (including
+its location-sensitive set behavior, lower-case constructor variables and
+polymorphic shadowing), source diagnostic text for the fixture types,
+one-step nested refinement normalization, exact-Name and normalized textual
+type substitutions through terms/types, term substitutions through dependent
+types and match branches, refinement-parameter substitution, top-level
+refinement alignment and alpha comparison. The alpha comparator is separate
+from both the dataclass-style source comparator and Rust structural Eq. Match
+the historical choices (e.g. alpha comparison ignores multiplicities but
+checks annotation types; source dataclass annotation comparison ignores the
+type). Preserve source locations or synthesized defaults exactly as each
+operation does. Numeric literals compare by Python's mathematical value at
+this surface comparison boundary (including bool/int/float), not by core
+floating-point term equality. Wire values retain exact literal bits.
+
+These operations use typed constructed fixtures plus actual parser-generated
+fixtures, not a claim that the input AST wire is an artifact format. For
+unsupported input shapes compare the source assertion category or actual
+ValueError message. Full arbitrary Python dynamic objects, unification
+variables, arbitrary SInduction dataclass representation, nondeterministic
+ordering of distinct variables with identical spelling in source sets and
+Unicode-version edge cases are outside this seam. Do not equate an
+unimplemented shape with successful substitution or verification.
+
+The default native surface program binder now calls actual typeclass
+expansion. Compare independently parsed programs passed to the source
+`expand_typeclasses` or default `bind_program`, against native expansion
+or default binding. Compare all generated declarations, ordering, dictionary
+names, method/default/projection bodies including native-call expression
+strings, superclass constraints, higher-kind parameters, quantities, original
+declaration metadata, registry class/instance contents, allocation counts and
+new binding-name alias partitions. On TypeClassError compare the exact
+message, location and partial registry state. Preserve the source behavior
+that classes and instances remain in the returned program, while the
+registry is cleared for each expansion (even an empty program).
+Overlap checks unify all head arguments, namespace each instance's variables,
+retain repeated-variable equality and perform an occurs check. Constraints do
+not disambiguate overlapping heads. Native provider qualification preserves
+instance ordering and is unit tested. Imported class discovery, hoisting and
+qualification in the full module pipeline, dictionary resolution at call
+sites and verification of instance method laws remain unported; a native
+dictionary AST is not a verified dictionary.

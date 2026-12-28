@@ -340,3 +340,69 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   expansion, then imports/resolution/desugaring and elaboration/lowering.
   As more compiler phases use contexts, complete the registry/instance/trust
   fields and validate the cross-phase alias behavior on real programs.
+
+## Checkpoint 7 — surface transformations and typeclass expansion
+
+- `surface_analysis.rs`: free type variable analysis matching source
+  location-sensitive variable equality, lower-case constructor variable
+  convention, ignored refinement sort/predicate variables and polymorphic
+  binder filtering. Native surface diagnostic rendering for declared
+  parser-reachable type/term forms supports source ValueError messages and
+  instance-head/superclass diagnostics. Arbitrary SInduction dataclass repr
+  and unification variables are still outside this seam.
+- `surface_substitute.rs`: all public source surface substitution operations
+  (one-step nested refinement normalization, exact Name and textual skolem
+  matching in types and terms, higher-kinded constructor application,
+  value substitution respecting the source's particular binder scopes,
+  refinement parameter renaming and top-level refinement alignment).
+  Preserve source locations on rebuilt terms, synthesized defaults on
+  rebuilt types except alignment, argument multiplicities, instance flags,
+  recursive companions/metrics and match binders. Source unsupported nodes
+  return typed errors; no verification claim.
+- `surface_equality.rs`: alpha comparison preserves the source's specific
+  binder-renaming rules separately from structural Eq and dataclass-style
+  comparison. Retain the source's ignored quantities/instance flags in
+  alpha comparison and checked annotation types; numeric comparison
+  handles exact arbitrary-width int/float/bool equality at the surface
+  boundary without rounding large integers to floats. Literal wire still
+  preserves bit identity.
+- `typeclasses.rs`: compilation-local class/instance registry, type-variable
+  kind inference, superclass topological traversal, duplicate/cycle/unknown
+  checks, dictionary inductives, superclass and eta-expanded method
+  projections (including polymorphism and QTT argument metadata), instance
+  defaults, ordered constraints and named/anonymous providers. Native
+  first-order head-overlap unification includes repeated variables, disjoint
+  variable scopes and occurs check. Registry qualification and reset tested.
+  `surface_bind::bind_program` now expands before binding, retaining registry
+  metadata for elaboration. The independent parse/expand/default-bind seam
+  compares generated AST, registry, exact TypeClassError messages/locations,
+  fresh counter and newly bound Name alias partitions. Source namespace
+  imports/hoisting, dictionary resolution and checking laws remain future
+  work; emitted native projection strings are not executed in this stage.
+- Source helper constants/constructors are represented by existing native
+  STerm/SType factories; unused private `_stype_head_name` is not ported.
+  Surface immutable AST sharing/mutation and artificial same-spelling
+  distinct type-variable set iteration order remain limitations; source
+  dataclass SInduction repr and runtime objects not claimed equivalent.
+- Independent differential validation: **4,834 added requests**, comprising
+  4,596 typed surface transformation/equality cases (actual parsed and
+  constructed ASTs), 238 independently parsed typeclass expand/default-bind
+  cases (146 AST outputs, 88 TypeClassError outputs, 4 syntax errors; 119
+  distinct programs including real examples/source tests and controlled
+  errors). All zero mismatches; aggregate **20,678 differential requests,
+  zero mismatches**. An initial broad search for words in example comments
+  was stopped and replaced with the declaration-specific corpus; that
+  preliminary run is not claimed passed. Rust build, fmt, Clippy,
+  38 native unit tests and
+  69 focused existing Python tests (equality, substitutions, typeclass
+  expansion/resolution/higher kinds) passed. The previous checkpoint's
+  Rust and Docs workflows passed; Python workflow failed separately.
+- Next: migrate real module/import discovery and dependency ordering,
+  declaration/constructor canonicalization, and remaining desugaring
+  transformations. Integrate the native context registry, constructor
+  dictionaries, imported classes, metadata, proof blocks/reflection and
+  type-variable introduction, then elaboration/lowering. The actual
+  compile_program path intentionally binds with expand_classes=False before
+  desugar; imported classes are gathered and expanded once during desugar,
+  not preemptively by the isolated default binder. Keep actual compiler
+  verification/CLI cutover gates.

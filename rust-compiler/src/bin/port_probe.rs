@@ -7,6 +7,8 @@ mod context_bind_probe;
 mod context_probe;
 #[path = "port_probe/name_graph.rs"]
 mod name_graph;
+#[path = "port_probe/surface_ops_probe.rs"]
+mod surface_ops_probe;
 
 use aeon_compiler::{
     kind::Kind,
@@ -41,6 +43,9 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    SurfaceOps {
+        request: surface_ops_probe::Op,
+    },
     BindContext {
         domain: String,
         entries: Vec<context_bind_probe::Entry>,
@@ -54,6 +59,7 @@ enum Request {
         domain: Option<String>,
         bind: Option<bool>,
         incoming: Option<Vec<(String, Name)>>,
+        expand_classes: Option<bool>,
     },
     ParseSurface {
         source: String,
@@ -150,6 +156,7 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::SurfaceOps { request } => request.run(),
         Request::BindContext {
             domain,
             entries,
@@ -164,6 +171,7 @@ fn execute(request: Request) -> Result<Value, String> {
             domain,
             bind,
             incoming,
+            expand_classes,
         } => {
             use aeon_compiler::surface_parser::SurfaceStart;
             use aeon_compiler::surface_transform::{
@@ -179,9 +187,29 @@ fn execute(request: Request) -> Result<Value, String> {
             use aeon_compiler::surface_bind::{self, Renamings};
             let scope = Renamings::from_entries(incoming.unwrap_or_default());
             let mut bind_result = None;
+            let mut class_result = None;
             let result = match start {
                 SurfaceStart::Program => parse_program(&source, "test.ae", &mut fresh).map(|p| {
-                    if bind.unwrap_or(false) {
+                    if expand_classes.unwrap_or(false) {
+                        use aeon_compiler::typeclasses::{self,Registry};
+                        use aeon_compiler::surface_bind::ProgramBindError;
+                        let mut registry=Registry::default();
+                        let before = fresh.count().clone();
+                        let result=if bind.unwrap_or(false){
+                            surface_bind::bind_program(&p,&scope,&mut registry,&mut fresh)
+                        }else{
+                            typeclasses::expand_typeclasses(&p,&mut registry,&mut fresh).map_err(ProgramBindError::TypeClass)
+                        };
+                        class_result=Some(match result {
+                            Ok(p) => {
+                                let mut value=json!({"ast":p,"registry":registry});
+                                if bind.unwrap_or(false) {value["aliases"]=json!(name_graph::encode(&p,&before,fresh.count()));}
+                                value
+                            },
+                            Err(ProgramBindError::TypeClass(e))=>json!({"semantic":{"category":"TypeClassError","cause":null,"message":e.message,"loc":e.loc},"registry":registry}),
+                            Err(ProgramBindError::Binding(_))=>json!({"binding_error":"AssertionError","registry":registry}),
+                        });
+                    } else if bind.unwrap_or(false) {
                         let before = fresh.count().clone();
                         bind_result = Some(surface_bind::bind_expanded_program(&p, &scope, &mut fresh).map(|p| {
                             json!({"ast":p,"aliases":name_graph::encode(&p,&before,fresh.count())})
@@ -213,6 +241,11 @@ fn execute(request: Request) -> Result<Value, String> {
             // The test seam exposes allocation count without mutating production state.
             let count = fresh.count().to_string();
             match result {
+                Ok(_) if class_result.is_some() => {
+                    let mut value = class_result.expect("class result");
+                    value["fresh"] = json!(count);
+                    value
+                }
                 Ok(p) => match bind_result {
                     Some(Ok(mut bound)) => {
                         bound["fresh"] = json!(count);

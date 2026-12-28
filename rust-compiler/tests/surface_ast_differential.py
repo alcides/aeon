@@ -110,6 +110,38 @@ def oracle(r):
                 if domain == "program"
                 else mk_parser(domain, filename="test.ae")(r["source"])
             )
+            if r.get("expand_classes", False):
+                from aeon.sugar.bind import bind_program
+                from aeon.sugar.typeclasses import expand_typeclasses
+                from aeon.sugar.instance_registry import _classes, _instances, clear_instance_registry
+                from aeon.errors import TypeClassError
+
+                clear_instance_registry()
+                before = fresh_counter.counter
+                incoming = [(text, Name(n["text"], int(n["id"]))) for text, n in r.get("incoming", [])]
+                try:
+                    p = bind_program(p, incoming) if r.get("bind", False) else expand_typeclasses(p)
+                    result = {"ast": encode(p)}
+                    if r.get("bind", False):
+                        result["aliases"] = binding_aliases(p, before, fresh_counter.counter)
+                except TypeClassError as e:
+                    result = {
+                        "semantic": {
+                            "category": "TypeClassError",
+                            "cause": None,
+                            "message": str(e),
+                            "loc": encode(e.position()),
+                        }
+                    }
+                except AssertionError:
+                    result = {"binding_error": "AssertionError"}
+                result["registry"] = {
+                    "classes": {k: encode(v) for k, v in _classes.items()},
+                    "instances": {k: encode(v) for k, v in _instances.items()},
+                }
+                result["fresh"] = str(fresh_counter.counter)
+                clear_instance_registry()
+                return result
             if r.get("bind", False):
                 before = fresh_counter.counter
                 from aeon.sugar.bind import bind_program, bind_sterm, bind_stype

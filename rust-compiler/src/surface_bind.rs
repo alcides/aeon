@@ -368,8 +368,8 @@ fn definition(
 }
 
 /// Resolve the already-expanded program (source `bind_program(..., expand_classes=False)`).
-/// Typeclass declarations are deliberately retained for the typeclass-expansion
-/// port, rather than silently pretending their generated definitions exist.
+/// Typeclass declarations remain as metadata; the default bind_program entrypoint
+/// calls the separate expansion phase to generate dictionaries and projections.
 pub fn bind_expanded_program(
     program: &Program,
     incoming: &Renamings,
@@ -523,6 +523,24 @@ pub fn bind(
 ) -> Result<(crate::bindings::Scope<SType>, STerm)> {
     let (ctx, scope) = bind_context(ctx, &Renamings::default(), fresh)?;
     Ok((ctx, bind_term(term, &scope, fresh)?))
+}
+
+#[derive(Clone, Debug)]
+pub enum ProgramBindError {
+    TypeClass(crate::typeclasses::TypeClassError),
+    Binding(BindError),
+}
+/// Full surface program binding: expand class and instance declarations before
+/// resolving names, retaining compilation-local registry state for elaboration.
+pub fn bind_program(
+    program: &Program,
+    incoming: &Renamings,
+    registry: &mut crate::typeclasses::Registry,
+    fresh: &mut FreshCounter,
+) -> std::result::Result<Program, ProgramBindError> {
+    let expanded = crate::typeclasses::expand_typeclasses(program, registry, fresh)
+        .map_err(ProgramBindError::TypeClass)?;
+    bind_expanded_program(&expanded, incoming, fresh).map_err(ProgramBindError::Binding)
 }
 
 #[cfg(test)]

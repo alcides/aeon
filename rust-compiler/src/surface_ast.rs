@@ -9,18 +9,18 @@ use crate::{
     multiplicity::Multiplicity,
     name::Name,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 pub type TypeBinders = Vec<(Name, SType)>;
 pub type KindBinders = Vec<(Name, Kind)>;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SType {
     #[serde(flatten)]
     pub node: Arc<STypeNode>,
     pub loc: Location,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tag")]
 pub enum STypeNode {
     STypeVar {
@@ -175,13 +175,13 @@ impl SType {
         }
     }
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct STerm {
     #[serde(flatten)]
     pub node: Arc<STermNode>,
     pub loc: Location,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tag")]
 pub enum STermNode {
     SLiteral {
@@ -278,7 +278,7 @@ pub enum STermNode {
         refinement: STerm,
     },
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SMatchBranch {
     pub constructor: Name,
     pub binders: Vec<Name>,
@@ -360,13 +360,7 @@ impl STerm {
         let eq = Self::source_eq;
         match (&*self.node, &*other.node) {
             (SLiteral { value: a, ty: t }, SLiteral { value: b, ty: u }) => {
-                t.source_eq(u)
-                    && match (a, b) {
-                        (Literal::Float(x), Literal::Float(y)) => {
-                            f64::from_bits(*x) == f64::from_bits(*y)
-                        }
-                        _ => a == b,
-                    }
+                t.source_eq(u) && crate::surface_equality::literal_equal(a, b)
             }
             (SVar { name: a }, SVar { name: b })
             | (SHole { name: a }, SHole { name: b })
@@ -525,7 +519,7 @@ impl STerm {
         }
     }
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ImportAe {
     pub module_path: String,
     pub selected_names: Vec<String>,
@@ -533,7 +527,7 @@ pub struct ImportAe {
     pub alias: Option<String>,
     pub loc: Location,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TypeDecl {
     pub name: Name,
     pub args: Vec<Name>,
@@ -543,7 +537,7 @@ pub struct TypeDecl {
     pub arg_kinds: Vec<Kind>,
     pub is_typeclass: bool,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct InductiveDecl {
     pub name: Name,
     pub args: Vec<Name>,
@@ -554,14 +548,14 @@ pub struct InductiveDecl {
     pub arg_kinds: Vec<Kind>,
     pub is_typeclass: bool,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Decorator {
     pub name: Name,
     pub macro_args: Vec<STerm>,
     pub named_args: Vec<(Name, STerm)>,
     pub loc: Location,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Definition {
     pub name: Name,
     pub foralls: KindBinders,
@@ -599,7 +593,7 @@ impl Definition {
         }
     }
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ClassMethod {
     pub name: Name,
     pub args: TypeBinders,
@@ -609,7 +603,7 @@ pub struct ClassMethod {
     pub arg_multiplicities: Vec<Multiplicity>,
     pub loc: Location,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ClassDecl {
     pub name: Name,
     pub type_params: KindBinders,
@@ -617,7 +611,7 @@ pub struct ClassDecl {
     pub methods: Vec<ClassMethod>,
     pub loc: Location,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct InstanceMethod {
     pub name: Name,
     pub args: Vec<(Name, Option<SType>)>,
@@ -625,7 +619,7 @@ pub struct InstanceMethod {
     pub arg_multiplicities: Vec<Multiplicity>,
     pub loc: Location,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct InstanceDecl {
     pub class_name: Name,
     pub type_args: Vec<SType>,
@@ -634,7 +628,7 @@ pub struct InstanceDecl {
     pub name: Option<Name>,
     pub loc: Location,
 }
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Program {
     pub imports: Vec<ImportAe>,
     pub type_decls: Vec<TypeDecl>,
