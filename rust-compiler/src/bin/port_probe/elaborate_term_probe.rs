@@ -56,7 +56,7 @@ pub(super) fn term_wire(g: &TypeGraph, t: &Term, ids: &HashMap<TypeId, usize>) -
     v["loc"] = json!(t.loc);
     v
 }
-fn error(g: &TypeGraph, e: Error, ids: &HashMap<TypeId, usize>) -> Value {
+pub(super) fn error(g: &TypeGraph, e: Error, ids: &HashMap<TypeId, usize>) -> Value {
     match e {
         Error::Inference(e) => err(g, e, ids),
         Error::Unknown(t) => {

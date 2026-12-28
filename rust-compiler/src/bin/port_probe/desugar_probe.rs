@@ -38,6 +38,8 @@ pub struct Request {
     elaborate: bool,
     #[serde(default)]
     complete_elaboration: bool,
+    #[serde(default)]
+    lower: bool,
 }
 fn error(e: DesugarError) -> Value {
     match e {
@@ -169,6 +171,18 @@ pub fn run(req: Request) -> Result<Value, String> {
         let before = json!({"program":d.program,"context":encode_context(&d.elabcontext),"metadata":d.metadata,"constructor_to_type":d.constructor_to_type,"constructor_defs":d.constructor_defs,"inductive_decls":d.inductive_decls,"local_inductive_decls":d.local_inductive_decls});
         if req.bind_result && surface_prepare::bind_desugared(&mut d, &mut fresh).is_err() {
             return json!({"error":"AssertionError"});
+        }
+        if req.lower {
+            if !req.bind_result {
+                return json!({"error":"LoweringRequiresBinding"});
+            }
+            return super::lowering_probe::connected(
+                &d.elabcontext,
+                &d.program,
+                &mut fresh,
+                &classes,
+                &constructors,
+            );
         }
         if req.elaborate {
             if !req.bind_result {

@@ -813,3 +813,64 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   The former checkpoint 14 known divergence is now an ordinary matching
   case. Source and target tested independently; no exception masks a
   mismatch. Repository pre-commit also passed.
+
+## Checkpoint 16 — native lowering and bound core
+
+- `lowering.rs`: actual surface term/type/liquid translation, fresh dependent
+  binder substitution, Horn argument scope, optional/nonliquid distinction
+  and exact LiquefactionException, type/refinement quantifiers, Set
+  default element, datatype predicate arguments, quantities and recursive
+  metric/group metadata. Lower context with builtin insertion, uninterpreted
+  refinement-quantifier erasure and type-quantifier preservation.
+- `core_liquid.rs`: extracted previously parser-local substitution and
+  normalization into a shared native implementation with explicit work/depth
+  limits; handles core type substitution through predicate Horn sorts,
+  independent first-order liquefaction, datatype predicate conversion and
+  registry-backed guarded recursor equations/field substitution. Partial,
+  malformed or function-field handlers are not turned into arbitrary liquid
+  equations. Source core parser now uses this same implementation with an
+  empty registry. Deliberately malformed raw typed-wire literal fixtures
+  preserve payload bits; the ordinary parsed compiler path has canonical
+  literal sorts. No SMT interpretation is implemented by this seam.
+- The connected test runs actual source parsing, preparation, desugaring,
+  binding, both elaboration passes, lowering of terms/contexts and native
+  core binding/companion reconstruction. Tracks both raw and bound core.
+  It does **not** precheck source refinement calls, execute/refold closed
+  refinements, complete proofs, check types or accept programs. The actual
+  driver has that precheck-before-folding order and a first context lowering
+  that also allocates IDs; preserve it in the later connected driver.
+- Added 1,664 independent differential requests: 1,379 leaf/typed requests
+  (1,274 results, 17 LiquefactionExceptions, 65 assertions, 12 parse
+  errors, 10 ValueErrors, one generic exception) and 285 connected
+  source requests (118 lowered core/context, 126 elaboration failures,
+  37 other preparation/parse results, two missing modules, two binding
+  failures). Actual packaged libraries, explicit/captured predicates,
+  mutual recursion companions, known precondition and refinement-execution
+  controls included. A matched structural result is not proof or runtime
+  evidence.
+- Verification: 93 native Rust unit tests (seven new), Cargo build/fmt/Clippy,
+  89 focused Python source tests (three synthesis-hole prompt tests
+  deselected). These source tests include precondition-before-execution
+  negatives/positives, closed List.all execution and partial constant
+  arithmetic folding, mutual recursion and refinement contracts. All pass
+  in the frozen Python reference; no native inference or verification
+  result claimed. Native complete source-to-bound-core probe ran with
+  Python absent from PATH, producing a Rec and 36 ordered context entries.
+  Previous head Rust and Docs workflows passed, full Python workflow failed
+  separately.
+- Next: core typing context (kind/sort queries, explicit trust boundary),
+  primitive literal/operator refinements and liquid type inference; then
+  well-formedness, core substitutions/VC/subtyping, checking/ownership/
+  termination/SMT/Horn. Connect refinement-call precheck **before**
+  compile-time folding once native entailment exists, native execution of
+  eligible closed predicate portions, theorem completion and checked module
+  export/cache rules. Retain the precondition_diagnostics_test.py and
+  refinement_exec_test.py matched controls, captured-predicate controls and
+  division_by_zero_test.py negatives/positives; use theorem_syntax_test.py
+  induction-hole and checked-library cases for later proof boundary.
+  Do not treat raw bound core as a verified module or execute it on this
+  milestone's authority.
+- Exact final corpus: **31,471 requests, zero mismatches**. Both frozen
+  grammar export checks and repository pre-commit also passed. All
+  comparisons are independent reference/native stage observations, never
+  proof of acceptance or execution.

@@ -23,6 +23,8 @@ mod inductive_probe;
 mod inference_probe;
 #[path = "port_probe/interfaces_probe.rs"]
 mod interfaces_probe;
+#[path = "port_probe/lowering_probe.rs"]
+mod lowering_probe;
 #[path = "port_probe/module_probe.rs"]
 mod module_probe;
 #[path = "port_probe/name_graph.rs"]
@@ -67,6 +69,9 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    Lowering {
+        request: lowering_probe::Request,
+    },
     ElaborateTerm {
         request: elaborate_term_probe::Request,
     },
@@ -224,6 +229,7 @@ fn execute(request: Request) -> Result<Value, String> {
         Request::Decorators { request } => decorator_probe::run(request),
         Request::DesugarProofs { request } => desugar_proofs_probe::run(request),
         Request::DesugarTypes { request } => desugar_types_probe::run(request),
+        Request::Lowering { request } => lowering_probe::run(request),
         Request::ElaborateTerm { request } => elaborate_term_probe::run(request),
         Request::Inference { request } => {
             inference_probe::run(request).unwrap_or_else(|e| json!({"probe_error":e}))

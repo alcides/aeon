@@ -41,6 +41,7 @@ import provider_differential  # noqa: E402
 import desugar_differential  # noqa: E402
 import inference_differential  # noqa: E402
 import elaborate_term_differential  # noqa: E402
+import lowering_differential  # noqa: E402
 
 
 def kind(value):
@@ -60,6 +61,8 @@ def oracle(r):
         return decorator_differential.oracle(r)
     if op == "desugar_proofs":
         return desugar_proofs_differential.oracle(r)
+    if op == "lowering":
+        return lowering_differential.oracle(r)
     if op == "elaborate_term":
         return elaborate_term_differential.oracle(r)
     if op == "inference":
@@ -212,6 +215,8 @@ def main():
         + list(elaborate_term_differential.corpus())
         + list(elaborate_term_differential.connected_corpus())
         + list(elaborate_term_differential.second_pass_corpus())
+        + list(lowering_differential.corpus())
+        + list(lowering_differential.connected_corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],

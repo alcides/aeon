@@ -618,3 +618,47 @@ elaborate, although the reference verifier rejects the stronger result;
 retain those as future checked-compiler gates. Only a genuinely
 inference-free term can be exported to ordinary surface syntax, and the next
 stage must lower that term and its context before any verifier claim.
+
+## Surface lowering, context conversion and bound core
+
+Compare actual elaborated source terms and contexts lowered to the native
+core representation, plus the independent reference's lowering-only
+sequence `lower_to_core_context`, `lower_to_core`, `bind_ids`, and
+`populate_mutual_companions`. Compare ordered context entries (including
+kinds, typeclass/linearity metadata, datatype predicate sorts and uninterpreted
+signatures), the raw core AST, bound core/context, mutual companion values
+and metric formals, source/synthetic locations and the fresh counter.
+
+Surface liquefaction retains the reference's first-order application shape
+and location rules, distinguishes an absent liquid representation from
+LiquefactionException/assertion, preserves Horn names and ordered available
+base-variable sorts, handles typed applications, lets, recursion, conditionals
+and exact literal values. Type lowering freshens abstraction binders before
+lowering their domain; only base-like domains join the Horn environment and
+get the dependent-result variable substitution. Nested refinements are
+normalized, unknown binder IDs freshened, bare Set becomes Set Int, Top and
+refinement/type quantifiers retain their actual source meaning, and datatype
+predicate arguments are lowered through the core predicate conversion. A
+nonliquid refinement is explicitly invalid; it never becomes a true predicate.
+
+Core parser normalization and core liquefaction now share native operations
+with lowering rather than retaining two implementations. Preserve the source
+value/type substitution traversal and location quirks, constructor-predicate
+Horn sorts, and simultaneous use of the constructor registry for guarded
+eliminators. The latter requires exactly the declared handlers/fields;
+a function-valued field cannot be applied through a first-order selector.
+The returned tester/selector terms are not verified claims or freely assumed
+axioms. Recursion depth and shared normalization work limits fail explicitly.
+
+**Important boundary:** this connected test is the pure lowering seam, not
+yet the complete compiler driver. The frozen driver first lowers a context
+and checks calls inside refinements, then evaluates eligible closed
+refinements/closed pieces (or defers for user holes), and only then lowers
+again, binds and completes theorems. Neither implementation in this seam
+runs that earlier precondition check/evaluator. For example, a call with
+0 or -1 to a positive-argument function may produce a structural core term
+here, but the actual Python driver rejects it before folding; higher-order
+List.all can be nonliquid here yet evaluate to true in an accepted program.
+Never use a lowering-success result as checked compiler acceptance. The
+existing precondition and refinement-execution fixtures are retained for
+the future connected check-before-folding gate.
