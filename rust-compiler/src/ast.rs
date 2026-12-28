@@ -425,7 +425,11 @@ impl fmt::Display for Liquid {
             LiquidNode::Literal { literal } => f.write_str(&literal.python_text()),
             LiquidNode::Var { name } => write!(f, "{name}"),
             LiquidNode::App { fun, args }
-                if args.len() == 2 && fun.pretty().chars().all(|c| !c.is_alphanumeric()) =>
+                if args.len() == 2
+                    && fun
+                        .pretty()
+                        .chars()
+                        .all(|c| !crate::vcs::python_is_alnum(c)) =>
             {
                 write!(f, "({} {fun} {})", args[0], args[1])
             }

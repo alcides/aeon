@@ -44,4 +44,17 @@ jobs:
         run: cargo +1.101.0 test --locked --all-features
       - working-directory: rust-compiler
         run: cargo +1.101.0 clippy --locked --all-targets --all-features -- -D warnings
+      - name: Native linked Z3 smoke test (Python absent from PATH)
+        run: |
+          result=$(printf '%s\n' \
+            '{"op":"smt_prepare","request":{"action":{"kind":"solver_version"}}}' \
+            '{"op":"smt_prepare","request":{"action":{"kind":"verify","timeout_ms":1000,"vc":{"tag":"liquid","expr":{"node":{"tag":"literal","literal":{"tag":"bool","value":false}},"loc":{"Synthesized":{"reason":"default"}}},"loc":null}}}}' \
+            | env PATH=/nonexistent rust-compiler/target/debug/aeon-port-probe)
+          echo "$result"
+          grep -F '"value":"5.4.1.0' <<<"$result"
+          grep -F '"status":"invalid"' <<<"$result"
+          if ldd rust-compiler/target/debug/aeon-port-probe | grep -q 'libz3\.so'; then
+            echo "Expected the pinned statically linked Z3 library" >&2
+            exit 1
+          fi
       - run: .venv/bin/python rust-compiler/tests/differential.py --probe rust-compiler/target/debug/aeon-port-probe

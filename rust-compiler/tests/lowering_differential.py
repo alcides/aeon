@@ -79,6 +79,7 @@ def connected(
     check_recursive=False,
     check_linearity=False,
     check_entailment=False,
+    check_smt=False,
 ):
     try:
         term, errors = elaborate_collecting_errors(ctx, term, st_top)
@@ -99,6 +100,10 @@ def connected(
         bt = populate_mutual_companions(bt)
     except AssertionError:
         return {"stage": "binding", "result": {"error": "AssertionError"}}
+    if check_smt:
+        import smt_prepare_differential
+
+        return smt_prepare_differential.connected_smt(bctx, bt)
     if check_entailment:
         import subtyping_differential
 

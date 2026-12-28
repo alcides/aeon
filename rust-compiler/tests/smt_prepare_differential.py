@@ -1,0 +1,772 @@
+"""Actual source flattening, guarded contracts and specialization.
+
+The independent oracle instruments the real flatten generator at its
+canonical-clause construction boundary before actual reflection. It never
+copies the flatten logic and never claims these clauses have been proved.
+"""
+
+import itertools
+from unittest.mock import patch
+import random
+
+from aeon.compilation.session import CompilationSession
+from aeon.core import liquid as L, types as Y
+from aeon.utils.name import fresh_counter
+from aeon.utils.location import FileLocation
+from aeon.verification import smt as S, vcs as V, reflection as R
+from aeon.verification.constructor_registry import register_constructors
+from ast_differential import encode, decode
+from subtyping_differential import enc_c, dec_c
+from core_typing_differential import n, t, v, vr, ref, ab, app, lit
+
+
+def scope_wire(ctx):
+    return {
+        "sorts": ctx.sorts,
+        "functions": [[k, encode("type", ty)] for k, ty in ctx.functions.items()],
+        "variables": [[k, encode("type", ty)] for k, ty in ctx.variables.items()],
+        "premises": encode("liquids", ctx.premises),
+        "reflected": [
+            [k, [encode("names", params), encode("liquid", body)]]
+            for k, (params, body) in ctx.reflected_functions.items()
+        ],
+    }
+
+
+def scope_from_wire(ctx):
+    if ctx is None:
+        return S.SMTContext(["Top"], {}, {}, [], {})
+    return S.SMTContext(
+        ctx["sorts"],
+        {k: decode("type", ty) for k, ty in ctx["functions"]},
+        {k: decode("type", ty) for k, ty in ctx["variables"]},
+        decode("liquids", ctx["premises"]),
+        {k: (tuple(decode("names", p)), decode("liquid", b)) for k, (p, b) in ctx["reflected"]},
+    )
+
+
+def flatten_at(c, ctx, phase):
+    records = []
+    original = S.CanonicConstraint
+
+    def record(scope, pos):
+        clause = original(scope, pos)
+        records.append(
+            {
+                "scope": scope_wire(scope),
+                "premise": encode("liquid", clause.premise),
+                "conclusion": encode("liquid", pos),
+            }
+        )
+        return clause
+
+    def no_specialize(term, funcs, _vars, reflected, _spec):
+        return term, funcs, reflected
+
+    # Source actual traversal + contract extraction + specialization. We
+    # disable only downstream reflection/PLE, and optionally specialization
+    # and contract injection to characterize the preceding two seams.
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(S, "CanonicConstraint", record))
+        stack.enter_context(patch.object(R, "needs_guarded_evaluation", lambda _: False))
+        stack.enter_context(patch.object(S, "ple_unfold_fixpoint", lambda term, _: term))
+        if phase in ("scoped", "contracts"):
+            stack.enter_context(patch.object(S, "_specialize_liquid_term", no_specialize))
+        if phase == "scoped":
+            stack.enter_context(patch.object(S, "_refined_return_contracts", lambda *args: []))
+        list(S.flatten(c, ctx))
+    return records
+
+
+def oracle(r):
+    r = r["request"]
+    a = r["action"]
+    old = fresh_counter.counter
+    fresh_counter.counter = 0
+    try:
+        with CompilationSession().activate():
+            reg = r.get("registry", {})
+            for ty, names in reg.get("groups", {}).items():
+                register_constructors(ty, names, reg.get("parameter_counts", {}).get(ty, 0), reg.get("fields", {}))
+            ctx = scope_from_wire(r.get("scope"))
+
+            if a["kind"] == "verify":
+                return {"result": {"value": {"status": source_verdict(dec_c(a["vc"]), ctx, a["timeout_ms"])}}}
+
+            def action():
+                match a["kind"]:
+                    case "guarded":
+                        return R.needs_guarded_evaluation(ctx.reflected_functions)
+                    case "ple":
+                        return encode(
+                            "liquid",
+                            S.ple_unfold_fixpoint(decode("liquid", a["expr"]), ctx.reflected_functions, a["max_steps"]),
+                        )
+                    case "reflection":
+                        records = []
+                        original = S.CanonicConstraint
+
+                        def record(sc, pos):
+                            clause = original(sc, pos)
+                            records.append(
+                                {
+                                    "mode": "guarded"
+                                    if R.needs_guarded_evaluation(sc.reflected_functions)
+                                    else "acyclic",
+                                    "clause": {
+                                        "scope": scope_wire(sc),
+                                        "premise": encode("liquid", clause.premise),
+                                        "conclusion": encode("liquid", pos),
+                                    },
+                                }
+                            )
+                            return clause
+
+                        with (
+                            patch.object(S, "CanonicConstraint", record),
+                            patch.object(R, "evaluate_reflections", lambda sc, *_: sc),
+                        ):
+                            list(S.flatten(dec_c(a["vc"]), ctx))
+                        return records
+                    case "flatten":
+                        return flatten_at(dec_c(a["vc"]), ctx, a["phase"])
+                    case "rename":
+                        return enc_c(
+                            S.rename_constraint(dec_c(a["vc"]), decode("name", a["old"]), decode("name", a["new"]))
+                        )
+                    case "contracts":
+                        return encode("liquids", S._refined_return_contracts(decode("liquid", a["expr"]), ctx))
+                    case "contract":
+                        result = S._refined_return_contract(decode("liquid", a["expr"]), decode("type", a["ty"]))
+                        return None if result is None else encode("liquid", result)
+                    case "mangle":
+                        return S._mangle_sort_name(decode("type", a["ty"]))
+                    case "specialize_type":
+                        return encode(
+                            "type",
+                            S._specialize_type(
+                                decode("type", a["ty"]), {k: decode("type", v) for k, v in a["subst"].items()}
+                            ),
+                        )
+                    case "term_type":
+                        result = S._term_base_type(decode("liquid", a["expr"]), ctx.variables, ctx.functions)
+                        return None if result is None else encode("type", result)
+                    case "specialize_terms":
+                        spec = {}
+                        terms = []
+                        for term in decode("liquids", a["terms"]):
+                            term, funcs, reflected = S._specialize_liquid_term(
+                                term, ctx.functions, ctx.variables, ctx.reflected_functions, spec
+                            )
+                            ctx.functions = funcs
+                            ctx.reflected_functions = reflected
+                            terms.append(term)
+                        return {"terms": encode("liquids", terms), "scope": scope_wire(ctx)}
+                    case _:
+                        raise AssertionError(a["kind"])
+
+            try:
+                result = {"value": action()}
+            except (AssertionError, ValueError, IndexError) as e:
+                result = {"error": type(e).__name__}
+            except Exception as e:
+                if type(e) is not Exception or not str(e).startswith("Unable to liquefy "):
+                    raise
+                result = {"error": "Exception"}
+            return {"result": result, "fresh": str(fresh_counter.counter)}
+    finally:
+        fresh_counter.counter = old
+
+
+def req(kind, scope=None, registry=None, **kw):
+    return {
+        "op": "smt_prepare",
+        "request": {
+            "scope": None if scope is None else scope_wire(scope),
+            "registry": {
+                "groups": {},
+                "parameter_counts": {},
+                "fields": {},
+                "measures": {},
+                "structural_measures": {},
+                **(registry or {}),
+            },
+            "action": {"kind": kind, **kw},
+        },
+    }
+
+
+def cases():
+    i, b, f, s, u = Y.t_int, Y.t_bool, Y.t_float, Y.t_string, Y.t_unit
+    x, y, z, p, a, c = [n(s, idx) for s, idx in zip(["x", "y", "z", "p", "a", "b"], [1, 2, 3, 7, 9, 10])]
+    xv, yv, zv = map(L.LiquidVar, [x, y, z])
+    fn, gn, read, ctor = [n(s, idx) for s, idx in zip(["f", "g", "Array_get", "Pair_mk"], [70, 71, 72, 73])]
+    loc = FileLocation("scope.ae", (1, 3), (4, 7))
+    positive = ref(i, app(">", xv, lit(0)), x)
+    post = ref(i, app("==", zv, app("+", xv, lit(1))), z)
+    dep = ab(positive, post, x)
+    bottom = ab(positive, ref(i, lit(False), z), x)
+    curried = ab(positive, ab(ref(i, app(">", yv, xv), y), ref(i, app("==", zv, app("+", xv, yv)), z), y), x)
+    av = t("a", ident=9)
+    bv = t("b", ident=10)
+
+    def arr(x):
+        return t("Array", x, ident=81)
+
+    def pair(a, b):
+        return t("Pair", a, b, ident=82)
+
+    def copy(a):
+        return t("Copy", a, ident=83)
+
+    generic = ab(av, av, x)
+    genpair = ab(av, ab(bv, pair(av, bv), y), x)
+    select = ab(pair(av, bv), av, x)
+    identity = ab(av, ref(av, app("==", zv, xv), z), x)
+    read_sig = ab(copy(av), ab(arr(av), ab(i, av, y), x), p)
+    funcs = {str(fn): dep, str(gn): curried, str(read): read_sig, str(ctor): genpair}
+    refs = {str(read): ((p, x, y), app("__array_get", xv, yv))}
+    types = {str(x): i, str(y): i, str(z): arr(i), str(n("q", 8)): pair(i, b), str(n("ev", 14)): copy(i)}
+    scope = S.SMTContext(["Top"], funcs, types, [app(">", xv, lit(0))], refs)
+    reg = {
+        "groups": {"Pair": ["Pair_mk"], "Nat": ["Nat_zero", "Nat_succ"]},
+        "parameter_counts": {"Pair": 2, "Nat": 0},
+        "fields": {"Pair_mk": ["#0", "#1"], "Nat_zero": [], "Nat_succ": ["Nat"]},
+    }
+    apps = [
+        app("f", xv, ident=70),
+        app("f", lit(0), ident=70),
+        app("g", xv, yv, ident=71),
+        app("g", xv, ident=71),
+        app("f", app("g", xv, yv, ident=71), ident=70),
+        app("f", vr("out", 44), ident=70),
+        app("Array_get", zv, lit(0), ident=72),
+        app("Array_get", vr("ev", 14), zv, lit(0), ident=72),
+        app("Pair_mk", lit(3), lit(True), ident=73),
+        app("Pair_mk", lit(True), lit(3), ident=73),
+        app("$field:Pair_mk:0", vr("q", 8)),
+        app("$field:Pair_mk:1", vr("q", 8)),
+        app("$is:Nat_zero:0", xv),
+        app("$field:Pair_mk:4", vr("q", 8)),
+        app("$field:Pair_mk:-1", vr("q", 8)),
+        app("$field:Pair_mk:0"),
+        app("=", xv, lit(3)),
+        app("native", xv),
+        app("?", xv),
+        app("String_len", lit("abc")),
+        lit(1),
+        lit(1.0),
+        lit(True),
+        lit("é"),
+        lit(None),
+        xv,
+        yv,
+        zv,
+        vr("not_in_scope", 9),
+    ]
+    schemas = [
+        dep,
+        bottom,
+        curried,
+        generic,
+        genpair,
+        select,
+        identity,
+        read_sig,
+        ab(i, i, x),
+        ab(i, ref(i, lit(True), z), x),
+        ab(i, ref(i, app("unknown_fun", xv), z), x),
+        ab(i, ref(i, Y.LiquidHornApplication(n("h", 6), [(xv, i)]), z), x),
+        ab(i, ref(i, app("==", zv, vr("unknown_value", 77)), z), x),
+        ab(i, ref(i, app("==", zv, vr("Nat_zero", 42)), z), x),
+    ]
+    for term in apps:
+        yield req("term_type", scope, reg, expr=encode("liquid", term))
+        for sig in schemas:
+            if isinstance(term, L.LiquidApp):
+                yield req("contract", scope, reg, expr=encode("liquid", term), ty=encode("type", sig))
+    extra_scopes = [
+        scope,
+        S.SMTContext(["Top"], {str(fn): generic, str(gn): identity}, types, [], {}),
+        S.SMTContext(["Top"], {str(fn): select, str(gn): genpair}, types, [], {}),
+        S.SMTContext(["Top"], {str(fn): bottom}, types, [app("f", lit(9), ident=70)], {}),
+        S.SMTContext(["Top"], {str(fn): schemas[-2]}, types, [], {}),
+        S.SMTContext(["Top"], {str(fn): schemas[-1]}, types, [], {}),
+        S.SMTContext(["Top"], {str(read): read_sig}, types, [], {}),
+        S.SMTContext(["Top"], {str(read): read_sig}, types, [], refs),
+    ]
+    for sc in extra_scopes:
+        for term in apps:
+            yield req("contracts", sc, reg, expr=encode("liquid", term))
+        for term in apps:
+            for next_term in [None, apps[6], apps[8], apps[9]]:
+                ts = [term] if next_term is None else [term, next_term]
+                yield req("specialize_terms", sc, reg, terms=encode("liquids", ts))
+    ts = [
+        i,
+        b,
+        f,
+        s,
+        u,
+        av,
+        bv,
+        pair(av, bv),
+        pair(i, arr(i)),
+        arr(v("a", 9)),
+        arr(ref(av, lit(True))),
+        t("Arr", ident=2**100),
+        v("α", 4),
+        Y.Top(),
+        positive,
+        dep,
+        curried,
+        read_sig,
+        Y.TypePolymorphism(a, Y.Kind.BASE, genpair),
+        Y.RefinementPolymorphism(p, ab(i, b), identity),
+        Y.ExistentialType(((x, i),), av),
+    ]
+    maps = [
+        {},
+        {"a": i},
+        {"a": b, "b": i},
+        {"a": pair(i, b), "b": arr(i)},
+        {"Int": s},
+        {"α": i},
+        {"a": v("a", 9)},
+        {"a": Y.Top()},
+    ]
+    for ty in ts:
+        yield req("mangle", ty=encode("type", ty))
+        for subst in maps:
+            yield req("specialize_type", ty=encode("type", ty), subst={k: encode("type", v) for k, v in subst.items()})
+
+    def goal(p):
+        return V.LiquidConstraint(p, loc)
+
+    def imp(name, base, pred, seq):
+        return V.Implication(name, base, pred, seq, loc)
+
+    def decl(name, ty, seq, refinement=False):
+        return V.UninterpretedFunctionDeclaration(name, ty, seq, is_refinement=refinement)
+
+    goals = [
+        V.LiquidConstraint(lit(True)),
+        V.LiquidConstraint(lit(False)),
+        goal(app(">", xv, lit(0))),
+        goal(app("==", app("f", xv, ident=70), lit(1))),
+        goal(app("==", app("Array_get", zv, lit(0), ident=72), lit(1))),
+        goal(app("==", app("Pair_mk", lit(3), lit(True), ident=73), vr("q", 8))),
+    ]
+    shapes = []
+    for g in goals:
+        shapes.extend(
+            [
+                g,
+                imp(x, i, lit(True), g),
+                imp(x, i, lit(False), g),
+                imp(x, v("a", 9), lit(True), g),
+                imp(z, arr(v("a", 9)), lit(True), g),
+                imp(x, i, app(">", xv, lit(0)), imp(x, i, app(">", xv, yv), g)),
+                V.Conjunction(imp(x, i, lit(True), g), imp(x, i, lit(True), g), loc),
+                V.Conjunction(imp(x, i, lit(True), g), imp(y, i, lit(True), g), loc),
+                imp(x, i, lit(True), V.Conjunction(imp(x, i, lit(True), g), imp(x, i, lit(True), g), loc)),
+                decl(fn, dep, g),
+                decl(fn, curried, g),
+                decl(fn, ab(ab(i, i), i), g),
+                decl(p, ab(i, b), g, True),
+                V.ReflectedFunctionDeclaration(fn, dep, (x,), app("+", xv, lit(1)), g),
+                V.ReflectedFunctionDeclaration(read, read_sig, (p, x, y), app("__array_get", xv, yv), g),
+                V.TypeVarDeclaration(a, g),
+                imp(x, Y.Top(), lit(True), g),
+                imp(x, i, lit(True), decl(fn, dep, g)),
+                imp(x, i, lit(True), V.ReflectedFunctionDeclaration(fn, dep, (x,), app("+", xv, lit(1)), g)),
+            ]
+        )
+    # Collision-only renaming with repeated siblings, function symbols and
+    # initial scope already using the first generated fresh name.
+    for shape in shapes:
+        for sc in [None, scope, S.SMTContext(["Top"], {str(x): dep}, {str(n("x", 2)): i}, [], {})]:
+            for phase in ["scoped", "contracts", "prepared"]:
+                yield req("flatten", sc, reg, vc=enc_c(shape), phase=phase)
+        for old, new in [(x, y), (y, x), (x, n("x", 99)), (fn, gn), (p, n("p", 99))]:
+            yield req("rename", None, reg, vc=enc_c(shape), old=encode("name", old), new=encode("name", new))
+    rng = random.Random(3471)
+    for _ in range(250):
+        c = rng.choice(goals)
+        for _ in range(rng.randrange(1, 6)):
+            nm = rng.choice([x, y, z, fn, n("x", 0), n("x", 4)])
+            opt = rng.randrange(4)
+            if opt == 0:
+                c = imp(
+                    nm,
+                    rng.choice([i, b, pair(i, b), arr(i)]),
+                    rng.choice([lit(True), lit(False), app("==", xv, yv)]),
+                    c,
+                )
+            elif opt == 1:
+                c = decl(nm, rng.choice(schemas), c)
+            elif opt == 2:
+                c = V.ReflectedFunctionDeclaration(
+                    nm, rng.choice([dep, curried, generic]), (x,), app("+", xv, lit(1)), c
+                )
+            else:
+                c = V.Conjunction(c, rng.choice(goals), loc)
+        yield req("flatten", scope, reg, vc=enc_c(c), phase=rng.choice(["scoped", "contracts", "prepared"]))
+
+
+def reflection_cases():
+    i = Y.t_int
+    x, y, z = n("x", 14), n("y", 15), n("z", 16)
+    f, g, h = n("f", 70), n("g", 71), n("h", 72)
+    xv, yv, zv = map(L.LiquidVar, [x, y, z])
+    fty = ab(i, i, x)
+    gty = ab(i, ab(i, i, y), x)
+    ref_cases = [
+        {},
+        {str(f): ((x,), app("+", xv, lit(1)))},
+        {str(f): ((x,), app("g", xv, lit(2), ident=71)), str(g): ((x, y), app("+", xv, yv))},
+        {str(f): ((x,), app("f", xv, ident=70))},
+        {str(f): ((x,), app("f", app("+", xv, lit(1)), ident=70))},
+        {str(f): ((x,), app("g", xv, lit(1), ident=71)), str(g): ((x, y), app("f", yv, ident=70))},
+        {str(f): ((x,), app("$is:Nat_zero:0", xv))},
+        {str(f): ((x,), app("$field:Nat_succ:0", xv))},
+        {str(f): ((x,), app("$is:Nat_zero:0", xv, ident=8))},
+        {str(f): ((x,), app("ite", app(">", xv, lit(0)), xv, lit(0)))},
+        {
+            str(f): ((x,), app("g", xv, lit(1), ident=71)),
+            str(g): ((x, y), app("h", app("+", xv, yv), ident=72)),
+            str(h): ((x,), app("*", xv, lit(2))),
+        },
+        {str(f): ((x,), app("+", xv, xv))},
+    ]
+    terms = [
+        xv,
+        lit(2),
+        app("f", xv, ident=70),
+        app("f", lit(2), ident=70),
+        app("g", xv, yv, ident=71),
+        app("f", app("g", xv, lit(2), ident=71), ident=70),
+        app("f", app("f", xv, ident=70), ident=70),
+        app("f", xv, yv, ident=70),
+        app("f", ident=70),
+        app("==", app("f", xv, ident=70), app("f", yv, ident=70)),
+        app("g", yv, xv, ident=71),
+    ]
+    for refs in ref_cases:
+        sc = S.SMTContext(["Top"], {str(f): fty, str(g): gty, str(h): fty}, {str(x): i, str(y): i, str(z): i}, [], refs)
+        yield req("guarded", sc)
+        for t0 in terms:
+            for steps in [0, 1, 2, 6]:
+                yield req("ple", sc, expr=encode("liquid", t0), max_steps=steps)
+            yield req("reflection", sc, vc=enc_c(V.LiquidConstraint(t0)))
+    # Source bounded growth test: a recursive expansion is only inspected as
+    # raw PLE, never accepted as guarded recursive proof.
+    sc = S.SMTContext(
+        ["Top"],
+        {str(f): fty},
+        {str(x): i},
+        [],
+        {str(f): ((x,), app("+", app("f", xv, ident=70), app("f", xv, ident=70)))},
+    )
+    yield req("ple", sc, expr=encode("liquid", app("f", xv, ident=70)), max_steps=20)
+
+
+def source_verdict(vc, ctx=None, timeout_ms=1000):
+    """Use actual source flatten and translate, and native Python Z3
+    as the independent oracle; compare proof status, not witness choices."""
+    import z3
+
+    try:
+        for clause in S.flatten(vc, ctx):
+            query = S.translate(clause)
+            if query is False:
+                continue
+            solver = z3.Solver()
+            solver.set(timeout=timeout_ms)
+            solver.add(query)
+            verdict = solver.check()
+            if verdict == z3.sat:
+                return "invalid"
+            if verdict == z3.unknown:
+                return "unknown"
+        return "valid"
+    except (z3.Z3Exception, AssertionError, KeyError, TypeError, ValueError, ZeroDivisionError, AttributeError):
+        return "unsupported"
+
+
+def validity_cases():
+    i, b, s, u = Y.t_int, Y.t_bool, Y.t_string, Y.t_unit
+    x, y, z, p, q, r = n("x", 14), n("y", 15), n("z", 16), n("p", 17), n("q", 18), n("r", 19)
+    xv, yv, zv, pv, qv, rv = map(L.LiquidVar, [x, y, z, p, q, r])
+
+    f = n("f", 70)
+
+    def ar(elem):
+        return t("Array", elem, ident=81)
+
+    def goal(l):
+        return V.LiquidConstraint(l)
+
+    def verify(l, sc=None, vc=None):
+        return req("verify", sc, vc=enc_c(goal(l) if vc is None else vc), timeout_ms=1000)
+
+    sc = S.SMTContext(["Top"], {}, {str(x): i, str(y): i, str(z): i, str(p): b, str(q): b}, [], {})
+    for a, c in itertools.product([-9, -3, -1, 0, 1, 2, 7, 2**95], [-5, -2, -1, 1, 2, 5]):
+        for op, expected in [("/", a // c), ("%", a % c), ("+", a + c), ("-", a - c), ("*", a * c)]:
+            yield verify(app("==", app(op, lit(a), lit(c)), lit(expected)))
+            yield verify(app("==", app(op, lit(a), lit(c)), lit(expected + 1)))
+    for l in [
+        app("==", app("+", xv, lit(0)), xv),
+        app("==", app("-", xv, xv), lit(0)),
+        app("==", app("*", xv, lit(2)), app("+", xv, xv)),
+        app("==", app("*", xv, lit(2)), xv),
+        app("==", app("/", lit(1), lit(0)), lit(1)),
+        app("==", app("%", lit(1), lit(0)), lit(1)),
+        app("-->", app("&&", pv, qv), pv),
+        app("-->", pv, qv),
+        app("||", pv, app("!", pv)),
+        app("&&", pv, app("!", pv)),
+        app("==", app("ite", pv, xv, yv), app("ite", pv, xv, yv)),
+        app("==", app("ite", pv, xv, yv), xv),
+    ]:
+        yield verify(l, sc)
+    for x0 in ["", "simple", "é😀", "\x00", "\\u{41}", "󰀀", "line\nfeed"]:
+        import z3
+
+        length = z3.simplify(z3.Length(z3.StringVal(x0))).as_long()
+        yield verify(app("==", app("String_len", lit(x0)), lit(length)))
+        yield verify(app("==", app("String_len", lit(x0)), lit(length + 1)))
+    string_sc = S.SMTContext(["Top"], {}, {str(x): s, str(y): s, str(z): u}, [app("==", xv, lit("é😀"))], {})
+    for l in [
+        app("==", app("String_len", xv), lit(2)),
+        app("==", xv, yv),
+        app("==", zv, lit(None)),
+        app("!=", zv, lit(None)),
+        app("==", lit(None), lit(None)),
+    ]:
+        yield verify(l, string_sc)
+    # Guarded postcondition with a second parameter dependent on the first;
+    # call appears in premise only. Match direct and let-bound #378 shapes.
+    pos = ref(i, app(">", xv, lit(0)), x)
+    dep = ref(i, app(">", yv, xv), y)
+    post = ref(i, app("==", rv, app("+", xv, yv)), r)
+    sig = ab(pos, ab(dep, post, y), x)
+    call = app("f", xv, yv, ident=70)
+    for guards in [[app(">", xv, lit(0)), app(">", yv, xv)], [app(">", xv, lit(0))], [app(">", yv, xv)], []]:
+        sc2 = S.SMTContext(
+            ["Top"], {str(f): sig}, {str(x): i, str(y): i, str(z): i}, guards + [app("==", zv, call)], {}
+        )
+        yield verify(app("==", zv, app("+", xv, yv)), sc2)
+        yield verify(app(">", zv, xv), sc2)
+        yield verify(app("==", zv, lit(42)), sc2)
+    for ty in [sig, ab(i, ab(i, i, y), x), ab(i, ab(i, ref(i, lit(False), r), y), x)]:
+        sc2 = S.SMTContext(["Top"], {str(f): ty}, {str(x): i, str(y): i}, [app(">", xv, lit(0)), app(">", yv, xv)], {})
+        yield verify(app("==", call, app("+", xv, yv)), sc2)
+        yield verify(lit(False), sc2)
+    sc2 = S.SMTContext(
+        ["Top"], {str(f): ab(i, i, x)}, {str(x): i, str(y): i}, [], {str(f): ((x,), app("+", xv, lit(1)))}
+    )
+    yield verify(app("==", app("f", xv, ident=70), app("+", xv, lit(1))), sc2)
+    yield verify(app("==", app("f", xv, ident=70), xv), sc2)
+    # Nested and symbolic native finite sequences.
+    arr = app("__array_literal", lit(5), lit(9), lit(11), lit(17))
+    cat = app("__array_concat", app("__array_literal", lit(1)), arr)
+    sc3 = S.SMTContext(
+        ["Top"], {}, {str(x): i, str(z): ar(i)}, [app(">=", xv, lit(0)), app("<", xv, lit(4)), app("==", zv, arr)], {}
+    )
+    for index, _ in enumerate([5, 9, 11, 17]):
+        expected = [5, 9, 11, 17][index]
+        yield verify(app("==", app("__array_get", arr, lit(index)), lit(expected)))
+        yield verify(app("==", app("__array_get", arr, lit(index)), lit(expected + 1)))
+    for expr, expected in [
+        (app("__array_size", arr), 4),
+        (app("__array_size", cat), 5),
+        (app("__array_get", cat, lit(3)), 11),
+        (app("__array_size", zv), 4),
+    ]:
+        yield verify(app("==", expr, lit(expected)), sc3)
+        yield verify(app("==", expr, lit(expected + 1)), sc3)
+    for l in [
+        app(">=", app("__array_get", arr, xv), lit(5)),
+        app("<", app("__array_get", arr, xv), lit(17)),
+        app("==", app("__array_get", arr, xv), app("__array_get", zv, xv)),
+        app("==", app("__array_get", arr, lit(4)), lit(0)),
+        app("==", app("__array_get", app("__array_literal", arr, cat), lit(1)), cat),
+    ]:
+        yield verify(l, sc3)
+    for typ, values in [(b, [True, False]), (s, ["é😀", "a"])]:
+        ar0 = app("__array_literal", *(lit(v) for v in values))
+        yield verify(app("==", app("__array_size", ar0), lit(len(values))))
+        yield verify(app("==", app("__array_get", ar0, lit(1)), lit(values[1])))
+    set_a = app("Set_sng", lit(3))
+    set_b = app("Set_sng", lit(7))
+    cup = app("Set_cup", set_a, set_b)
+    for l in [
+        app("Set_mem", lit(3), cup),
+        app("Set_mem", lit(0), cup),
+        app("Set_sub", set_a, cup),
+        app("Set_sub", cup, set_a),
+        app("Set_mem", lit(3), app("Set_dif", cup, set_b)),
+        app("Set_mem", lit(7), app("Set_dif", cup, set_b)),
+        app("==", set_a, app("Set_cap", cup, set_a)),
+    ]:
+        yield verify(l)
+    # Actual source VC binder traversal, repeated sibling scope, independent
+    # clauses and conditional domains.
+    for l in [app(">", xv, lit(0)), app(">=", xv, lit(1)), app("==", xv, lit(2))]:
+        c0 = V.Implication(x, i, app(">", xv, lit(0)), goal(l))
+        yield verify(l, vc=c0)
+        yield verify(l, vc=V.Conjunction(c0, c0))
+
+
+def connected_smt(ctx, term):
+    from aeon.typechecking import typeinfer as P
+    from aeon.typechecking.entailment import entailment_context
+    from aeon.core import terms as T
+
+    local = ctx
+    current = term
+    while isinstance(current, T.Rec):
+        if current.var_name.name == "port_values":
+            base = Y.base(current.var_type)
+            if isinstance(base, Y.TypeConstructor) and base.name.name == "Array":
+                results = []
+                for items in [[], [1, 2], [1, -2], [True, False], [[1], [2, 3]], [[1], [True]]]:
+                    literal = T.Literal(items, base, current.var_value.loc)
+                    try:
+                        c = P.check(local, literal, current.var_type)
+                    except (P.CoreTypeCheckingError, AssertionError, ValueError) as e:
+                        results.append({"status": "type_error", "result": {"error": type(e).__name__}})
+                        continue
+                    try:
+                        vc = entailment_context(local, c)
+                    except (AssertionError, ValueError) as e:
+                        results.append({"status": "projection_error", "result": {"error": type(e).__name__}})
+                        continue
+                    results.append({"status": source_verdict(vc)})
+                return {"stage": "native_array_values", "results": results}
+        local = local.with_var(current.var_name, current.var_type)
+        current = current.body
+    try:
+        vc = P.check(ctx, term, Y.top)
+    except (P.CoreTypeCheckingError, AssertionError, ValueError) as e:
+        return {"stage": "core_check", "result": {"error": type(e).__name__}}
+    try:
+        projected = entailment_context(ctx, vc)
+    except (AssertionError, ValueError) as e:
+        return {"stage": "projection", "result": {"error": type(e).__name__}}
+    return {"stage": "native_smt", "status": source_verdict(projected)}
+
+
+def connected_smt_corpus():
+    import ast
+    from pathlib import Path
+    from desugar_differential import corpus as sources
+
+    prototype = next(iter(sources()))
+    root = Path(__file__).resolve().parents[2]
+    tree = ast.parse((root / "tests/native_refinement_recursion_test.py").read_text())
+    programs = []
+    for fn in tree.body:
+        if isinstance(fn, ast.FunctionDef) and fn.name.startswith("test_"):
+            for node in fn.body:
+                if (
+                    isinstance(node, ast.Assign)
+                    and isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)
+                ):
+                    programs.append(node.value.value)
+    programs += [
+        "def main(x:Int):{r:Int|r=x+1}:=x+1;",
+        "def main(x:Int):{r:Int|r>x}:=x;",
+        "def main(x:{v:Int|v>=0}):{r:Int|r>=0}:=x+1;",
+        "def main(x:Int):{r:Int|r>=0}:=x+1;",
+        "def main(x:Int):{r:Int|r>=0}:=if x>=0 then x else 0-x;",
+        "def main(x:Int):{r:Int|r>=0}:=if x>=0 then x else x;",
+        "def main(_:Int):{r:Int|r = (0-3)}:=7 / (0-3);",
+        "def main(_:Int):{r:Int|r = 3}:=7 / (0-3);",
+        "def main(_:Int):{r:Int|r = (0-2)}:=(0-7) % (0-5);",
+        "def main(_:Int):{r:Int|r = 2}:=(0-7) % (0-5);",
+        "def main(_:Int):{r:Int|r = 0}:=1/0;",
+        "def main(x:Int):Int:=let 1 y:=x in y;",
+        "import Array; def port_values:{a:(Array Int)|Array.size a=2}:=?h;",
+        "import Array; def port_values:{a:(Array Int)|Array.size a=1}:=?h;",
+        "import Array; def port_values:(Array {v:Int|v>0}):=?h;",
+        "import Array; def port_values:(Array (Array Int)):=?h;",
+        "import Array; def port_values:(Array Bool):=?h;",
+    ]
+    for source in programs:
+        yield {
+            **prototype,
+            "request": {
+                **prototype["request"],
+                "source": source,
+                "package": str(root / "aeon"),
+                "lower": True,
+                "bind_result": True,
+                "check_smt": True,
+                "wellformed": False,
+            },
+        }
+
+
+def guarded_validity_cases():
+    i = Y.t_int
+    x, y = n("x", 14), n("y", 15)
+    xv, yv = L.LiquidVar(x), L.LiquidVar(y)
+    f, g = n("f", 70), n("g", 71)
+    nonnegative = ref(i, app(">=", xv, lit(0)), x)
+    positive = ref(i, app(">", xv, lit(0)), x)
+    fty = ab(nonnegative, i, x)
+    decrement = app("-", xv, lit(1))
+    body = app("ite", app("==", xv, lit(0)), lit(0), app("+", lit(1), app("f", decrement, ident=70)))
+    mutual_f = app("ite", app("==", xv, lit(0)), lit(0), app("+", lit(1), app("g", decrement, ident=71)))
+    mutual_g = app("ite", app("==", xv, lit(0)), lit(0), app("+", lit(1), app("f", decrement, ident=70)))
+    for functions, reflections in [
+        ({str(f): fty}, {str(f): ((x,), body)}),
+        ({str(f): ab(positive, i, x)}, {str(f): ((x,), body)}),
+        ({str(f): fty, str(g): fty}, {str(f): ((x,), mutual_f), str(g): ((x,), mutual_g)}),
+    ]:
+        for premises in [[], [app("==", xv, lit(3))], [app(">", xv, lit(0))]]:
+            sc = S.SMTContext(["Top"], functions, {str(x): i, str(y): i}, premises, reflections)
+            for actual, expect in [(lit(0), 0), (lit(1), 1), (lit(3), 3), (lit(5), 5), (xv, 3)]:
+                for r in [expect, expect + 1]:
+                    yield req(
+                        "verify",
+                        sc,
+                        vc=enc_c(V.LiquidConstraint(app("==", app("f", actual, ident=70), lit(r)))),
+                        timeout_ms=1000,
+                    )
+    # A two-parameter recursive call with swapped formal identities must
+    # instantiate simultaneously, not sequentially capture the other actual.
+    ty = ab(nonnegative, ab(nonnegative, i, y), x)
+    swap = app("ite", app("==", xv, lit(0)), yv, app("f", yv, app("-", xv, lit(1)), ident=70))
+    sc = S.SMTContext(
+        ["Top"],
+        {str(f): ty},
+        {str(x): i, str(y): i},
+        [app("==", xv, lit(0)), app("==", yv, lit(1))],
+        {str(f): ((x, y), swap)},
+    )
+    for args, expect in [([lit(0), lit(4)], 4), ([lit(1), lit(2)], 0), ([yv, xv], 0)]:
+        for r in [expect, expect + 1]:
+            yield req(
+                "verify",
+                sc,
+                vc=enc_c(V.LiquidConstraint(app("==", app("f", *args, ident=70), lit(r)))),
+                timeout_ms=1000,
+            )
+
+
+def unicode_cases():
+    # U+1C8A was assigned after the reference's Unicode 15.0. A native
+    # library with newer Unicode tables must not treat it as a lowercase
+    # polymorphic placeholder when Python 3.12 does not.
+    for name in ["α", "\u1c8a", "ñ", "A"]:
+        fun = n("f", 70)
+        x = n("x", 14)
+        ty = ab(t(name, ident=5), t(name, ident=5), x)
+        ctx = S.SMTContext(["Top"], {str(fun): ty}, {}, [], {})
+        yield req("specialize_terms", ctx, terms=encode("liquids", [app("f", lit(1), ident=70)]))

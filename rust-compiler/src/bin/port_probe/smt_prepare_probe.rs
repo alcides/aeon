@@ -1,0 +1,243 @@
+use super::core_typing_probe::value;
+use aeon_compiler::{
+    ast::{Liquid, Type},
+    core_typing::Result,
+    inductives::ConstructorRegistry,
+    name::{FreshCounter, Name},
+    smt_prepare::{self as smt, Clause, Scope, ScopeSnapshot, Specializer, Substitution},
+    vcs::Constraint,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+#[derive(Deserialize)]
+pub struct Request {
+    #[serde(default)]
+    registry: ConstructorRegistry,
+    scope: Option<ScopeSnapshot>,
+    action: Action,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Action {
+    Verify {
+        vc: Constraint,
+        timeout_ms: u32,
+    },
+    SolverVersion,
+    Guarded,
+    Ple {
+        expr: Liquid,
+        max_steps: usize,
+    },
+    Reflection {
+        vc: Constraint,
+    },
+    Rename {
+        vc: Constraint,
+        old: Name,
+        new: Name,
+    },
+    Flatten {
+        vc: Constraint,
+        phase: String,
+    },
+    Contracts {
+        expr: Liquid,
+    },
+    Contract {
+        expr: Liquid,
+        ty: Type,
+    },
+    Mangle {
+        ty: Type,
+    },
+    SpecializeType {
+        ty: Type,
+        subst: Substitution,
+    },
+    TermType {
+        expr: Liquid,
+    },
+    SpecializeTerms {
+        terms: Vec<Liquid>,
+    },
+}
+fn wire(c: Clause) -> Value {
+    json!({"scope":c.scope.snapshot(),"premise":c.premise(),"conclusion":c.conclusion})
+}
+pub fn run(req: Request) -> Value {
+    let mut fresh = FreshCounter::default();
+    let mut scope = req.scope.map(Scope::from_snapshot).unwrap_or_default();
+    let reg = &req.registry;
+    let r: Result<Value> = match req.action {
+        Action::Verify { vc, timeout_ms } => {
+            let verdict =
+                aeon_compiler::smt_solver::verify(&vc, scope, &mut fresh, reg, timeout_ms);
+            let wire = json!(verdict);
+            // Counterexample models and the precise search reason are not
+            // deterministic across implementations; test their presence
+            // separately. Source validity's lazy early exit may also differ
+            // in fresh allocation count from eager native preparation.
+            return json!({"result":{"value":{"status":wire["status"]}}});
+        }
+        Action::SolverVersion => Ok(json!(aeon_compiler::smt_solver::solver_version())),
+        Action::Guarded => {
+            aeon_compiler::smt_reflect::needs_guarded_evaluation(&scope.reflected).map(|v| json!(v))
+        }
+        Action::Ple { expr, max_steps } => {
+            aeon_compiler::smt_reflect::ple_unfold(&expr, &scope.reflected, max_steps)
+                .map(|v| json!(v))
+        }
+        Action::Reflection { vc } => {
+            smt::flatten_prepared(&vc, scope, &mut fresh, reg).and_then(|cs| {
+                cs.into_iter()
+                    .map(|c| {
+                        Ok(match aeon_compiler::smt_reflect::prepare_reflection(c)? {
+                            aeon_compiler::smt_reflect::ReflectionPreparation::Acyclic(c) => {
+                                json!({"mode":"acyclic","clause":wire(c)})
+                            }
+                            aeon_compiler::smt_reflect::ReflectionPreparation::Guarded(c) => {
+                                json!({"mode":"guarded","clause":wire(c)})
+                            }
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()
+                    .map(|v| json!(v))
+            })
+        }
+        Action::Rename { vc, old, new } => {
+            smt::rename_constraint(&vc, &old, &new, &mut fresh, reg).map(|c| json!(c))
+        }
+        Action::Flatten { vc, phase } => {
+            if phase == "scoped" {
+                smt::flatten_scoped(&vc, scope, &mut fresh, reg)
+                    .map(|cs| json!(cs.into_iter().map(wire).collect::<Vec<_>>()))
+            } else if phase == "contracts" {
+                smt::flatten_scoped(&vc, scope, &mut fresh, reg).and_then(|cs| {
+                    cs.into_iter()
+                        .map(|mut c| {
+                            for p in smt::refined_return_contracts(&c.conclusion, &c.scope, reg)? {
+                                c.scope = c.scope.with_premise(p);
+                            }
+                            Ok(wire(c))
+                        })
+                        .collect::<Result<Vec<_>>>()
+                        .map(|v| json!(v))
+                })
+            } else {
+                smt::flatten_prepared(&vc, scope, &mut fresh, reg)
+                    .map(|cs| json!(cs.into_iter().map(wire).collect::<Vec<_>>()))
+            }
+        }
+        Action::Contracts { expr } => {
+            smt::refined_return_contracts(&expr, &scope, reg).map(|r| json!(r))
+        }
+        Action::Contract { expr, ty } => smt::refined_return_contract(&expr, &ty).map(|r| json!(r)),
+        Action::Mangle { ty } => Ok(json!(smt::mangle_sort_name(&ty))),
+        Action::SpecializeType { ty, subst } => smt::specialize(&ty, &subst).map(|r| json!(r)),
+        Action::TermType { expr } => smt::term_type(&expr, &scope, reg).map(|r| json!(r)),
+        Action::SpecializeTerms { terms } => {
+            let mut s = Specializer::default();
+            terms
+                .iter()
+                .map(|t| s.term(t, &mut scope, reg))
+                .collect::<Result<Vec<_>>>()
+                .map(|ts| json!({"terms":ts,"scope":scope.snapshot()}))
+        }
+    };
+    json!({"result":value(r),"fresh":fresh.count().to_string()})
+}
+
+pub fn connected(
+    ctx: aeon_compiler::bindings::Scope<Type>,
+    term: &aeon_compiler::ast::Term,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Value {
+    use aeon_compiler::{
+        ast::{TypeNode, default_location},
+        core_check::Checker,
+        core_typing::TypingContext,
+        entailment::entailment_context,
+    };
+    let ctx = TypingContext::from_initialized_scope(ctx);
+    // Raw values returned by future synthesis solvers are checked separately
+    // from ordinary source Array constructor code. Use the genuine bound
+    // array result type and library scope, not an invented length function.
+    use aeon_compiler::ast::{CoreValue, DecimalInt, Term, TermNode};
+    let mut ext = None;
+    let mut current = term;
+    while let TermNode::Rec {
+        var_name,
+        var_type,
+        var_value,
+        body,
+        ..
+    } = &*current.node
+    {
+        let local = ext.as_ref().unwrap_or(&ctx);
+        if var_name.pretty() == "port_values" {
+            let base = var_type.base();
+            if matches!(&*base.node,TypeNode::Constructor{name,..} if name.pretty()=="Array") {
+                let i = |v: i64| CoreValue::Int(DecimalInt(v.into()));
+                let samples = vec![
+                    vec![],
+                    vec![i(1), i(2)],
+                    vec![i(1), i(-2)],
+                    vec![CoreValue::Bool(true), CoreValue::Bool(false)],
+                    vec![
+                        CoreValue::Array(vec![i(1)]),
+                        CoreValue::Array(vec![i(2), i(3)]),
+                    ],
+                    vec![
+                        CoreValue::Array(vec![i(1)]),
+                        CoreValue::Array(vec![CoreValue::Bool(true)]),
+                    ],
+                ];
+                let mut results = vec![];
+                for items in samples {
+                    let literal = Term::new(
+                        TermNode::Literal {
+                            literal: CoreValue::Array(items),
+                            ty: base.clone(),
+                        },
+                        var_value.loc.clone(),
+                    );
+                    let result = match Checker::new(fresh, registry)
+                        .check(local, &literal, var_type)
+                    {
+                        Ok(c) => match entailment_context(local, c, fresh, registry) {
+                            Ok(vc) => {
+                                json!({"status":json!(aeon_compiler::smt_solver::verify(&vc,Scope::default(),fresh,registry,1000))["status"]})
+                            }
+                            Err(e) => {
+                                json!({"status":"projection_error","result":super::core_typing_probe::error(e)})
+                            }
+                        },
+                        Err(e) => {
+                            json!({"status":"type_error","result":super::subtyping_probe::check_error(e)})
+                        }
+                    };
+                    results.push(result);
+                }
+                return json!({"stage":"native_array_values","results":results});
+            }
+        }
+        ext = Some(local.with_var(var_name.clone(), var_type.clone()));
+        current = body;
+    }
+    let goal = Type::new(TypeNode::Top, default_location());
+    let vc = match Checker::new(fresh, registry).check(&ctx, term, &goal) {
+        Ok(c) => c,
+        Err(e) => {
+            return json!({"stage":"core_check","result":super::subtyping_probe::check_error(e)});
+        }
+    };
+    let projected = match entailment_context(&ctx, vc, fresh, registry) {
+        Ok(c) => c,
+        Err(e) => return json!({"stage":"projection","result":super::core_typing_probe::error(e)}),
+    };
+    let verdict =
+        aeon_compiler::smt_solver::verify(&projected, Scope::default(), fresh, registry, 1000);
+    json!({"stage":"native_smt","status":json!(verdict)["status"]})
+}

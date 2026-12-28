@@ -197,7 +197,7 @@ enum InstantiateInput {
     Type { ty: Type },
     Predicate { predicate: Predicate },
 }
-fn check_error(e: CheckError) -> Value {
+pub(super) fn check_error(e: CheckError) -> Value {
     if let CheckError::Typing(e) = e {
         return error(e);
     }

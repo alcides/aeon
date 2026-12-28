@@ -1282,3 +1282,100 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   with reason (inject deterministic unknown for the test rather than a
   fragile tiny wall-time limit), and session validity cache from TDSyn's
   retryable uncertain-candidate cache. Neither uncertainty is a proof.
+
+## Checkpoint 23 — actual native SMT preparation, reflection and first proof discharge
+
+- `smt_prepare.rs`: actual source `SMTContext` and canonical scope
+  traversal with persistent ordered environments, source trivial cases,
+  exact collision-only alpha renaming including sibling freshness, full
+  conservative name occurrences and memoized constraint rewriting;
+  curried formal variables and nested type arguments; lazy source-order
+  leaf visitor with shared fresh counter and early counterexample stop.
+  Actual per-call guarded result contracts from goal **and premises**,
+  scope/gating checks, lowered type-variable/name specialization, field
+  and nested application typing, Copy-erased logical Array reads and
+  reflected twins, shared per-leaf specialization table. Legacy sorted
+  concrete signature key and source scope/name quirks explicitly documented;
+  no proof identity based on it. Extend deterministic Unicode 15 generated
+  classifications to source lowercase test and reuse exact alnum in core
+  rendering and contract operator detection.
+- `smt_reflect.rs`: source dependency-cycle and datatype-operation mode
+  selection, actual bounded acyclic PLE and guarded ground equations.
+  Guarded mode simultaneously substitutes fresh temporaries, checks all
+  input domain refinements and selected branch conditions using actual
+  Z3 entailment, queues undecided calls and adds only proven-domain
+  equations, preserves specialization state and source work bounds.
+  Unsupported guard decisions cannot manufacture equations; a final SAT
+  with unsupported path translation is reported unsupported.
+- `smt_solver.rs`: first actual native validity implementation. Pin Rust
+  `z3=0.25.2`, official Z3 release 5.4.1 via `z3-sys` gh-release with
+  `Z3_SYS_Z3_VERSION` in Cargo config, matching locked Python oracle 5.4.1.0.
+  Int/Bool/String/Unit, nested concrete sequences and Int/Bool set
+  carriers, concrete set operations and first-order uninterpreted
+  functions; arbitrary integer numerals, signed floor division/modulo,
+  source escaped StringVal, exact Unit sort, literal/concatenated sequence
+  length/access and balanced symbolic table access with out-of-bounds
+  fallback. Real/Float, abstract set macros, exact inductive datatype
+  theory/recursive measures, custom/opaque carriers, Horn assignment and
+  other unsupported paths remain explicit. Verify only UNSAT negated leaf
+  or trivially false negated leaf; SAT counterexample model, unknown reason
+  and unsupported distinct. Use a fresh native context and solver for
+  each independent clause, no unsafe proof caches. Lazy traversal avoids
+  inspecting later siblings after failure.
+- Native dependency: official GitHub release asset
+  `z3-5.4.1-x64-glibc-2.39.zip`, SHA256
+  `b548bac48ef2452b4e09ea2945cf4b011d5f43fcf39e4799df268ee7e0769d85`,
+  contains static libz3.a. Local gh-release downloader could not reach
+  GitHub API from its rustls client on this cloud computer; obtained the
+  same official asset via curl, verified SHA256, populated z3-sys's
+  official per-build OUT_DIR native archive cache, and built without
+  changing crate code, disabling certificate checks, or using Python
+  libraries. Version observed **5.4.1.0 145c0c5**; ldd shows no dynamic
+  libz3.so. CI smoke invokes the statically linked native probe with
+  PATH=/nonexistent and verifies a SAT counterexample and exact version.
+  Other existing Cargo package versions retained (new build dependencies
+  only). Platform portability beyond this Linux validation is still to
+  be tested.
+- Added 3,504 typed preparation requests, 673 reflection-mode/bounded
+  unfolding requests, 569 real native Z3 leaf verdict requests, 96
+  solver-backed guarded recursion/domain verdict requests, 4 Unicode
+  specialization requests and 24 actual connected source programs.
+  All 19 ordinary connected programs reach native SMT, 10 valid and 9
+  invalid. The exact seven frozen native-refinement recursion fixtures
+  (direct argument, let-bound, argument subtyping, ghost axiom all valid;
+  unspecified/weak helper and circular ordinary postcondition invalid)
+  pass both sides. Five actual Array result types exercise 30 raw
+  payloads: 8 valid, 5 SMT-invalid and 17 core type errors, including
+  length and refined/nested/mixed type controls. This is native parse →
+  elaboration → core VCs → entailment → solver, not the full driver.
+- 143 native unit tests, including actual SAT/UNSAT, unknown reason
+  injection, unsupported Float/Horn, guard undecided no equations, scope
+  sibling isolation, bottom-post exclusion and first-counterexample lazy
+  stop. Focused Python reference 39 passed (native refinement recursion,
+  division-by-zero and array-refinement contracts). Exact Z3 build,
+  all-target/all-feature tests, fmt and Clippy passed. Native connected
+  controls executed without Python on PATH.
+- Next: native Real/Float semantics (source literal-only Python vs Z3
+  coercion), complete datatype/scalar/opaque sorts, exact constructors
+  selectors/recognizers and recursive measures, abstract set macro
+  expansion, then whole-constraint Horn assignment before splitting and
+  recursor reachability. Wire actual solver into entailment and driver
+  preconditions before refinement evaluation/folding; preserve #444
+  native return-contract positive and branch/circular negatives as well
+  as unknown vs SAT vs unsupported. Check proof schemes/artifacts and
+  execution afterwards; never infer import trust or synthesis acceptance
+  from the isolated solver. Python remains authoritative.
+- Full differential gate: **58,111 requests, zero mismatches** (4,870
+  added), exit 0 in 5m58.323s. The growing corpus is now streamed in
+  256-request native transport batches, preserving all request generators,
+  oracle comparisons and the denominator while bounding outstanding
+  serialized input/output and mismatches retained. Previous all-at-once
+  attempt was killed with no result when local static Z3 build artifacts
+  filled the cloud computer's 4.9 GB tmpfs; that run is not counted.
+  Preserved the exact verified native probe, removed only generated build
+  artifacts after build/test/clippy, then ran pre-commit sequentially
+  (all hooks green) and the bounded full differential gate. Use a
+  disk-backed CARGO_TARGET_DIR for future local builds. All three native
+  generation checks passed. Previous-head Rust and Docs CI passed;
+  separate Python application CI failed. Independent Python source
+  product/dependencies remain unchanged.

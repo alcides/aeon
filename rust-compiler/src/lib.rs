@@ -97,3 +97,9 @@ pub mod linearity;
 pub mod entailment;
 
 pub mod qualifiers;
+
+pub mod smt_prepare;
+
+pub mod smt_reflect;
+
+pub mod smt_solver;

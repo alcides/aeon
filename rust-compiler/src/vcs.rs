@@ -304,6 +304,12 @@ fn in_ranges(c: char, ranges: &[(u32, u32)]) -> bool {
         })
         .is_ok()
 }
+pub(crate) fn python_is_lower(c: char) -> bool {
+    in_ranges(c, unicode::LOWER)
+}
+pub(crate) fn python_is_alnum(c: char) -> bool {
+    in_ranges(c, unicode::ALNUM)
+}
 pub fn python_string_repr(s: &str) -> String {
     let quote = if s.contains('\'') && !s.contains('"') {
         '"'

@@ -45,6 +45,7 @@ import lowering_differential  # noqa: E402
 import core_typing_differential  # noqa: E402
 import subtyping_differential  # noqa: E402
 import ownership_differential  # noqa: E402
+import smt_prepare_differential  # noqa: E402
 
 
 def kind(value):
@@ -64,6 +65,8 @@ def oracle(r):
         return decorator_differential.oracle(r)
     if op == "desugar_proofs":
         return desugar_proofs_differential.oracle(r)
+    if op == "smt_prepare":
+        return smt_prepare_differential.oracle(r)
     if op == "ownership":
         return ownership_differential.oracle(r)
     if op == "subtyping":
@@ -199,71 +202,85 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", type=Path, required=True)
     args = parser.parse_args()
-    requests = (
-        list(corpus())
-        + list(ast_differential.corpus())
-        + list(ast_differential.array_corpus())
-        + list(parser_differential.corpus())
-        + list(surface_differential.corpus())
-        + list(surface_ast_differential.corpus())
-        + list(binding_differential.corpus())
-        + list(context_differential.corpus())
-        + list(context_differential.bind_corpus())
-        + list(typeclass_differential.corpus())
-        + list(surface_ops_differential.corpus())
-        + list(module_differential.corpus())
-        + list(name_resolution_differential.corpus())
-        + list(interfaces_differential.corpus())
-        + list(inductive_differential.corpus())
-        + list(desugar_helpers_differential.corpus())
-        + list(desugar_types_differential.corpus())
-        + list(desugar_proofs_differential.corpus())
-        + list(decorator_differential.corpus())
-        + list(provider_differential.corpus())
-        + list(desugar_differential.corpus())
-        + list(inference_differential.corpus())
-        + list(elaborate_term_differential.corpus())
-        + list(elaborate_term_differential.connected_corpus())
-        + list(elaborate_term_differential.second_pass_corpus())
-        + list(lowering_differential.corpus())
-        + list(lowering_differential.connected_corpus())
-        + list(core_typing_differential.corpus())
-        + list(core_typing_differential.connected_corpus())
-        + list(ownership_differential.corpus())
-        + list(ownership_differential.connected_corpus())
-        + list(subtyping_differential.corpus())
-        + list(subtyping_differential.horn_corpus())
-        + list(subtyping_differential.checker_corpus())
-        + list(subtyping_differential.recursion_corpus())
-        + list(subtyping_differential.array_entailment_corpus())
-        + list(subtyping_differential.qualifier_corpus())
-        + list(subtyping_differential.connected_corpus())
-        + list(subtyping_differential.connected_checker_corpus())
-        + list(subtyping_differential.connected_entailment_corpus())
-        + list(subtyping_differential.connected_recursion_corpus())
+    # Bound transport and retained oracle data as the corpus grows. Each
+    # request remains independently characterized; adjacent requests still
+    # exercise a shared native probe process within each batch. No per-case
+    # solver deadline or corpus membership changes.
+    requests = itertools.chain(
+        corpus(),
+        ast_differential.corpus(),
+        ast_differential.array_corpus(),
+        parser_differential.corpus(),
+        surface_differential.corpus(),
+        surface_ast_differential.corpus(),
+        binding_differential.corpus(),
+        context_differential.corpus(),
+        context_differential.bind_corpus(),
+        typeclass_differential.corpus(),
+        surface_ops_differential.corpus(),
+        module_differential.corpus(),
+        name_resolution_differential.corpus(),
+        interfaces_differential.corpus(),
+        inductive_differential.corpus(),
+        desugar_helpers_differential.corpus(),
+        desugar_types_differential.corpus(),
+        desugar_proofs_differential.corpus(),
+        decorator_differential.corpus(),
+        provider_differential.corpus(),
+        desugar_differential.corpus(),
+        inference_differential.corpus(),
+        elaborate_term_differential.corpus(),
+        elaborate_term_differential.connected_corpus(),
+        elaborate_term_differential.second_pass_corpus(),
+        lowering_differential.corpus(),
+        lowering_differential.connected_corpus(),
+        core_typing_differential.corpus(),
+        core_typing_differential.connected_corpus(),
+        ownership_differential.corpus(),
+        ownership_differential.connected_corpus(),
+        subtyping_differential.corpus(),
+        subtyping_differential.horn_corpus(),
+        subtyping_differential.checker_corpus(),
+        subtyping_differential.recursion_corpus(),
+        subtyping_differential.array_entailment_corpus(),
+        subtyping_differential.qualifier_corpus(),
+        subtyping_differential.connected_corpus(),
+        subtyping_differential.connected_checker_corpus(),
+        subtyping_differential.connected_entailment_corpus(),
+        smt_prepare_differential.cases(),
+        smt_prepare_differential.reflection_cases(),
+        smt_prepare_differential.validity_cases(),
+        smt_prepare_differential.guarded_validity_cases(),
+        smt_prepare_differential.connected_smt_corpus(),
+        smt_prepare_differential.unicode_cases(),
+        subtyping_differential.connected_recursion_corpus(),
     )
-    proc = subprocess.run(
-        [str(args.probe.resolve())],
-        input="".join(json.dumps(r) + "\n" for r in requests),
-        capture_output=True,
-        encoding="utf-8",
-        check=True,
-        # Aggregate transport limit for the growing multi-phase corpus;
-        # not a per-program compiler or verification deadline.
-        timeout=180,
-    )
-    actual = [json.loads(line) for line in proc.stdout.rstrip("\n").split("\n")]
-    if len(actual) != len(requests):
-        raise AssertionError(f"Probe returned {len(actual)} responses for {len(requests)} requests")
-    differences = []
-    for i, (request, result) in enumerate(zip(requests, actual, strict=True)):
-        expected = oracle(request)
-        if result != expected:
-            differences.append((i, request, expected, result))
-    for diff in differences[:10]:
-        print(json.dumps(diff, ensure_ascii=False))
-    print(f"Native differential: {len(requests)} requests, {len(differences)} mismatches")
-    return bool(differences)
+    count = 0
+    mismatches = 0
+    for batch in itertools.batched(requests, 256):
+        proc = subprocess.run(
+            [str(args.probe.resolve())],
+            input="".join(json.dumps(r) + "\n" for r in batch),
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+            timeout=180,  # transport only, not a per-program solver limit
+        )
+        lines = proc.stdout.rstrip("\n").split("\n")
+        if len(lines) != len(batch):
+            raise AssertionError(f"Probe returned {len(lines)} responses for {len(batch)} requests")
+        for request, line in zip(batch, lines, strict=True):
+            result = json.loads(line)
+            expected = oracle(request)
+            if result != expected:
+                mismatches += 1
+                if mismatches <= 10:
+                    print(json.dumps((count, request, expected, result), ensure_ascii=False), flush=True)
+            count += 1
+        if count % 10240 == 0:
+            print(f"Compared {count} requests so far", flush=True)
+    print(f"Native differential: {count} requests, {mismatches} mismatches")
+    return bool(mismatches)
 
 
 if __name__ == "__main__":

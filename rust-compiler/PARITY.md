@@ -982,3 +982,105 @@ payloads at the actual bound Array result type. These are preparation
 results for the solver, **not acceptance or refutation**. SMT canonical
 scopes, per-call guarded contracts, specialization, reflection evaluation,
 SMT translation/validity and whole-constraint Horn assignment follow next.
+
+## Canonical SMT preparation, reflection, and first native solver discharge
+
+`smt_prepare` now ports the source's actual lexical SMT scope traversal
+and pre-translation pipeline. Scope maps are persistent and insertion
+ordered. Trivial clauses are skipped using the source rules; the bound
+name set spans sibling clauses but lexical variables/premises do not.
+Alpha-renaming occurs only for actual name collisions (including a
+previous sibling's binder); conservative full type/liquid occurrences
+include erased predicates and Horn metadata, not just free variables.
+Shadowed binders stop rewriting. Curried formal variables retain actual
+nested constructor arguments. An unsupported constraint shape is an
+error, not an empty proof. The actual solver walks leaves lazily with the
+same fresh counter, so an early counterexample does not inspect later
+unsupported siblings; source proof-cache skipping is deliberately not
+implemented as a validity shortcut.
+
+Per-call result contracts scan the goal and its accumulated premises,
+including nested calls. Open the result at the application and all
+formals at their arguments; guard it by every refined input domain,
+including dependent later parameters. Omit partial calls, true/false
+posts, unresolved Horn metadata and out-of-scope symbols. Do not recover
+an ordinary definition's postcondition while checking its own body; the
+existing checker controls which declarations are present. Keep the actual
+source operator/name rules, including the exact internal array operation
+IDs, and Python Unicode 15 character classifications.
+Specialization shares one map across each clause's premises, conclusion
+and later guarded reflection calls. It preserves qualified type names,
+nested carriers, constructor fields, logical Copy-erased Array reads and
+reflected twin definitions. It mirrors the legacy source lowered
+type-variable naming convention and sorted concrete-sort signature key
+(the latter does not encode the association of each formal with its
+actual type). That key is not a proof identity; the native solver rejects
+a mismatched actual function domain rather than inventing a new trusted
+contract. The complete datatype/opaque carrier and specialization
+collision review remains a later verifier gate.
+
+`smt_reflect` distinguishes acyclic unfolding from guarded evaluation
+when a datatype operation or dependency cycle is present. Acyclic PLE
+uses source argument order, exact call arity, 256-step/4,096-node and
+seen-term stopping rules, with native checked work/depth bounds.
+Remaining calls stay opaque. Guarded evaluation uses simultaneous
+fresh-name substitution and the source 256-round/call and body
+depth/size limits. Only an actually established input domain and chosen
+branch produce a ground call equation; undecided tests are queued, not
+guessed. Native decision calls use the actual supported Z3 fragment with
+the source's 100 ms guard cap, and do not recursively use the equation
+being justified. Unsupported decisions produce no equation; a final SAT
+answer after an unsupported decision is conservatively reported
+unsupported rather than presented as a definite source counterexample.
+Full datatype guards remain outstanding.
+
+`smt_solver::verify` links the **official native Z3 5.4.1** library through
+the pinned Rust wrapper, not Python, a subprocess fallback, or a fake
+boolean evaluator. The current supported fragment is Int, Bool, String,
+single-inhabitant Unit, finite sequence Array over supported element
+sorts, concrete Int/Bool set carriers (Int singleton/empty and typed
+concrete membership/union/intersection/difference/subset), and
+well-typed first-order uninterpreted functions over these carriers.
+Integer division/modulo implement the source's divisor-sign floor
+semantics, also for two literal operands and division by zero's
+unconstrained SMT term; no zero-divisor obligation is skipped. String
+literals use source Z3Py escape conversion (including NUL and Unicode).
+Arrays use actual native sequence theory; known literal tables retain
+the balanced symbolic-index conditional with the original out-of-bounds
+read, not an unconditional in-bounds assumption. Unused declarations
+are not materialized. Exact scope and actual argument sorts are checked
+before calling a function. Each independent clause uses a fresh solver
+and native context; only unsatisfiability of the negated implication (or
+sound trivial/simplified falsity) establishes a proof. SAT gives a model,
+unknown preserves a reason, and unsupported is distinct from both.
+No proof cache is keyed by legacy source alpha keys, and no unknown
+becomes success.
+
+This is intentionally still a **partial verification seam**, not full
+compiler acceptance. Real/Float semantics, exact inductive datatypes
+and selectors/recognizers/recursive measures, custom/opaque sorts and
+abstract set macros, unresolved Horn assignments, unsupported function
+domains and malformed mixed scalar coercions return unsupported. The
+source's recovery rebinds some mismatched uninterpreted function domains
+during translation; do not silently assume that behavior in the native
+fragment. Higher-order, explicit custom sort scopes and unported
+datatype constructor/measure names are not substituted by opaque Int or
+unconstrained proof symbols. The native solver is not yet the default
+checker, and the full driver still needs precondition-first evaluation,
+Horn solving and checked artifact/proof linking.
+
+The differential harness independently uses actual source flattening
+(instrumented immediately before reflection for the first seam), actual
+source guarded contracts/specialization/reflection and source translation
+plus Z3 for supported proof verdicts. Comparison at the validity seam is
+by proven/invalid/unknown/unsupported status, not a byte-identical model
+or source cache-driven allocation counts. Native model presence and
+deterministically injected unknown/reason are separately unit-tested.
+The connected program seam goes through genuine parse, preparation,
+elaboration, lowering, binding, core checker, entailment projection and
+native solver; it does not yet include all source driver/Horn/ownership/
+execution steps. It includes all seven real frozen
+`native_refinement_recursion_test.py` examples (four valid, three invalid),
+and raw native array payloads at the actual packaged Array types. Native
+PATH-absent smoke tests verify the pinned library version and SAT
+counterexample, with no dynamic libz3 dependency.

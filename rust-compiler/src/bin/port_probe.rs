@@ -42,6 +42,9 @@ mod subtyping_probe;
 #[path = "port_probe/surface_ops_probe.rs"]
 mod surface_ops_probe;
 
+#[path = "port_probe/smt_prepare_probe.rs"]
+mod smt_prepare_probe;
+
 use aeon_compiler::{
     kind::Kind,
     location::{Location, Position},
@@ -75,6 +78,9 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    SmtPrepare {
+        request: smt_prepare_probe::Request,
+    },
     Ownership {
         request: ownership_probe::Request,
     },
@@ -245,6 +251,7 @@ fn execute(request: Request) -> Result<Value, String> {
         Request::DesugarProofs { request } => desugar_proofs_probe::run(request),
         Request::DesugarTypes { request } => desugar_types_probe::run(request),
         Request::Ownership { request } => ownership_probe::run(request)?,
+        Request::SmtPrepare { request } => smt_prepare_probe::run(request),
         Request::Subtyping { request } => subtyping_probe::run(request),
         Request::CoreTyping { request } => core_typing_probe::run(request),
         Request::Lowering { request } => lowering_probe::run(request),
