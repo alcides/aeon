@@ -570,3 +570,51 @@ inference-typed predicate terms in the type graph and remove the exception,
 then implement complete inference removal, lexical refinement selectors,
 instance evidence resolution, second-pass errors, and lowering. A synthetic
 type argument or an unchecked dictionary must never be treated as evidence.
+
+## Complete surface elaboration and typed dependent predicates
+
+Graph types now store the same typed Term intermediate used by elaboration,
+including inside refinement predicates and datatype refinements. Value
+substitution preserves the actual replacement tree and arena annotation IDs;
+a predicate lambda that contains an inferred type application is never
+prematurely exported, weakened, or substituted by a placeholder. Source
+type identity remains memoized and ordinary syntax is lifted without fresh
+inference allocation. Recursive declaration annotations, companions and
+metrics also carry typed graph references. Preserve the source's distinction
+between alpha comparison (unknown graph type cases compare false) and
+dataclass equality (live bounds, source metadata, cycle guard). The formerly
+explicit known-gap fixture now participates in ordinary exact differential
+comparison; no exception remains in the harness.
+
+Source synth/check and re-synthesis of the typed intermediate share the
+same native algorithm. Bound provenance and conflict requirements can carry
+an elaborated term, including unresolved type arguments; diagnostics with
+unexportable source/type annotations remain structured instead of inventing
+surface syntax. During removal, re-synthesize the original elaborated let
+value (with the source's honest Top fallback) and the already-processed
+type-application body. Preserve fresh allocation, explicit supplied
+refinements, Base/Arrow kind behavior and inferred Horn holes, not proofs.
+
+The connected second pass performs union/intersection removal with lexical
+scope, selector resolution inside refinements, ordered-comparison rejection,
+and class-evidence resolution using the actual compilation-local registry.
+Lexical givens and projected superclass evidence precede global instances;
+unique unresolved-variable-compatible givens are considered only after
+exact matching. Match full class heads and arguments, higher-kinded
+constructor patterns, repeated forall variables, dependent instance
+constraints, ambiguity and nontermination checks. Resulting dictionary terms
+must still be checked in core. The first-pass rejection prevents all second
+pass work; second-pass diagnostics accumulate per declared top-level
+definition and return no eligible term on error.
+
+Compare the actual Python check and removal spines, source-generated
+declarations, source/synthetic locations, typed results and causal bound
+state; include real packaged library imports, lexical/given/class instances,
+refinement selector placement, explicit abstract predicate lambdas and
+captured-variable controls. Native elaboration success is distinct from core
+verification, runtime execution and source-level assertions. The captured
+wrapper variants with equal input and stronger output refinement all
+elaborate, although the reference verifier rejects the stronger result;
+retain those as future checked-compiler gates. Only a genuinely
+inference-free term can be exported to ordinary surface syntax, and the next
+stage must lower that term and its context before any verifier claim.

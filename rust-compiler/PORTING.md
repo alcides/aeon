@@ -760,3 +760,56 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   returned two second-pass non-orderable comparison errors. First-pass
   native differential recovery includes the mixed and later-reference case;
   the second pass remains to be ported.
+
+## Checkpoint 15 — typed dependent predicates and both elaboration passes
+
+- `inference_terms.rs`: graph-typed predicate terms, datatype refinements,
+  recursive declaration annotations, companion signatures and metrics, shared
+  source lifting and capture-aware value substitution. Preserve exact inferred
+  type application identity in an embedded predicate/dictionary. Native
+  dataclass and alpha comparisons stay distinct, including the source's
+  false alpha comparison for inference-only types. Type export refuses
+  unresolved annotations instead of displaying invented syntax.
+- Reworked the synth/check implementation to use the same typed intermediate
+  for source and re-synthesis; ordered bound provenance and conflict source
+  terms now carry graph annotations. Remove the temporary optional
+  replacement/error path and the explicit known-gap exception from the
+  differential gate. The original explicit type/explicit refinement lambda
+  regression and captured-variable wrappers now match the independent source.
+- `elaboration_remove.rs`: actual second pass, context-sensitive type
+  resolution and lexical refinement-method rewriting, re-synthesis of let
+  values and type application bodies, honest Top fallback, inferred Horn
+  holes, ordered comparison checks and preservation of explicit refinements.
+  First-pass failure prevents removal entirely, and second-pass diagnostic
+  recovery returns no eligible term on error.
+- `instance_resolution.rs`: actual instance dictionary selection from lexical
+  givens, transitive superclass projections and class registry. Full type
+  argument matching, higher-kinded heads, repeated parameters, unique
+  compatible unresolved lexical constraints, recursive instance evidence,
+  ambiguity, missing instance and decreasing-size/trail checks. No dictionary
+  is trusted or verified at elaboration.
+- Added 560 independent second-pass differential requests (257 previous
+  connected fixtures, 290 expression-level check/spine cases, and 13 new
+  real-library/refinement-method/captured-variable controls). Native outcomes:
+  201 eligible intermediate terms without internal type tags in their wire
+  representations, 301 diagnostic rejections, 49 preparation/parse failures,
+  nine other/assertion results. A matching rejection is not accepted
+  verification. Actual source driver accepts the captured wrapper with
+  input 4/output >0, rejects input 1/output >10 and the same-input 4/output
+  >10 mutant with a refinement relation error; all three elaborate in both
+  implementations. Preserve these controls for core checking.
+- Verification: 86 Rust unit tests (four new), build/fmt/Clippy, 140 focused
+  Python reference tests (one luhn deselected). Valid complete source
+  elaboration runs without Python on PATH. The previous checkpoint's Rust
+  and Docs workflows passed, full Python workflow failed separately.
+- Next: lower the actual successful elaboration result and context to core
+  (including liquid/ordinary/refinement-polymorphic conversion, Horn
+  environments, predicate terms and lowering error categories); complete
+  core binding/companion reconstruction, ownership and type checking,
+  SMT/Horn and actual proof completion, checked module linking/artifacts,
+  evaluation/codegen and native public CLI/LSP/synthesis. The compiler is
+  not yet a verifier or a runnable replacement.
+- Exact final corpus: **29,807 requests, zero mismatches** (3m19s).
+  The former checkpoint 14 known divergence is now an ordinary matching
+  case. Source and target tested independently; no exception masks a
+  mismatch. Repository pre-commit also passed.

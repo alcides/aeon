@@ -2,17 +2,16 @@
 //! between compatible base types and unresolved refinement obligations.
 use crate::{
     ast::default_location,
+    elaborate_term::{Term, TermNode},
     elaboration_types::{InferError, Node, Result, TypeGraph, TypeId},
     name::{FreshCounter, Name},
     surface_ast::{STerm, STermNode, SType},
-    surface_equality::term_equality,
-    surface_substitute,
 };
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 pub struct Conflict {
-    pub requirements: [(TypeId, Option<STerm>); 2],
+    pub requirements: [(TypeId, Option<Term>); 2],
     pub parameter: Option<String>,
     pub function: Option<STerm>,
 }
@@ -22,7 +21,7 @@ impl TypeGraph {
     pub(crate) fn substitute_value(
         &mut self,
         id: TypeId,
-        rep: Option<&STerm>,
+        rep: &Term,
         alpha: &Name,
         depth: usize,
     ) -> Result<TypeId> {
@@ -41,7 +40,7 @@ impl TypeGraph {
             } => Refined {
                 name,
                 inner: go(self, inner)?,
-                predicate: surface_substitute::substitute_optional_term(&predicate, rep, alpha)?,
+                predicate: predicate.substitute_value(self, rep, alpha, depth + 1)?,
             },
             Arrow {
                 name,
@@ -82,7 +81,7 @@ impl TypeGraph {
                     .collect::<Result<_>>()?,
                 refinements: refinements
                     .iter()
-                    .map(|p| surface_substitute::substitute_optional_term(p, rep, alpha))
+                    .map(|p| p.substitute_value(self, rep, alpha, depth + 1))
                     .collect::<std::result::Result<_, _>>()?,
             },
             _ => return Ok(id),
@@ -104,7 +103,7 @@ impl TypeGraph {
         }
         let id = self.normalize(id)?;
         let rec = |g: &mut Self, t| g.rename_refinement_parameter(t, old, new, depth + 1);
-        let rep = STerm::var(new.clone(), default_location());
+        let rep = Term::original(&STerm::var(new.clone(), default_location()));
         use Node::*;
         let n = match self.node(id).node.clone() {
             Refined {
@@ -114,7 +113,7 @@ impl TypeGraph {
             } => Refined {
                 name,
                 inner: rec(self, inner)?,
-                predicate: surface_substitute::substitute_term(&predicate, &rep, old)?,
+                predicate: predicate.substitute_value(self, &rep, old, depth + 1)?,
             },
             Arrow {
                 name,
@@ -152,7 +151,7 @@ impl TypeGraph {
                     .collect::<Result<_>>()?,
                 refinements: refinements
                     .iter()
-                    .map(|p| surface_substitute::substitute_term(p, &rep, old))
+                    .map(|p| p.substitute_value(self, &rep, old, depth + 1))
                     .collect::<std::result::Result<_, _>>()?,
             },
             _ => return Ok(id),
@@ -217,15 +216,22 @@ impl TypeGraph {
                 predicate,
             } => {
                 let predicate = match &*predicate.node {
-                    STermNode::SApplication { fun, arg }
-                        if matches!(&*fun.node, STermNode::SImplicitRefinementHole { .. }) =>
+                    TermNode::Application(fun, arg) if matches!(&*fun.node,TermNode::Original(t) if matches!(&*t.node,STermNode::SImplicitRefinementHole{..})) =>
                     {
-                        let STermNode::SImplicitRefinementHole { name } = &*fun.node else {
+                        let TermNode::Original(t) = &*fun.node else {
                             unreachable!()
                         };
-                        STerm::app(
-                            STerm::new(STermNode::SHole { name: name.clone() }, fun.loc.clone()),
-                            arg.clone(),
+                        let STermNode::SImplicitRefinementHole { name } = &*t.node else {
+                            unreachable!()
+                        };
+                        Term::new(
+                            TermNode::Application(
+                                Term::original(&STerm::new(
+                                    STermNode::SHole { name: name.clone() },
+                                    fun.loc.clone(),
+                                )),
+                                arg.clone(),
+                            ),
                             predicate.loc.clone(),
                         )
                     }
@@ -302,7 +308,7 @@ impl TypeGraph {
                     inner: j,
                     predicate: q,
                 },
-            ) => same(self, i, j)? && term_equality(&p, &q, &HashMap::from([(a, b)])),
+            ) => same(self, i, j)? && p.alpha_eq(self, &q, &HashMap::from([(a, b)])),
             (Refined { inner, .. }, _) => same(self, inner, right)?,
             (_, Refined { inner, .. }) => same(self, left, inner)?,
             (
@@ -321,15 +327,15 @@ impl TypeGraph {
                     instance: ins2,
                 },
             ) => {
-                let common = STerm::var(
+                let common = Term::original(&STerm::var(
                     Name::new("_inferred_binder", fresh.fresh()),
                     default_location(),
-                );
+                ));
                 if q != p || ins != ins2 || !self.same_at(i, j, fresh, depth + 1)? {
                     false
                 } else {
-                    let r = self.substitute_value(r, Some(&common), &a, 0)?;
-                    let s = self.substitute_value(s, Some(&common), &b, 0)?;
+                    let r = self.substitute_value(r, &common, &a, 0)?;
+                    let s = self.substitute_value(s, &common, &b, 0)?;
                     self.same_at(r, s, fresh, depth + 1)?
                 }
             }
@@ -351,7 +357,7 @@ impl TypeGraph {
                     || !ar
                         .iter()
                         .zip(&br)
-                        .all(|(p, q)| term_equality(p, q, &HashMap::new()))
+                        .all(|(p, q)| p.alpha_eq(self, q, &HashMap::new()))
                 {
                     false
                 } else {
@@ -370,9 +376,9 @@ impl TypeGraph {
         if let Node::Refined {
             name, predicate, ..
         } = &self.node(id).node
-            && let STermNode::SApplication { fun, arg } = &*predicate.node
-            && matches!(&*fun.node, STermNode::SHole { .. })
-            && matches!(&*arg.node,STermNode::SVar{name:n} if n==name)
+            && let TermNode::Application(fun, arg) = &*predicate.node
+            && matches!(&*fun.node,TermNode::Original(t) if matches!(&*t.node,STermNode::SHole{..}))
+            && matches!(&*arg.node,TermNode::Original(t) if matches!(&*t.node,STermNode::SVar{name:n} if n==name))
         {
             return true;
         }
@@ -447,7 +453,7 @@ impl TypeGraph {
                     || !ar
                         .iter()
                         .zip(&br)
-                        .all(|(p, q)| term_equality(p, q, &HashMap::new()))
+                        .all(|(p, q)| p.alpha_eq(self, q, &HashMap::new()))
                 {
                     return Ok(None);
                 }
@@ -639,7 +645,7 @@ impl TypeGraph {
                 predicate,
             } => {
                 let inner = go(self, inner)?;
-                if has_method(&predicate) {
+                if predicate.has_method() {
                     return Err(InferError::PendingMethodResolution);
                 }
                 Refined {
@@ -788,11 +794,11 @@ impl TypeGraph {
         root: TypeId,
         bounds: [TypeId; 2],
         resolved: [TypeId; 2],
-        primary: Option<&STerm>,
+        primary: Option<&Term>,
         fresh: &mut FreshCounter,
     ) -> Result<Conflict> {
         let vars = self.graph_variables(root);
-        let mut sources: [Option<STerm>; 2] = [None, None];
+        let mut sources: [Option<Term>; 2] = [None, None];
         for i in 0..2 {
             let mut best = None;
             for var in &vars {
@@ -893,31 +899,6 @@ impl TypeGraph {
         })
     }
 }
-fn has_method(t: &STerm) -> bool {
-    use STermNode::*;
-    match &*t.node {
-        SMethodSelector { .. } => true,
-        SApplication { fun, arg }
-        | SRefinementApplication {
-            body: fun,
-            refinement: arg,
-        } => has_method(fun) || has_method(arg),
-        SIf {
-            cond,
-            then,
-            otherwise,
-        } => has_method(cond) || has_method(then) || has_method(otherwise),
-        SLet {
-            var_value, body, ..
-        } => var_value.as_ref().is_some_and(has_method) || has_method(body),
-        SRec {
-            var_value, body, ..
-        } => has_method(var_value) || has_method(body),
-        SAnnotation { expr, .. } | STypeApplication { body: expr, .. } => has_method(expr),
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -946,10 +927,19 @@ mod tests {
         assert_eq!(c.parameter.as_deref(), Some("a"));
         assert_eq!(c.function, Some(f));
         assert_eq!(
-            [c.requirements[0].1.clone(), c.requirements[1].1.clone()],
+            [
+                c.requirements[0]
+                    .1
+                    .as_ref()
+                    .map(|t| t.to_surface(&g).unwrap()),
+                c.requirements[1]
+                    .1
+                    .as_ref()
+                    .map(|t| t.to_surface(&g).unwrap())
+            ],
             [Some(a), Some(b.clone())]
         );
-        assert_eq!(source, Some(b));
+        assert_eq!(source.map(|t| t.to_surface(&g).unwrap()), Some(b));
     }
     #[test]
     fn inferred_arrow_comparison_does_not_ignore_multiplicity() {

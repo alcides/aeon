@@ -36,6 +36,8 @@ pub struct Request {
     bind_result: bool,
     #[serde(default)]
     elaborate: bool,
+    #[serde(default)]
+    complete_elaboration: bool,
 }
 fn error(e: DesugarError) -> Value {
     match e {
@@ -59,9 +61,7 @@ fn error(e: DesugarError) -> Value {
             json!({"error":"ValueError","message":msg})
         }
         DesugarError::ProofPrep(ProofPrepError::AssertionError)
-        | DesugarError::Substitution(
-            SubstitutionError::AssertionError | SubstitutionError::UnresolvedReplacement,
-        ) => {
+        | DesugarError::Substitution(SubstitutionError::AssertionError) => {
             json!({"error":"AssertionError"})
         }
         DesugarError::ProofPrep(ProofPrepError::ExpansionLimit) => json!({"error":"ResourceLimit"}),
@@ -174,7 +174,13 @@ pub fn run(req: Request) -> Result<Value, String> {
             if !req.bind_result {
                 return json!({"error":"ElaborationRequiresBinding"});
             }
-            return super::elaborate_term_probe::connected(&d.elabcontext, &d.program, &mut fresh);
+            return super::elaborate_term_probe::connected(
+                &d.elabcontext,
+                &d.program,
+                &mut fresh,
+                req.complete_elaboration,
+                &classes,
+            );
         }
         json!({"desugared":before,"bound_program":if req.bind_result{json!(d.program)}else{Value::Null},"bound_context":if req.bind_result{encode_context(&d.elabcontext)}else{Value::Null}})
     })();

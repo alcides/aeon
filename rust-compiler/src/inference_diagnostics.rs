@@ -57,7 +57,7 @@ fn conflict_text(g: &TypeGraph, c: &Conflict) -> Option<String> {
             let filename = std::path::Path::new(file).file_name()?.to_str()?;
             lines.push(format!(
                 "- {ty} required by `{}` at {filename}:{}:{}.",
-                expression_text(s),
+                expression_text(&s.to_surface(g).ok()?),
                 start.line,
                 start.column
             ));
@@ -89,10 +89,11 @@ impl TypeGraph {
                 } else {
                     let expected = type_text(self, *sup)?;
                     let actual = type_text(self, *sub)?;
-                    let where_ = source
-                        .as_ref()
-                        .map(|s| format!(" in `{}`", expression_text(s)))
-                        .unwrap_or_default();
+                    let where_ = if let Some(s) = source {
+                        format!(" in `{}`", expression_text(&s.to_surface(self).ok()?))
+                    } else {
+                        String::new()
+                    };
                     format!("Type mismatch{where_}: expected {expected}, got {actual}.")
                 };
                 Some(Diagnostic { message, loc })
@@ -116,10 +117,11 @@ impl TypeGraph {
                 } else {
                     let left = type_text(self, resolved[0])?;
                     let right = type_text(self, resolved[1])?;
-                    let where_ = source
-                        .as_ref()
-                        .map(|s| format!(" in `{}`", expression_text(s)))
-                        .unwrap_or_default();
+                    let where_ = if let Some(s) = source {
+                        format!(" in `{}`", expression_text(&s.to_surface(self).ok()?))
+                    } else {
+                        String::new()
+                    };
                     format!(
                         "Conflicting types{where_}: {left} and {right}.\nAll uses of an inferred type must agree. Check the argument types, type annotations, and explicit type arguments."
                     )

@@ -3,13 +3,14 @@
 //! Inference-only nodes cannot be converted to surface syntax until solved.
 use crate::{
     ast::default_location,
+    elaborate_term::{Term, TermNode},
     kind::Kind,
     location::Location,
     multiplicity::Multiplicity,
     name::{FreshCounter, Name},
     surface_analysis::get_type_vars,
     surface_ast::{STerm, STermNode, SType, STypeNode},
-    surface_substitute::{self, SubstitutionError},
+    surface_substitute::SubstitutionError,
 };
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -19,7 +20,7 @@ pub struct TypeId(usize);
 #[derive(Clone, Debug)]
 pub struct Bound {
     pub ty: TypeId,
-    pub source: Option<STerm>,
+    pub source: Option<Term>,
 }
 #[derive(Clone, Debug)]
 pub struct Variable {
@@ -36,12 +37,12 @@ pub enum Node {
     Constructor {
         name: Name,
         args: Vec<TypeId>,
-        refinements: Vec<STerm>,
+        refinements: Vec<Term>,
     },
     Refined {
         name: Name,
         inner: TypeId,
-        predicate: STerm,
+        predicate: Term,
     },
     Arrow {
         name: Name,
@@ -85,12 +86,12 @@ pub enum InferError {
         second: TypeId,
         resolved: [TypeId; 2],
         context: Option<Box<crate::inference_resolution::Conflict>>,
-        source: Option<STerm>,
+        source: Option<Term>,
     },
     Subtyping {
         sub: TypeId,
         sup: TypeId,
-        source: Option<STerm>,
+        source: Option<Term>,
         context: Option<Box<crate::inference_resolution::Conflict>>,
     },
 }
@@ -173,7 +174,10 @@ impl TypeGraph {
             } => Node::Constructor {
                 name: name.clone(),
                 args: args.iter().map(|t| self.import_surface(t)).collect(),
-                refinements: refinements.clone(),
+                refinements: refinements
+                    .iter()
+                    .map(|p| Term::from_surface(self, p))
+                    .collect(),
             },
             SRefinedType {
                 name,
@@ -182,7 +186,7 @@ impl TypeGraph {
             } => Node::Refined {
                 name: name.clone(),
                 inner: self.import_surface(ty),
-                predicate: refinement.clone(),
+                predicate: Term::from_surface(self, refinement),
             },
             SAbstractionType {
                 var_name,
@@ -215,7 +219,7 @@ impl TypeGraph {
     pub fn export_surface(&self, id: TypeId) -> Result<SType> {
         self.export_at(id, 0)
     }
-    fn export_at(&self, id: TypeId, depth: usize) -> Result<SType> {
+    pub(crate) fn export_at(&self, id: TypeId, depth: usize) -> Result<SType> {
         if depth > 512 {
             return Err(InferError::ResourceLimit);
         }
@@ -231,7 +235,10 @@ impl TypeGraph {
             } => STypeNode::STypeConstructor {
                 name: name.clone(),
                 args: args.iter().map(|t| go(*t)).collect::<Result<_>>()?,
-                refinements: refinements.clone(),
+                refinements: refinements
+                    .iter()
+                    .map(|p| p.export_at(self, depth + 1))
+                    .collect::<Result<_>>()?,
             },
             Refined {
                 name,
@@ -240,7 +247,7 @@ impl TypeGraph {
             } => STypeNode::SRefinedType {
                 name: name.clone(),
                 ty: go(*inner)?,
-                refinement: predicate.clone(),
+                refinement: predicate.export_at(self, depth + 1)?,
             },
             Arrow {
                 name,
@@ -324,17 +331,15 @@ impl TypeGraph {
                 predicate: inner_pred,
             } = self.node(inner).node.clone()
         {
-            let v = STerm::var(name.clone(), default_location());
-            let left = surface_substitute::substitute_term(&inner_pred, &v, &inner_name)?;
-            let p = STerm::app(
-                STerm::app(
-                    STerm::var(Name::new("&&", 0), default_location()),
+            let v = Term::original(&STerm::var(name.clone(), default_location()));
+            let left = inner_pred.substitute_value(self, &v, &inner_name, 0)?;
+            let p = Term::synthetic(TermNode::Application(
+                Term::synthetic(TermNode::Application(
+                    Term::original(&STerm::var(Name::new("&&", 0), default_location())),
                     left,
-                    default_location(),
-                ),
+                )),
                 predicate,
-                default_location(),
-            );
+            ));
             return Ok(self.synthetic(Node::Refined {
                 name,
                 inner,
@@ -526,6 +531,16 @@ impl TypeGraph {
         ty: TypeId,
         source: Option<STerm>,
     ) -> Result<()> {
+        let source = source.map(|t| Term::from_surface(self, &t));
+        self.add_bound_term(var, upper, ty, source)
+    }
+    pub(crate) fn add_bound_term(
+        &mut self,
+        var: TypeId,
+        upper: bool,
+        ty: TypeId,
+        source: Option<Term>,
+    ) -> Result<()> {
         let Node::UVar(v) = &mut self.nodes[var.0].node else {
             return Err(InferError::Assertion);
         };
@@ -580,6 +595,17 @@ impl TypeGraph {
         type_vars: &HashSet<Name>,
         fresh: &mut FreshCounter,
     ) -> Result<Vec<TypeId>> {
+        let source = source.map(|t| Term::from_surface(self, &t));
+        self.unify_term(sub, sup, source, type_vars, fresh)
+    }
+    pub(crate) fn unify_term(
+        &mut self,
+        sub: TypeId,
+        sup: TypeId,
+        source: Option<Term>,
+        type_vars: &HashSet<Name>,
+        fresh: &mut FreshCounter,
+    ) -> Result<Vec<TypeId>> {
         let mut fuel = 100_000;
         self.unify_at(sub, sup, source.as_ref(), type_vars, fresh, 0, &mut fuel)
     }
@@ -588,7 +614,7 @@ impl TypeGraph {
         &mut self,
         sub: TypeId,
         sup: TypeId,
-        source: Option<&STerm>,
+        source: Option<&Term>,
         type_vars: &HashSet<Name>,
         fresh: &mut FreshCounter,
         depth: usize,
@@ -667,7 +693,7 @@ impl TypeGraph {
                 if v.upper.iter().any(|b| b.ty == sup) {
                     return Ok(vec![]);
                 }
-                self.add_bound(sub, true, sup, source.cloned())?;
+                self.add_bound_term(sub, true, sup, source.cloned())?;
                 let propagated = (|| -> Result<()> {
                     if matches!(v.kind, Some(Kind::Arrow(..))) {
                         for b in v.lower.iter().chain(&v.upper) {
@@ -698,7 +724,7 @@ impl TypeGraph {
                 if v.lower.iter().any(|b| b.ty == sub) {
                     return Ok(vec![]);
                 }
-                self.add_bound(sup, false, sub, source.cloned())?;
+                self.add_bound_term(sup, false, sub, source.cloned())?;
                 let propagated = (|| -> Result<()> {
                     if matches!(v.kind, Some(Kind::Arrow(..))) {
                         for b in v.lower.iter().chain(&v.upper) {
@@ -725,14 +751,24 @@ impl TypeGraph {
                 }
             }
             (Forall { name, body, .. }, _) => {
-                let v = self.polymorphic_variable(&name, None, source.cloned(), fresh);
+                let v = self.polymorphic_variable(
+                    &name,
+                    None,
+                    source.and_then(Term::head_source),
+                    fresh,
+                );
                 let ty = self.substitute(body, &name, v, false, fresh)?;
                 let mut out = vec![ty];
                 out.extend(u!(ty, sup, source)?);
                 return Ok(out);
             }
             (_, Forall { name, body, .. }) => {
-                let v = self.polymorphic_variable(&name, None, source.cloned(), fresh);
+                let v = self.polymorphic_variable(
+                    &name,
+                    None,
+                    source.and_then(Term::head_source),
+                    fresh,
+                );
                 let ty = self.substitute(body, &name, v, false, fresh)?;
                 u!(sub, ty, source)?;
             }
@@ -793,9 +829,7 @@ impl TypeGraph {
             }
             use Node::*;
             let mut es = |x: TypeId, y: TypeId| eq(g, x, y, seen);
-            let terms = |a: &[STerm], b: &[STerm]| {
-                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.source_eq(b))
-            };
+
             match (&n.node, &m.node) {
                 (Var(a), Var(b)) => a == b,
                 (
@@ -811,7 +845,8 @@ impl TypeGraph {
                     },
                 ) => {
                     a == b
-                        && terms(ar, br)
+                        && ar.len() == br.len()
+                        && ar.iter().zip(br).all(|(a, b)| a.source_eq_by(b, &mut es))
                         && aa.len() == ba.len()
                         && aa.iter().zip(ba).all(|(a, b)| es(*a, *b))
                 }
@@ -826,7 +861,7 @@ impl TypeGraph {
                         inner: j,
                         predicate: q,
                     },
-                ) => a == b && p.source_eq(q) && es(*i, *j),
+                ) => a == b && p.source_eq_by(q, &mut es) && es(*i, *j),
                 (
                     Arrow {
                         name: a,

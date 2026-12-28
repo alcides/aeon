@@ -67,4 +67,7 @@ pub mod elaboration_types;
 pub mod inference_resolution;
 
 pub mod elaborate_term;
+pub mod elaboration_remove;
 pub mod inference_diagnostics;
+mod inference_terms;
+mod instance_resolution;

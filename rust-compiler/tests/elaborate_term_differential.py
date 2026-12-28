@@ -15,6 +15,9 @@ from aeon.errors import (
     UnificationFailedError,
     UnificationUnknownTypeError,
     MethodResolutionError,
+    InstanceResolutionError,
+    TypeClassError,
+    NonOrderableComparisonError,
 )
 from aeon.utils.name import fresh_counter
 from surface_ast_differential import encode
@@ -23,7 +26,7 @@ from lark.exceptions import UnexpectedCharacters, UnexpectedToken, VisitError
 from aeon.errors import AeonError
 
 
-def run(ctx, term, expected, spine=False):
+def run(ctx, term, expected, spine=False, complete=False):
     """Observe actual allocations; never prepopulate or replay native bounds."""
     variables = []
     orig = E.UnificationVar.__init__
@@ -55,7 +58,11 @@ def run(ctx, term, expected, spine=False):
     def diagnostic(error, types):
         if error.context is not None:
             types = [r.type for r in error.context.requirements]
-        if any(internal(t) for t in types):
+        if (
+            any(internal(t) for t in types)
+            or internal(error.expr)
+            or (error.context is not None and any(internal(r.source) for r in error.context.requirements))
+        ):
             return None
         try:
             return {"message": str(error), "loc": encode(error.position())}
@@ -67,7 +74,7 @@ def run(ctx, term, expected, spine=False):
             None
             if c is None
             else {
-                "requirements": [[wire(r.type), encode(r.source)] for r in c.requirements],
+                "requirements": [[wire(r.type), wire(r.source)] for r in c.requirements],
                 "parameter": c.parameter,
                 "function": encode(c.function),
             }
@@ -75,7 +82,14 @@ def run(ctx, term, expected, spine=False):
 
     def error(e):
         if isinstance(e, UnificationUnknownTypeError):
-            return {"error": type(e).__name__, "term": encode(e.term)}
+            return {"error": type(e).__name__, "term": wire(e.term)}
+        if isinstance(e, InstanceResolutionError):
+            return {"error": type(e).__name__, "class_name": e.class_name, "head": e.head, "loc": encode(e.loc)}
+        if isinstance(e, TypeClassError):
+            return {"error": type(e).__name__, "message": str(e), "loc": encode(e.loc)}
+        if isinstance(e, NonOrderableComparisonError):
+            return {"error": type(e).__name__, "operator": e.operator, "type_name": e.type_name, "loc": encode(e.loc)}
+
         if isinstance(e, MethodResolutionError):
             return {"error": type(e).__name__, "method": e.method, "base": e.type_name, "loc": encode(e.loc)}
         if isinstance(e, UnificationSubtypingError):
@@ -83,7 +97,7 @@ def run(ctx, term, expected, spine=False):
                 "error": type(e).__name__,
                 "sub": wire(e.subtype),
                 "sup": wire(e.suptype),
-                "source": encode(e.expr),
+                "source": wire(e.expr),
                 "context": conflict(e.context),
                 "diagnostic": diagnostic(e, [e.subtype, e.suptype]),
             }
@@ -93,7 +107,7 @@ def run(ctx, term, expected, spine=False):
                 "first": wire(e.conflict1),
                 "second": wire(e.conflict2),
                 "resolved": wire(e.resolved_types),
-                "source": encode(e.expr),
+                "source": wire(e.expr),
                 "context": conflict(e.context),
                 "diagnostic": diagnostic(e, e.resolved_types or (e.conflict1, e.conflict2)),
             }
@@ -109,6 +123,11 @@ def run(ctx, term, expected, spine=False):
                     result, ty = E.elaborate_synth(ctx, term)
                 elif spine:
                     result, ty = E._elaborate_check_spine(ctx, term, expected, errors), None
+                    if complete:
+                        if not errors:
+                            result = E._remove_unification_spine(ctx, result, errors)
+                        if errors:
+                            result = None
                 else:
                     result, ty = E.elaborate_check(ctx, term, expected), None
                 result = {"term": wire(result), "type": wire(ty)}
@@ -123,8 +142,8 @@ def run(ctx, term, expected, spine=False):
                         "kind": encode(v.kind),
                         "parameter": v.parameter,
                         "function": encode(v.function),
-                        "lower": [[wire(t), encode(v.lower_sources.get(id(t)))] for t in v.lower],
-                        "upper": [[wire(t), encode(v.upper_sources.get(id(t)))] for t in v.upper],
+                        "lower": [[wire(t), wire(v.lower_sources.get(id(t)))] for t in v.lower],
+                        "upper": [[wire(t), wire(v.upper_sources.get(id(t)))] for t in v.upper],
                     }
                     for v in variables
                 ],
@@ -135,12 +154,12 @@ def run(ctx, term, expected, spine=False):
         E._direction_dependencies.reset(deps)
 
 
-def connected(ctx, term):
+def connected(ctx, term, complete=False):
     try:
         term = E.elaborate_foralls(term)
     except AssertionError:
         return {"error": "AssertionError"}
-    return run(ctx, term, st_top, True)
+    return run(ctx, term, st_top, True, complete)
 
 
 def oracle(r):
@@ -163,7 +182,7 @@ def oracle(r):
                 term = E.elaborate_foralls(term)
             except AssertionError:
                 return {"error": "AssertionError"}
-        return run(ctx, term, expected, req.get("spine", False))
+        return run(ctx, term, expected, req.get("spine", False), req.get("complete", False))
     finally:
         fresh_counter.counter = old
 
@@ -398,33 +417,76 @@ def connected_corpus():
         yield req(f"def choose(x:a)(y:a):a:=x; def main(args:Int):{expected}:=choose {a} {b};")
 
 
-# This is a genuine unsupported intermediate representation, not an accepted
-# program or an expected solver failure. Keep the independent source oracle
-# in the corpus. Remove this exception as soon as inference-typed predicates
-# can carry inferred annotations, and require complete comparison then.
-INFERRED_PREDICATE_GAP = """
-def id : forall t : B, forall <p : t -> Bool>, (x : t<p>) -> t<p> := Λ t : B => Λ < p : t -> Bool > => fun x => x;
-def main (args:Int) : Unit :=
-    x : Int | x > 0 := 3;
-    y : Int | y > 0 := id{Int}{|fun n => n > 0|} x;
-    print (y)
-"""
+def second_pass_corpus():
+    for r in connected_corpus():
+        yield {**r, "request": {**r["request"], "complete_elaboration": True}}
+    for r in corpus():
+        req = r["request"]
+        if req.get("expected") is not None:
+            yield {**r, "request": {**req, "spine": True, "complete": True}}
+    # Real installed library sources, not intentionally incomplete import
+    # fixtures. Exercise native name resolution all the way through phase two.
+    from pathlib import Path
+    from module_differential import fixture
 
-
-def is_known_gap(request):
-    return (
-        request["op"] == "desugar"
-        and request["request"].get("elaborate")
-        and request["request"]["source"] == INFERRED_PREDICATE_GAP
-    )
-
-
-def matches_known_gap(reference, native):
-    ref = reference["result"]
-    result = native["result"]
-    return (
-        "term" in ref["result"]
-        and not ref["errors"]
-        and result["result"] == {"error": "UnresolvedReplacement"}
-        and not result["errors"]
-    )
+    root = fixture()
+    package = Path(__file__).resolve().parents[2] / "aeon"
+    for src in [
+        "open List\ndef inc(x:Int):Int:=x+1; def main(args:Int):Int:=let xs:List Int:=cons 1 (cons 2 nil) in (xs.map inc).sum;",
+        "open List\ndef main(args:Int):Int:=let xs:List Int:=cons 1 (cons 2 nil) in xs.length;",
+        "open List\ndef main(args:Int):Int:=let xs:List Int:=cons 1 nil in let ys:List Int:=cons 2 nil in (xs.append ys).sum;",
+        "open Either\ndef main(args:Int):Int:=0;",
+        "open Math\ndef main(args:Int):Int:=0;",
+        "open Refinement\ndef main(args:Int):Int:=1;",
+    ]:
+        yield {
+            "op": "desugar",
+            "request": {
+                "source": src,
+                "cwd": str(root / "project"),
+                "package": str(package),
+                "main_hole": True,
+                "module": None,
+                "bind_result": True,
+                "elaborate": True,
+                "complete_elaboration": True,
+            },
+        }
+    # These are concrete refinement-method cases from the test template.
+    prefix = "type Box; def Box.at(box:Box)(index:Int):Int:=uninterpreted; def Box.shifted(offset:Int)(box:Box):Int:=uninterpreted; "
+    for pred in [
+        "r.at 0 = box.at 0",
+        "r.shifted 1 = box.shifted 1",
+        "if flag then r.at 0 = box.at 0 else true",
+        "r.missing = box.missing",
+    ]:
+        src = prefix + f"def keep(box:Box)(flag:Bool):{{r:Box | {pred}}}:=box; def main(args:Int):Int:=0;"
+        yield {
+            "op": "desugar",
+            "request": {
+                "source": src,
+                "cwd": str(root / "project"),
+                "package": str(package),
+                "main_hole": True,
+                "module": None,
+                "bind_result": True,
+                "elaborate": True,
+                "complete_elaboration": True,
+            },
+        }
+    wrapper = "def id : (x : t<p>) -> t<p> := fun x => x; def wrap : (x : t<p>) -> t<p> := fun x => id{t}{|fun v => v = x|} x;"
+    for value, bound in [(4, 0), (1, 10), (4, 10)]:
+        src = wrapper + f"def main(args:Int):Unit:=a : Int | a>0 := {value}; b : Int | b>{bound} := wrap a; print b;"
+        yield {
+            "op": "desugar",
+            "request": {
+                "source": src,
+                "cwd": str(root / "project"),
+                "package": str(package),
+                "main_hole": True,
+                "module": None,
+                "bind_result": True,
+                "elaborate": True,
+                "complete_elaboration": True,
+            },
+        }

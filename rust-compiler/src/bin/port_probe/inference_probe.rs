@@ -136,13 +136,15 @@ pub(super) fn wire(g: &TypeGraph, id: TypeId, ids: &HashMap<TypeId, usize>) -> V
             args,
             refinements,
         } => {
-            json!({"tag":"STypeConstructor","name":name,"args":list(args),"refinements":refinements})
+            json!({"tag":"STypeConstructor","name":name,"args":list(args),"refinements":refinements.iter().map(|p|super::elaborate_term_probe::term_wire(g,p,ids)).collect::<Vec<_>>()})
         }
         Refined {
             name,
             inner,
             predicate,
-        } => json!({"tag":"SRefinedType","name":name,"type":w(*inner),"refinement":predicate}),
+        } => {
+            json!({"tag":"SRefinedType","name":name,"type":w(*inner),"refinement":super::elaborate_term_probe::term_wire(g,predicate,ids)})
+        }
         Arrow {
             name,
             arg,
@@ -171,7 +173,7 @@ fn conflict_wire(
     c: &aeon_compiler::inference_resolution::Conflict,
     ids: &HashMap<TypeId, usize>,
 ) -> Value {
-    json!({"requirements":c.requirements.iter().map(|(t,s)|json!([wire(g,*t,ids),s])).collect::<Vec<_>>(),"parameter":c.parameter,"function":c.function})
+    json!({"requirements":c.requirements.iter().map(|(t,s)|json!([wire(g,*t,ids),s.as_ref().map(|t|super::elaborate_term_probe::term_wire(g,t,ids))])).collect::<Vec<_>>(),"parameter":c.parameter,"function":c.function})
 }
 pub(super) fn err(g: &TypeGraph, e: InferError, ids: &HashMap<TypeId, usize>) -> Value {
     let diagnostic = g.render_inference_error(&e);
@@ -182,7 +184,7 @@ pub(super) fn err(g: &TypeGraph, e: InferError, ids: &HashMap<TypeId, usize>) ->
             source,
             context,
         } => {
-            json!({"error":"UnificationSubtypingError","sub":wire(g,sub,ids),"sup":wire(g,sup,ids),"source":source,"context":context.map(|c|conflict_wire(g,&c,ids)),"diagnostic":diagnostic})
+            json!({"error":"UnificationSubtypingError","sub":wire(g,sub,ids),"sup":wire(g,sup,ids),"source":source.as_ref().map(|t|super::elaborate_term_probe::term_wire(g,t,ids)),"context":context.map(|c|conflict_wire(g,&c,ids)),"diagnostic":diagnostic})
         }
         InferError::PendingMethodResolution => json!({"error":"PendingMethodResolution"}),
         InferError::Conflict {
@@ -192,7 +194,7 @@ pub(super) fn err(g: &TypeGraph, e: InferError, ids: &HashMap<TypeId, usize>) ->
             context,
             source,
         } => {
-            json!({"error":"UnificationFailedError","first":wire(g,first,ids),"second":wire(g,second,ids),"resolved":resolved.iter().map(|t|wire(g,*t,ids)).collect::<Vec<_>>(),"context":context.map(|c|json!({"requirements":c.requirements.iter().map(|(t,s)|json!([wire(g,*t,ids),s])).collect::<Vec<_>>(),"parameter":c.parameter,"function":c.function})),"source":source,"diagnostic":diagnostic})
+            json!({"error":"UnificationFailedError","first":wire(g,first,ids),"second":wire(g,second,ids),"resolved":resolved.iter().map(|t|wire(g,*t,ids)).collect::<Vec<_>>(),"context":context.map(|c|json!({"requirements":c.requirements.iter().map(|(t,s)|json!([wire(g,*t,ids),s.as_ref().map(|t|super::elaborate_term_probe::term_wire(g,t,ids))])).collect::<Vec<_>>(),"parameter":c.parameter,"function":c.function})),"source":source.as_ref().map(|t|super::elaborate_term_probe::term_wire(g,t,ids)),"diagnostic":diagnostic})
         }
         InferError::InternalType => json!({"error":"InternalType"}),
         InferError::Assertion => json!({"error":"AssertionError"}),
@@ -202,7 +204,7 @@ pub(super) fn err(g: &TypeGraph, e: InferError, ids: &HashMap<TypeId, usize>) ->
 }
 pub(super) fn state(g: &TypeGraph, ids: &HashMap<TypeId, usize>) -> Value {
     json!(g.variables().map(|(_,v)|{
-        let bounds=|bs:&[e::Bound]|bs.iter().map(|b|json!([wire(g,b.ty,ids),b.source])).collect::<Vec<_>>();
+        let bounds=|bs:&[e::Bound]|bs.iter().map(|b|json!([wire(g,b.ty,ids),b.source.as_ref().map(|t|super::elaborate_term_probe::term_wire(g,t,ids))])).collect::<Vec<_>>();
         json!({"name":v.name,"kind":v.kind,"parameter":v.parameter,"function":v.function,"lower":bounds(&v.lower),"upper":bounds(&v.upper)})
     }).collect::<Vec<_>>())
 }

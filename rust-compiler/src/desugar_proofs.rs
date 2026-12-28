@@ -199,9 +199,7 @@ pub enum ProofPrepError {
 impl From<SubstitutionError> for ProofPrepError {
     fn from(e: SubstitutionError) -> Self {
         match e {
-            SubstitutionError::AssertionError | SubstitutionError::UnresolvedReplacement => {
-                Self::AssertionError
-            }
+            SubstitutionError::AssertionError => Self::AssertionError,
             SubstitutionError::ValueError(msg) => Self::ValueError(msg),
         }
     }

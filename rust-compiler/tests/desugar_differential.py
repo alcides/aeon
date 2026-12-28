@@ -76,7 +76,7 @@ def oracle(r):
                     "bound_context": encode_context(ctx) if ctx is not None else None,
                 }
                 if req.get("elaborate"):
-                    result = elaborate_term_differential.connected(ctx, term)
+                    result = elaborate_term_differential.connected(ctx, term, req.get("complete_elaboration", False))
             except ModuleNotFoundAeonError as e:
                 result = {
                     "error": "ModuleNotFoundAeonError",

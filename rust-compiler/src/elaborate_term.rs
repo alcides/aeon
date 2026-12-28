@@ -12,13 +12,21 @@ use crate::{
     multiplicity::Multiplicity,
     name::{FreshCounter, Name},
     name_resolution::UnqualifiedScope,
-    surface_ast::{STerm, STermNode, SType, TypeBinders},
+    surface_ast::{SMatchBranch, STerm, STermNode, SType},
 };
 use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub struct Term {
     pub node: Arc<TermNode>,
+    pub loc: Location,
+}
+#[derive(Clone, Debug)]
+pub struct MatchBranch {
+    pub constructor: Name,
+    pub binders: Vec<Name>,
+    pub body: Term,
+    pub qualifier: Option<String>,
     pub loc: Location,
 }
 #[derive(Clone, Debug)]
@@ -33,32 +41,33 @@ pub enum TermNode {
     RefinementAbstraction(Name, TypeId, Term),
     InstanceHole(TypeId),
     Let(Name, Term, Term, Multiplicity),
+    Match(Term, Vec<MatchBranch>),
     Rec {
         name: Name,
-        ty: SType,
+        ty: TypeId,
         value: Term,
         body: Term,
-        decreasing_by: Vec<STerm>,
+        decreasing_by: Vec<Term>,
         multiplicity: Multiplicity,
         mutual_group_id: Option<DecimalInt>,
-        companions: TypeBinders,
+        companions: Vec<(Name, TypeId)>,
     },
     If(Term, Term, Term),
 }
 impl Term {
-    fn new(node: TermNode, loc: Location) -> Self {
+    pub(crate) fn new(node: TermNode, loc: Location) -> Self {
         Self {
             node: Arc::new(node),
             loc,
         }
     }
-    fn synthetic(node: TermNode) -> Self {
+    pub(crate) fn synthetic(node: TermNode) -> Self {
         Self::new(node, default_location())
     }
-    fn original(t: &STerm) -> Self {
+    pub(crate) fn original(t: &STerm) -> Self {
         Self::new(TermNode::Original(t.clone()), t.loc.clone())
     }
-    fn head_source(&self) -> Option<STerm> {
+    pub(crate) fn head_source(&self) -> Option<STerm> {
         match &*self.node {
             TermNode::Application(f, _)
             | TermNode::TypeApplication(f, _)
@@ -70,8 +79,14 @@ impl Term {
     /// Export only when every annotation is an actual surface type. This is
     /// useful for refinement substitution, not final inference removal.
     pub fn to_surface(&self, g: &TypeGraph) -> Result<STerm, InferError> {
-        let term = |t: &Self| t.to_surface(g);
-        let ty = |id| g.export_surface(id);
+        self.export_at(g, 0)
+    }
+    pub(crate) fn export_at(&self, g: &TypeGraph, depth: usize) -> Result<STerm, InferError> {
+        if depth > 512 {
+            return Err(InferError::ResourceLimit);
+        }
+        let term = |t: &Self| t.export_at(g, depth + 1);
+        let ty = |id| g.export_at(id, depth + 1);
         use TermNode::*;
         let node = match &*self.node {
             Original(t) => return Ok(t.clone()),
@@ -125,13 +140,31 @@ impl Term {
                 companions,
             } => STermNode::SRec {
                 var_name: name.clone(),
-                var_type: ty.clone(),
+                var_type: g.export_at(*ty, depth + 1)?,
                 var_value: term(value)?,
                 body: term(body)?,
-                decreasing_by: decreasing_by.clone(),
+                decreasing_by: decreasing_by.iter().map(term).collect::<Result<_, _>>()?,
                 multiplicity: *multiplicity,
                 mutual_group_id: mutual_group_id.clone(),
-                companions: companions.clone(),
+                companions: companions
+                    .iter()
+                    .map(|(n, t)| Ok((n.clone(), g.export_at(*t, depth + 1)?)))
+                    .collect::<Result<_, InferError>>()?,
+            },
+            Match(scrutinee, branches) => STermNode::SMatch {
+                scrutinee: term(scrutinee)?,
+                branches: branches
+                    .iter()
+                    .map(|b| {
+                        Ok(SMatchBranch {
+                            constructor: b.constructor.clone(),
+                            binders: b.binders.clone(),
+                            body: term(&b.body)?,
+                            qualifier: b.qualifier.clone(),
+                            loc: b.loc.clone(),
+                        })
+                    })
+                    .collect::<Result<_, InferError>>()?,
             },
             If(c, t, e) => STermNode::SIf {
                 cond: term(c)?,
@@ -148,6 +181,7 @@ pub struct Scope {
     bindings: Vec<(Name, TypeId)>,
     type_vars: HashSet<Name>,
     constructors: UnqualifiedScope,
+    pub(crate) givens: Vec<(Name, TypeId)>,
 }
 impl Scope {
     pub fn from_surface(scope: &ElaborationScope, graph: &mut TypeGraph) -> Self {
@@ -167,6 +201,11 @@ impl Scope {
                 _ => {}
             }
         }
+        s.givens = scope
+            .instances
+            .iter()
+            .map(|(n, t)| (n.clone(), graph.import_surface(t)))
+            .collect();
         s
     }
     pub fn with_var(&self, name: Name, ty: TypeId) -> Self {
@@ -174,7 +213,7 @@ impl Scope {
         s.bindings.push((name, ty));
         s
     }
-    fn with_typevar(&self, name: Name) -> Self {
+    pub(crate) fn with_typevar(&self, name: Name) -> Self {
         let mut s = self.clone();
         s.type_vars.insert(name);
         s
@@ -199,7 +238,21 @@ impl Scope {
 #[derive(Debug)]
 pub enum Error {
     Inference(InferError),
-    Unknown(STerm),
+    Unknown(Term),
+    Instance {
+        class_name: String,
+        head: Option<String>,
+        loc: Location,
+    },
+    Class {
+        message: String,
+        loc: Location,
+    },
+    Ordering {
+        operator: String,
+        type_name: String,
+        loc: Location,
+    },
     Method {
         method: String,
         base: Option<String>,
@@ -211,7 +264,7 @@ impl From<InferError> for Error {
         Self::Inference(e)
     }
 }
-type ElabResult<T> = Result<T, Error>;
+pub(crate) type ElabResult<T> = Result<T, Error>;
 /// Only Ready may proceed to inference removal. Rejected retains an
 /// intermediate diagnostic tree for comparison/inspection, never lowering.
 #[derive(Debug)]
@@ -244,12 +297,15 @@ impl<'a> Elaborator<'a> {
     fn unknown(&mut self) -> TypeId {
         self.graph.fresh_variable(self.fresh, None, None, None)
     }
-    fn unify(&mut self, s: &Scope, sub: TypeId, sup: TypeId, t: &STerm) -> ElabResult<()> {
+    fn unify(&mut self, s: &Scope, sub: TypeId, sup: TypeId, t: &Term) -> ElabResult<()> {
         self.graph
-            .unify(sub, sup, Some(t.clone()), &s.type_vars, self.fresh)?;
+            .unify_term(sub, sup, Some(t.clone()), &s.type_vars, self.fresh)?;
         Ok(())
     }
-    fn bounded<T>(&mut self, f: impl FnOnce(&mut Self) -> ElabResult<T>) -> ElabResult<T> {
+    pub(crate) fn bounded<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> ElabResult<T>,
+    ) -> ElabResult<T> {
         if self.depth >= 512 || self.fuel == 0 {
             return Err(InferError::ResourceLimit.into());
         }
@@ -259,51 +315,42 @@ impl<'a> Elaborator<'a> {
         self.depth -= 1;
         result
     }
-    fn companions(&mut self, s: &Scope, c: &TypeBinders) -> Scope {
+    pub(crate) fn companions(&self, s: &Scope, c: &[(Name, TypeId)]) -> Scope {
         let mut s = s.clone();
-        for (n, t) in c {
-            s.bindings.push((n.clone(), self.graph.import_surface(t)))
-        }
+        s.bindings.extend(c.iter().cloned());
         s
     }
     fn substitute_term(&mut self, ty: TypeId, term: &Term, name: &Name) -> ElabResult<TypeId> {
-        // If unresolved type annotations occur inside a replacement, it is
-        // safe to perform the source traversal only when no occurrence of the
-        // parameter requires embedding that term. Otherwise fail explicitly.
-        let rep = match term.to_surface(&self.graph) {
-            Ok(t) => Some(t),
-            Err(InferError::InternalType) => None,
-            Err(e) => return Err(e.into()),
-        };
-        Ok(self.graph.substitute_value(ty, rep.as_ref(), name, 0)?)
+        Ok(self.graph.substitute_value(ty, term, name, 0)?)
     }
-    fn base_name(&self, ty: TypeId) -> Option<String> {
+    pub(crate) fn base_name(&self, ty: TypeId) -> Option<String> {
         match &self.graph.node(self.graph.base(ty)).node {
             Node::Constructor { name, .. } => Some(name.pretty().into()),
             _ => None,
         }
     }
-    fn method_call(&mut self, s: &Scope, t: &STerm) -> ElabResult<Option<STerm>> {
-        let mut args = vec![];
-        let mut head = t;
-        while let STermNode::SApplication { fun, arg } = &*head.node {
-            args.push(arg.clone());
-            head = fun;
-        }
-        let STermNode::SMethodSelector { method } = &*head.node else {
+    fn method_call(&mut self, s: &Scope, t: &Term) -> ElabResult<Option<Term>> {
+        let Some((method, receiver, args)) = method_spine(t) else {
             return Ok(None);
         };
-        let Some(receiver) = args.pop() else {
-            return Ok(None);
-        };
-        args.reverse();
-        let (_, recv) = self.synth(s, &receiver)?;
+        self.build_method(s, &method, receiver, args, &t.loc)
+            .map(Some)
+    }
+    pub(crate) fn build_method(
+        &mut self,
+        s: &Scope,
+        method: &Name,
+        receiver: Term,
+        mut args: Vec<Term>,
+        loc: &Location,
+    ) -> ElabResult<Term> {
+        let (_, recv) = self.synth_term(s, &receiver)?;
         let recv = self.graph.resolve_uvars(recv)?;
         let base = self.base_name(recv);
         let failure = || Error::Method {
             method: method.pretty().into(),
             base: base.clone(),
-            loc: t.loc.clone(),
+            loc: loc.clone(),
         };
         let base = base.as_deref().ok_or_else(failure)?;
         let name = s.method(method, base).ok_or_else(failure)?;
@@ -335,35 +382,35 @@ impl<'a> Elaborator<'a> {
         let params = (0..missing)
             .map(|_| Name::unresolved(&format!("_self{}", self.fresh.fresh())))
             .collect::<Vec<_>>();
-        args.extend(params.iter().map(|n| STerm::var(n.clone(), t.loc.clone())));
+        args.extend(
+            params
+                .iter()
+                .map(|n| Term::original(&STerm::var(n.clone(), loc.clone()))),
+        );
         args.insert(k, receiver);
-        let mut app = STerm::var(name, t.loc.clone());
+        let mut app = Term::original(&STerm::var(name, loc.clone()));
         for arg in args {
-            app = STerm::app(app, arg, t.loc.clone());
+            app = Term::new(TermNode::Application(app, arg), loc.clone());
         }
         for n in params.into_iter().rev() {
-            app = STerm::new(
-                STermNode::SAbstraction {
-                    var_name: n,
-                    body: app,
-                },
-                t.loc.clone(),
-            )
+            app = Term::new(TermNode::Abstraction(n, app), loc.clone());
         }
-        Ok(Some(app))
+        Ok(app)
     }
     fn instantiate(
         &mut self,
         mut term: Term,
         mut ty: TypeId,
         expected: Option<TypeId>,
-        function: Option<&STerm>,
+        function: Option<&Term>,
     ) -> ElabResult<(Term, TypeId)> {
         while let Node::Forall { name, kind, body } = self.graph.node(ty).node.clone() {
             if expected.is_some_and(|id| matches!(self.graph.node(id).node, Node::Forall { .. })) {
                 break;
             }
-            let source = function.cloned().or_else(|| term.head_source());
+            let source = function
+                .and_then(Term::head_source)
+                .or_else(|| term.head_source());
             let u = self
                 .graph
                 .polymorphic_variable(&name, Some(kind), source, self.fresh);
@@ -400,32 +447,52 @@ impl<'a> Elaborator<'a> {
         Ok((term, ty))
     }
     pub fn synth(&mut self, s: &Scope, t: &STerm) -> ElabResult<(Term, TypeId)> {
+        let t = Term::from_surface(&mut self.graph, t);
+        self.synth_term(s, &t)
+    }
+    /// Re-synthesis uses the same algorithm with the actual graph annotations
+    /// allocated on an earlier pass; no premature conversion to surface syntax.
+    pub fn synth_term(&mut self, s: &Scope, t: &Term) -> ElabResult<(Term, TypeId)> {
         self.bounded(|e| e.synth_inner(s, t))
     }
-    fn synth_inner(&mut self, s: &Scope, t: &STerm) -> ElabResult<(Term, TypeId)> {
-        use STermNode::*;
+    fn synth_inner(&mut self, s: &Scope, t: &Term) -> ElabResult<(Term, TypeId)> {
         use TermNode as T;
         let loc = &t.loc;
         let (node, ty, location) = match &*t.node {
-            SLiteral { ty, .. } => return Ok((Term::original(t), self.graph.import_surface(ty))),
-            SVar { name } => {
-                return Ok((
-                    Term::original(t),
-                    s.type_of(name).ok_or_else(|| Error::Unknown(t.clone()))?,
-                ));
-            }
-            SHole { .. } => return Ok((Term::original(t), self.unknown())),
-            SAnnotation { expr, ty } => {
-                let ty = self.graph.import_surface(ty);
-                (
-                    T::Annotation(self.check(s, expr, ty)?, ty),
-                    ty,
-                    default_location(),
-                )
-            }
-            SAbstraction { var_name, body } => {
+            T::Original(leaf) => match &*leaf.node {
+                STermNode::SLiteral { ty, .. } => {
+                    return Ok((t.clone(), self.graph.import_surface(ty)));
+                }
+                STermNode::SVar { name } => {
+                    return Ok((
+                        t.clone(),
+                        s.type_of(name).ok_or_else(|| Error::Unknown(t.clone()))?,
+                    ));
+                }
+                STermNode::SHole { .. } => return Ok((t.clone(), self.unknown())),
+                STermNode::SMethodSelector { method } => {
+                    return Err(Error::Method {
+                        method: method.pretty().into(),
+                        base: None,
+                        loc: loc.clone(),
+                    });
+                }
+                STermNode::SLet {
+                    var_value: None, ..
+                } => {
+                    let _ = self.unknown();
+                    return Err(InferError::Assertion.into());
+                }
+                _ => return Err(Error::Unknown(t.clone())),
+            },
+            T::Annotation(expr, ty) => (
+                T::Annotation(self.check_term(s, expr, *ty)?, *ty),
+                *ty,
+                default_location(),
+            ),
+            T::Abstraction(var_name, body) => {
                 let arg = self.unknown();
-                let (b, result) = self.synth(&s.with_var(var_name.clone(), arg), body)?;
+                let (b, result) = self.synth_term(&s.with_var(var_name.clone(), arg), body)?;
                 let ty = self.graph.synthetic(Node::Arrow {
                     name: var_name.clone(),
                     arg,
@@ -435,8 +502,8 @@ impl<'a> Elaborator<'a> {
                 });
                 (T::Abstraction(var_name.clone(), b), ty, default_location())
             }
-            STypeApplication { body, ty } => {
-                let (inner, innert) = self.synth(s, body)?;
+            T::TypeApplication(body, explicit) => {
+                let (inner, innert) = self.synth_term(s, body)?;
                 let Node::Forall {
                     name,
                     kind,
@@ -448,26 +515,27 @@ impl<'a> Elaborator<'a> {
                 let u = self.graph.polymorphic_variable(
                     &name,
                     Some(kind),
-                    Some(body.clone()),
+                    body.head_source(),
                     self.fresh,
                 );
-                let explicit = self.graph.import_surface(ty);
-                self.graph.add_bound(u, true, explicit, Some(t.clone()))?;
-                self.graph.add_bound(u, false, explicit, Some(t.clone()))?;
+                self.graph
+                    .add_bound_term(u, true, *explicit, Some(t.clone()))?;
+                self.graph
+                    .add_bound_term(u, false, *explicit, Some(t.clone()))?;
                 let result = self.graph.substitute(result, &name, u, false, self.fresh)?;
                 (
-                    T::TypeApplication(inner, explicit),
+                    T::TypeApplication(inner, *explicit),
                     result,
                     default_location(),
                 )
             }
-            SRefinementApplication { body, refinement } => {
-                let (inner, innert) = self.synth(s, body)?;
+            T::RefinementApplication(body, refinement) => {
+                let (inner, innert) = self.synth_term(s, body)?;
                 let Node::RForall { name, sort, body } = self.graph.node(innert).node.clone()
                 else {
                     return Err(InferError::Assertion.into());
                 };
-                let p = self.check(s, refinement, sort)?;
+                let p = self.check_term(s, refinement, sort)?;
                 let result = self.substitute_term(body, &p, &name)?;
                 (
                     T::RefinementApplication(inner, p),
@@ -475,54 +543,44 @@ impl<'a> Elaborator<'a> {
                     default_location(),
                 )
             }
-            SLet {
-                var_name,
-                var_value,
-                body,
-                multiplicity,
-            } => {
+            T::Let(var_name, var_value, body, multiplicity) => {
                 let u = self.unknown();
-                let v = self.check(s, var_value.as_ref().ok_or(InferError::Assertion)?, u)?;
-                let (b, ty) = self.synth(&s.with_var(var_name.clone(), u), body)?;
+                let v = self.check_term(s, var_value, u)?;
+                let (b, ty) = self.synth_term(&s.with_var(var_name.clone(), u), body)?;
                 (
                     T::Let(var_name.clone(), v, b, *multiplicity),
                     ty,
                     default_location(),
                 )
             }
-            SRec {
-                var_name,
-                var_type,
-                var_value,
+            T::Rec {
+                name,
+                ty,
+                value,
                 body,
                 companions,
                 ..
             } => {
-                let ty = self.graph.import_surface(var_type);
-                let scope = s.with_var(var_name.clone(), ty);
+                let scope = s.with_var(name.clone(), *ty);
                 let val_scope = self.companions(&scope, companions);
-                let val = self.check(&val_scope, var_value, ty)?;
-                let (b, result) = self.synth(&scope, body)?;
+                let val = self.check_term(&val_scope, value, *ty)?;
+                let (b, result) = self.synth_term(&scope, body)?;
                 (rec_node(t, val, b), result, loc.clone())
             }
-            SIf {
-                cond,
-                then,
-                otherwise,
-            } => {
-                let c = self.check(s, cond, self.bool_type)?;
-                let (a, at) = self.synth(s, then)?;
-                let (b, bt) = self.synth(s, otherwise)?;
+            T::If(cond, then, otherwise) => {
+                let c = self.check_term(s, cond, self.bool_type)?;
+                let (a, at) = self.synth_term(s, then)?;
+                let (b, bt) = self.synth_term(s, otherwise)?;
                 let u = self.unknown();
                 self.unify(s, at, u, then)?;
                 self.unify(s, bt, u, otherwise)?;
                 (T::If(c, a, b), u, default_location())
             }
-            SApplication { fun, arg } => {
+            T::Application(fun, arg) => {
                 if let Some(rewritten) = self.method_call(s, t)? {
-                    return self.synth(s, &rewritten);
+                    return self.synth_term(s, &rewritten);
                 }
-                let (f, fty) = self.synth(s, fun)?;
+                let (f, fty) = self.synth_term(s, fun)?;
                 let (f, fty) = self.instantiate(f, fty, None, Some(fun))?;
                 let Node::Arrow {
                     arg: aty, result, ..
@@ -531,164 +589,147 @@ impl<'a> Elaborator<'a> {
                     return Err(InferError::Assertion.into());
                 };
                 (
-                    T::Application(f, self.check(s, arg, aty)?),
+                    T::Application(f, self.check_term(s, arg, aty)?),
                     result,
                     loc.clone(),
                 )
-            }
-            SMethodSelector { method } => {
-                return Err(Error::Method {
-                    method: method.pretty().into(),
-                    base: None,
-                    loc: loc.clone(),
-                });
             }
             _ => return Err(Error::Unknown(t.clone())),
         };
         Ok((Term::new(node, location), ty))
     }
     pub fn check(&mut self, s: &Scope, t: &STerm, ty: TypeId) -> ElabResult<Term> {
+        let t = Term::from_surface(&mut self.graph, t);
+        self.check_term(s, &t, ty)
+    }
+    pub fn check_term(&mut self, s: &Scope, t: &Term, ty: TypeId) -> ElabResult<Term> {
         self.check_from(s, t, ty, None)
     }
     fn check_from(
         &mut self,
         s: &Scope,
-        t: &STerm,
+        t: &Term,
         ty: TypeId,
-        source: Option<&STerm>,
+        source: Option<&Term>,
     ) -> ElabResult<Term> {
         self.bounded(|e| e.check_inner(s, t, ty, source))
     }
     fn check_inner(
         &mut self,
         s: &Scope,
-        t: &STerm,
+        t: &Term,
         ty: TypeId,
-        source: Option<&STerm>,
+        source: Option<&Term>,
     ) -> ElabResult<Term> {
-        use STermNode::*;
         use TermNode as T;
-        if matches!(&*t.node, STypeAbstraction { .. })
+        if matches!(&*t.node, T::TypeAbstraction(..))
             && matches!(self.graph.node(ty).node, Node::UVar(_))
         {
             let resolved = self.graph.resolve_uvars(ty)?;
             if matches!(self.graph.node(resolved).node, Node::Forall { .. }) {
-                return self.check(s, t, resolved);
+                return self.check_term(s, t, resolved);
             }
         }
         let loc = &t.loc;
         let node = match (&*t.node, self.graph.node(ty).node.clone()) {
             (
-                SAbstraction { var_name, body },
+                T::Abstraction(var_name, body),
                 Node::Arrow {
                     name, arg, result, ..
                 },
             ) => {
-                let v = STerm::var(var_name.clone(), default_location());
-                let result = self.graph.substitute_value(result, Some(&v), &name, 0)?;
+                let v = Term::original(&STerm::var(var_name.clone(), default_location()));
+                let result = self.graph.substitute_value(result, &v, &name, 0)?;
                 T::Abstraction(
                     var_name.clone(),
-                    self.check(&s.with_var(var_name.clone(), arg), body, result)?,
+                    self.check_term(&s.with_var(var_name.clone(), arg), body, result)?,
                 )
             }
-            (
-                SLet {
-                    var_name,
-                    var_value,
-                    body,
-                    multiplicity,
-                },
-                _,
-            ) => {
+            (T::Let(var_name, var_value, body, multiplicity), _) => {
                 let u = self.unknown();
-                let v = self.check(s, var_value.as_ref().ok_or(InferError::Assertion)?, u)?;
-                let b = self.check(&s.with_var(var_name.clone(), u), body, ty)?;
+                let v = self.check_term(s, var_value, u)?;
+                let b = self.check_term(&s.with_var(var_name.clone(), u), body, ty)?;
                 T::Let(var_name.clone(), v, b, *multiplicity)
             }
             (
-                SRec {
-                    var_name,
-                    var_type,
-                    var_value,
+                T::Rec {
+                    name,
+                    ty: vty,
+                    value,
                     body,
                     companions,
                     ..
                 },
                 _,
             ) => {
-                let vty = self.graph.import_surface(var_type);
-                let scope = s.with_var(var_name.clone(), vty);
+                let scope = s.with_var(name.clone(), *vty);
                 let val_scope = self.companions(&scope, companions);
-                let val = self.check(&val_scope, var_value, vty)?;
-                let b = self.check(&scope, body, ty)?;
+                let val = self.check_term(&val_scope, value, *vty)?;
+                let b = self.check_term(&scope, body, ty)?;
                 rec_node(t, val, b)
             }
-            (
-                SIf {
-                    cond,
-                    then,
-                    otherwise,
-                },
-                _,
-            ) => T::If(
-                self.check(s, cond, self.bool_type)?,
-                self.check(s, then, ty)?,
-                self.check(s, otherwise, ty)?,
+            (T::If(cond, then, otherwise), _) => T::If(
+                self.check_term(s, cond, self.bool_type)?,
+                self.check_term(s, then, ty)?,
+                self.check_term(s, otherwise, ty)?,
             ),
             (
-                STypeAbstraction { name, kind, body },
+                T::TypeAbstraction(name, kind, body),
                 Node::Forall {
                     name: tname,
                     body: tbody,
                     ..
                 },
             ) => {
-                // Source uses "assert UnificationKindError(...)" (truthy),
-                // so mismatched kinds are not rejected at this particular seam.
+                // Source kind mismatch assertion is truthy; retain this seam.
                 let v = self.graph.synthetic(Node::Var(name.clone()));
                 let nty = self.graph.substitute(tbody, &tname, v, false, self.fresh)?;
                 T::TypeAbstraction(
                     name.clone(),
                     kind.clone(),
-                    self.check(&s.with_typevar(name.clone()), body, nty)?,
+                    self.check_term(&s.with_typevar(name.clone()), body, nty)?,
                 )
             }
             (
-                SRefinementAbstraction { name, sort, body },
+                T::RefinementAbstraction(name, sort, body),
                 Node::RForall {
                     name: rname,
                     sort: rsort,
                     body: tbody,
                 },
             ) => {
-                let sort = self.graph.import_surface(sort);
-                self.unify(s, sort, rsort, t)?;
+                self.unify(s, *sort, rsort, t)?;
                 let nty = self
                     .graph
                     .rename_refinement_parameter(tbody, &rname, name, 0)?;
                 T::RefinementAbstraction(
                     name.clone(),
-                    sort,
-                    self.check(&s.with_var(name.clone(), sort), body, nty)?,
+                    *sort,
+                    self.check_term(&s.with_var(name.clone(), *sort), body, nty)?,
                 )
             }
-            (SAbstraction { .. }, Node::RForall { name, sort, body }) => T::RefinementAbstraction(
+            (T::Abstraction(..), Node::RForall { name, sort, body }) => T::RefinementAbstraction(
                 name.clone(),
                 sort,
-                self.check(&s.with_var(name, sort), t, body)?,
+                self.check_term(&s.with_var(name, sort), t, body)?,
             ),
-            (SAnonConstructor { name }, _) => {
-                // Both the matching-constructor path and fallback use the
-                // same bound name in the source implementation.
+            (T::Original(leaf), _) if matches!(&*leaf.node, STermNode::SAnonConstructor { .. }) => {
+                let STermNode::SAnonConstructor { name } = &*leaf.node else {
+                    unreachable!()
+                };
                 let n = s
                     .constructors
                     .get(name)
                     .ok_or_else(|| Error::Unknown(t.clone()))?;
-                return self.check(s, &STerm::var(n.clone(), loc.clone()), ty);
+                return self.check_term(
+                    s,
+                    &Term::original(&STerm::var(n.clone(), loc.clone())),
+                    ty,
+                );
             }
-            (SApplication { fun, arg }, _) => {
+            (T::Application(fun, arg), _) => {
                 if let Some(rewritten) = self.method_call(s, t)? {
-                    return self.check(s, &rewritten, ty);
+                    return self.check_term(s, &rewritten, ty);
                 }
                 let u = self.unknown();
                 let name = Name::new("_", self.fresh.fresh());
@@ -700,10 +741,10 @@ impl<'a> Elaborator<'a> {
                     instance: false,
                 });
                 let f = self.check_from(s, fun, fty, Some(source.unwrap_or(t)))?;
-                T::Application(f, self.check(s, arg, u)?)
+                T::Application(f, self.check_term(s, arg, u)?)
             }
             _ => {
-                let (term, inferred) = self.synth(s, t)?;
+                let (term, inferred) = self.synth_term(s, t)?;
                 let (term, inferred) = self.instantiate(term, inferred, Some(ty), None)?;
                 self.unify(s, inferred, ty, source.unwrap_or(t))?;
                 return Ok(term);
@@ -720,7 +761,8 @@ impl<'a> Elaborator<'a> {
         ty: TypeId,
     ) -> ElabResult<FirstPass> {
         let mut errors = vec![];
-        let term = self.check_spine(s, t, ty, &mut errors)?;
+        let t = Term::from_surface(&mut self.graph, t);
+        let term = self.check_spine(s, &t, ty, &mut errors)?;
         Ok(if errors.is_empty() {
             FirstPass::Ready(term)
         } else {
@@ -733,7 +775,7 @@ impl<'a> Elaborator<'a> {
     fn check_spine(
         &mut self,
         s: &Scope,
-        t: &STerm,
+        t: &Term,
         ty: TypeId,
         errors: &mut Vec<Error>,
     ) -> ElabResult<Term> {
@@ -742,55 +784,75 @@ impl<'a> Elaborator<'a> {
     fn check_spine_inner(
         &mut self,
         s: &Scope,
-        t: &STerm,
+        t: &Term,
         ty: TypeId,
         errors: &mut Vec<Error>,
     ) -> ElabResult<Term> {
-        if let STermNode::SRec {
-            var_name,
-            var_type,
-            var_value,
+        if let TermNode::Rec {
+            name: var_name,
+            ty: vty,
+            value: var_value,
             body,
             companions,
             ..
         } = &*t.node
         {
-            let vty = self.graph.import_surface(var_type);
+            let vty = *vty;
             let scope = s.with_var(var_name.clone(), vty);
             let val_scope = self.companions(&scope, companions);
-            let val = match self.check(&val_scope, var_value, vty) {
+            let val = match self.check_term(&val_scope, var_value, vty) {
                 Ok(v) => v,
                 Err(err) if recoverable(&err) => {
                     errors.push(err);
-                    Term::original(var_value)
+                    var_value.clone()
                 }
                 Err(err) => return Err(err),
             };
             let b = self.check_spine(&scope, body, ty, errors)?;
             Ok(Term::new(rec_node(t, val, b), t.loc.clone()))
         } else {
-            match self.check(s, t, ty) {
+            match self.check_term(s, t, ty) {
                 Err(err) if recoverable(&err) => {
                     errors.push(err);
-                    Ok(Term::original(t))
+                    Ok(t.clone())
                 }
                 other => other,
             }
         }
     }
 }
-fn recoverable(e: &Error) -> bool {
+pub(crate) fn method_spine(t: &Term) -> Option<(Name, Term, Vec<Term>)> {
+    let mut args = vec![];
+    let mut head = t;
+    while let TermNode::Application(f, a) = &*head.node {
+        args.push(a.clone());
+        head = f;
+    }
+    let TermNode::Original(leaf) = &*head.node else {
+        return None;
+    };
+    let STermNode::SMethodSelector { method } = &*leaf.node else {
+        return None;
+    };
+    let receiver = args.pop()?;
+    args.reverse();
+    Some((method.clone(), receiver, args))
+}
+pub(crate) fn recoverable(e: &Error) -> bool {
     matches!(
         e,
         Error::Unknown(_)
+            | Error::Instance { .. }
+            | Error::Class { .. }
+            | Error::Ordering { .. }
             | Error::Method { .. }
             | Error::Inference(InferError::Conflict { .. } | InferError::Subtyping { .. })
     )
 }
-fn rec_node(t: &STerm, value: Term, body: Term) -> TermNode {
-    let STermNode::SRec {
-        var_name,
-        var_type,
+pub(crate) fn rec_node(t: &Term, value: Term, body: Term) -> TermNode {
+    let TermNode::Rec {
+        name,
+        ty,
         decreasing_by,
         multiplicity,
         mutual_group_id,
@@ -801,8 +863,8 @@ fn rec_node(t: &STerm, value: Term, body: Term) -> TermNode {
         unreachable!()
     };
     TermNode::Rec {
-        name: var_name.clone(),
-        ty: var_type.clone(),
+        name: name.clone(),
+        ty: *ty,
         value,
         body,
         decreasing_by: decreasing_by.clone(),
@@ -815,10 +877,7 @@ fn rec_node(t: &STerm, value: Term, body: Term) -> TermNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        surface_substitute::SubstitutionError,
-        surface_transform::{parse_expression, parse_type},
-    };
+    use crate::surface_transform::{parse_expression, parse_type};
     fn expr(s: &str, f: &mut FreshCounter) -> STerm {
         parse_expression(s, "test.ae", f).unwrap()
     }
@@ -920,19 +979,22 @@ mod tests {
             h.to_surface(&e.graph),
             Err(InferError::InternalType)
         ));
-        // If a refinement actually uses the unresolved dictionary, it
-        // cannot be converted into an ordinary surface predicate yet.
+        // A dependent predicate retains the exact same inferred dictionary
+        // reference, not a guessed resolved surface annotation.
         let d = Name::unresolved("d");
         let dependent = e.graph.synthetic(Node::Refined {
             name: Name::unresolved("r"),
             inner: e.bool_type,
-            predicate: STerm::var(d.clone(), default_location()),
+            predicate: Term::original(&STerm::var(d.clone(), default_location())),
         });
+        let replaced = e.substitute_term(dependent, h, &d).unwrap();
+        let Node::Refined { predicate, .. } = &e.graph.node(replaced).node else {
+            panic!("refined")
+        };
+        assert!(Arc::ptr_eq(&predicate.node, &h.node));
         assert!(matches!(
-            e.substitute_term(dependent, h, &d),
-            Err(Error::Inference(InferError::Substitution(
-                SubstitutionError::UnresolvedReplacement
-            )))
+            e.graph.export_surface(replaced),
+            Err(InferError::InternalType)
         ));
     }
     #[test]

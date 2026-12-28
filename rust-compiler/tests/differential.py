@@ -211,6 +211,7 @@ def main():
         + list(inference_differential.corpus())
         + list(elaborate_term_differential.corpus())
         + list(elaborate_term_differential.connected_corpus())
+        + list(elaborate_term_differential.second_pass_corpus())
     )
     proc = subprocess.run(
         [str(args.probe.resolve())],
@@ -226,27 +227,13 @@ def main():
     if len(actual) != len(requests):
         raise AssertionError(f"Probe returned {len(actual)} responses for {len(requests)} requests")
     differences = []
-    known_gaps = 0
     for i, (request, result) in enumerate(zip(requests, actual, strict=True)):
         expected = oracle(request)
-        if elaborate_term_differential.is_known_gap(request):
-            if elaborate_term_differential.matches_known_gap(expected, result):
-                known_gaps += 1
-                continue
-            # A change in the behavior of a known unsupported case is
-            # actionable: review it and remove the exception if parity holds.
-            differences.append((i, request, expected, result))
-        elif result != expected:
+        if result != expected:
             differences.append((i, request, expected, result))
     for diff in differences[:10]:
         print(json.dumps(diff, ensure_ascii=False))
-    print(
-        f"Native differential: {len(requests)} requests, "
-        f"{known_gaps} explicit known gaps, {len(differences)} unexpected mismatches"
-    )
-    if known_gaps != 1:
-        print("Expected exactly one independently confirmed known gap; review the migration contract.")
-        return True
+    print(f"Native differential: {len(requests)} requests, {len(differences)} mismatches")
     return bool(differences)
 
 
