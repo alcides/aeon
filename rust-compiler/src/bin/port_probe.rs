@@ -5,6 +5,8 @@ mod ast_probe;
 mod context_bind_probe;
 #[path = "port_probe/context_probe.rs"]
 mod context_probe;
+#[path = "port_probe/core_typing_probe.rs"]
+mod core_typing_probe;
 #[path = "port_probe/decorator_probe.rs"]
 mod decorator_probe;
 #[path = "port_probe/desugar_helpers_probe.rs"]
@@ -69,6 +71,9 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    CoreTyping {
+        request: core_typing_probe::Request,
+    },
     Lowering {
         request: lowering_probe::Request,
     },
@@ -229,6 +234,7 @@ fn execute(request: Request) -> Result<Value, String> {
         Request::Decorators { request } => decorator_probe::run(request),
         Request::DesugarProofs { request } => desugar_proofs_probe::run(request),
         Request::DesugarTypes { request } => desugar_types_probe::run(request),
+        Request::CoreTyping { request } => core_typing_probe::run(request),
         Request::Lowering { request } => lowering_probe::run(request),
         Request::ElaborateTerm { request } => elaborate_term_probe::run(request),
         Request::Inference { request } => {

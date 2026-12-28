@@ -874,3 +874,63 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   grammar export checks and repository pre-commit also passed. All
   comparisons are independent reference/native stage observations, never
   proof of acceptance or execution.
+
+## Checkpoint 17 — core typing context, primitive signatures, liquid sorts and well-formedness
+
+- `core_typing.rs` ports the actual source context queries on the existing
+  live scopes: exact-first type and type-variable lookup, newest constructor
+  declaration, concrete lexical shadowing for synthesis, type variables,
+  higher constructor kinds and instantiated datatype predicate sorts. A
+  separate trust set is never populated by this pre-checking stage.
+  Primitive literal/operator refinements reproduce the source fresh order:
+  boolean negation, Unit equality, generic numeric and Set operators, and
+  explicit nonzero divisor contracts (both / and %). Native ordinary type
+  substitution and type-variable instantiation are separate operations;
+  preserve binder shadowing versus instantiation, refinement conjunction,
+  applied higher-kinded constructor heads, and predicate Horn-slot sort
+  transformation. The source can construct malformed refined abstractions
+  and nonliteral Horn slots during raw instantiation; these are not verified
+  types. Invalid literal Horn slots still fail.
+- `liquid_typing.rs` ports actual qualifier admission, function-signature
+  projection and liquid context lowering (needed-name fast path, fallback
+  existential expansion, bound shadowing, refinement/reflected and
+  uninterpreted binders, implicit Array_get evidence). Native liquid sort
+  inference unifies polymorphic/nested constructor sorts with occurs checks,
+  numeric widening and default Set Int, nullary schemas, conditional
+  branches, operator arity/restrictions, and exact literal sorts. Compare
+  map contents and known-type multiset, not source hash iteration order.
+  Sort checking gives no SMT truth/entailment result.
+- `well_formed.rs` ports structural kind/refinement sort well-formedness:
+  Bool literal fast path, exact Base/Star fallback and type-variable rules,
+  existential and abstraction scopes, refinement forall predicate binders,
+  and datatype relation-domain instantiation with exact fresh witnesses.
+  A well-formed refinement may be false. Do not equate any result at this
+  seam with checked definitions, trusted exports or proof completion.
+- 1,586 leaf/typed requests (1,127 results, 379 LiquidTypeCheckExceptions,
+  46 assertions, 34 ValueErrors) and 119 connected source requests using
+  the actual lowered/bound context signatures and lexical Rec declaration
+  spine. They compare outcomes, full types, ordered context queries and
+  fresh counts; error classes rather than full diagnostic prose.
+  The connected source cases include genuine packaged libraries,
+  predicate applications, typeclasses, mutual recursion and refinement
+  fixtures. Precondition-before-folding, core body checking, solver and
+  runtime remain outstanding; no claim of checked source parity.
+- Verification: 101 Rust unit tests (eight new), build/fmt/Clippy;
+  100 focused Python tests for liquid/kinding/instantiation/indexed bindings,
+  division-by-zero, higher kinds and typecheck cache. Python reference
+  remains unchanged. Prior revision Rust and Docs workflows passed;
+  separate Python CI dependency failures remain.
+- Next: actual VC construction and core subtyping (including existential
+  binding, refinement alignment, quantities, polymorphic instantiation
+  and predicate arguments), then core synth/check, ownership, termination,
+  native SMT/Horn and theorem completion. Preserve real driver ordering of
+  refinement-call precheck before closed evaluation/folding. For the later
+  LLVM/CUDA milestone retain tests/cuda_array_pipeline_test.py lines
+  193–222 (one upload and final host sync/download, no intermediate host
+  boundary) and 387–394 (float32 intermediate rounding across fusion).
+  Numeric end results alone do not validate device transfer semantics.
+- Exact final corpus: **33,176 requests, zero mismatches** (4m04s).
+  Both frozen grammar export checks and repository pre-commit passed.
+  Native source-to-well-formedness probe ran with Python absent from
+  PATH, yielding 29 declaration checks, all well formed. This is not
+  successful core body verification, SMT entailment or execution.

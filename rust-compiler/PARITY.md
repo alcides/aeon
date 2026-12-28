@@ -662,3 +662,48 @@ List.all can be nonliquid here yet evaluate to true in an accepted program.
 Never use a lowering-success result as checked compiler acceptance. The
 existing precondition and refinement-execution fixtures are retained for
 the future connected check-before-folding gate.
+
+## Core typing context, primitive signatures, sort inference and WF
+
+Native typing context reads the live bound scope rather than inventing types:
+first exact value/type-variable lookup, last exact constructor declaration,
+lexical concrete-variable shadowing (a refinement binder hides an earlier
+concrete spelling), constructor higher-kinds and instantiated predicate
+sorts. Trusted names remain a distinct, empty set for this pre-verification
+stage. Builtin injection is the same context initialization previously used
+by binding/lowering.
+
+Primitive literal and operator signatures preserve selfification, exact
+fresh-name allocation, Bool false negation, Unit literal identity, the
+polymorphic Set operators, and the divisor precondition for both / and %.
+These are types that generate future obligations, not a division-by-zero
+proof. Distinguish ordinary type substitution (stop at matching forall,
+combine nested refinements) from type variable instantiation (traverse
+forall, combine refinements on a directly replaced type variable); preserve
+constructor-head application and predicate Horn-slot type mapping. Source raw
+instantiation allows some ill-kinded refined abstractions and nonliteral Horn
+slots with nonbase sorts; retaining their raw fields does not validate them.
+
+Compare native liquid contexts, ordered term/type queries, function signature
+projection, fast needed-symbol lookup with existential fallback, explicit
+bound variable precedence, refinement and reflected binders, polymorphic
+sort equations and occurs checks, nested datatype sort unification,
+Int/Float coercion, legacy Set Int, nullary constructor schemas, ite and
+Array_get's implicit dictionary argument. For map/set projections compare
+key-value contents and the multiset of known types rather than arbitrary
+Python hash iteration order. Non-base types and unsupported predicates
+are not silently treated as Bool. For a Horn application the source returns
+the Bool sort, not a discharge of its unknown predicate. Preserve the source
+literal Bool fast path and well-formedness's exact Base/Star behavior,
+predicate-domain instantiation/fresh witnesses, lexical extensions and
+failure/exception distinction. Error classes are compared at this seam,
+not full liquid diagnostic wording; depth-bounded work fails explicitly.
+
+A connected test uses actual parsed, prepared, desugared, elaborated, lowered
+and bound programs. Compare the independent reference/native well-formedness
+outcomes of actual context signatures and top-level recursive declarations
+in lexical scope, including genuine packaged-library and refinement cases.
+It still deliberately does not check bodies, check source-level refinement
+call preconditions, execute closed predicates, discharge VCs, recognize
+trusted artifacts or evaluate programs. In particular a well-formed Bool
+predicate can be false; this is never evidence that its contract is proved.

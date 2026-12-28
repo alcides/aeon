@@ -70,7 +70,7 @@ def ctx_wire(ctx):
     return out
 
 
-def connected(ctx, term):
+def connected(ctx, term, wellformed=False):
     try:
         term, errors = elaborate_collecting_errors(ctx, term, st_top)
     except (AeonError, AssertionError, ValueError, RecursionError) as e:
@@ -90,6 +90,10 @@ def connected(ctx, term):
         bt = populate_mutual_companions(bt)
     except AssertionError:
         return {"stage": "binding", "result": {"error": "AssertionError"}}
+    if wellformed:
+        import core_typing_differential
+
+        return core_typing_differential.connected(bctx, bt)
     return {
         "stage": "lowered",
         "context": ctx_wire(corectx),

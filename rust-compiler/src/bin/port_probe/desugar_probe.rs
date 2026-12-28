@@ -40,6 +40,8 @@ pub struct Request {
     complete_elaboration: bool,
     #[serde(default)]
     lower: bool,
+    #[serde(default)]
+    wellformed: bool,
 }
 fn error(e: DesugarError) -> Value {
     match e {
@@ -182,6 +184,7 @@ pub fn run(req: Request) -> Result<Value, String> {
                 &mut fresh,
                 &classes,
                 &constructors,
+                req.wellformed,
             );
         }
         if req.elaborate {
