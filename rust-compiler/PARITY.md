@@ -1276,3 +1276,38 @@ FFI, refinement folding, proof/module completion or final driver acceptance
 is claimed by this stage. Native full connected verification smoke includes
 both source-derived acceptance and rejection controls without Python on
 the native process PATH.
+
+## Native operational interpretation and refinement execution
+
+The core interpreter test seam compares the original evaluator's **actual
+value, exact stdout and error category**, including source recursion trace
+records (exact name, first argument, result and parent index). Values retain
+arbitrary-width integers, exact Float bits, Unicode strings, arrays, tuples,
+sets and callable identity inside the runtime. Wire comparison marks callable
+results as callable rather than comparing nondeterministic object-address repr;
+set members are normalized for iteration order only, not for value identity.
+For the supported operations, source lexical capture, curried eager calls,
+zero-multiplicity erasure, recursive and mutually recursive groups, source
+integer floor division/modulo, Float arithmetic, equality, generated inductive
+constructors/recursors and dictionary projections run in Rust without Python.
+The test-only connected runtime stage deliberately evaluates the bound core
+without asserting that the source program passed verification. General Python
+`native` and `native_import`, external host APIs, arbitrary Array library
+foreign snippets, opt-in runtime contract blame, LLVM/GPU dispatch and the
+interactive execution interface are not implemented by this seam. An
+unavailable operation is explicit, never substituted by an opaque success.
+
+The refinement-execution pass compares complete transformed surface ASTs,
+including source locations, exact binders, metadata and literal bits, plus
+actual stdout. Connected requests first execute real precondition checking,
+then apply the source main-hole rule, fold genuine executable predicates
+and lower/bind again; their complete bound core and context are compared.
+Actual Boolean results replace closed predicates, scalar closed subexpressions
+can reduce independently, and failed/unsupported computations cannot produce
+a successful proof. The reference leaves user-hole programs unfolded at the
+main-driver stage; the direct fold API rejects open holes. The spelling
+`main` is exempt only from this particular fold guard; this is not a general
+identity rule for synthesis targets. Do not let a hole suppress a failing
+precondition. Native foreign execution not available to the folder is explicitly
+recorded as deferred; resource violations are distinct. Full program acceptance
+still requires the later core/ownership/termination proof and driver phases.

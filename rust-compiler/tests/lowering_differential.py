@@ -84,6 +84,8 @@ def connected(
     check_reachability=False,
     check_preconditions=False,
     source_path=None,
+    evaluate_core=False,
+    execute_refinements=False,
 ):
     try:
         term, errors = elaborate_collecting_errors(ctx, term, st_top)
@@ -95,7 +97,7 @@ def connected(
         corectx = L.lower_to_core_context(ctx)
     except Exception as e:
         return {"stage": "context", "result": err(e)}
-    if check_preconditions:
+    if check_preconditions or execute_refinements:
         from aeon.verification.preconditions import check_refinement_calls, RefinementPreconditionError
         from ast_differential import encode_location
 
@@ -113,7 +115,41 @@ def connected(
             }
         except Exception:
             return {"stage": "preconditions", "status": "unsupported"}
-        return {"stage": "preconditions", "status": "valid"}
+        if not execute_refinements:
+            return {"stage": "preconditions", "status": "valid"}
+        import refinement_exec_differential as R
+        from aeon.verification.refinement_exec import sterm_has_user_hole
+        from surface_ast_differential import encode as surface_encode
+
+        if sterm_has_user_hole(term):
+            folded, status, output = term, "skipped_open_hole", ""
+        else:
+            report, folded = R.fold(term, [])
+            if folded is None:
+                return report
+            status, output = report["status"], report["output"]
+        try:
+            c = L.lower_to_core_context(ctx)
+        except Exception as e:
+            return {"stage": "context", "result": err(e)}
+        try:
+            core = L.lower_to_core(folded)
+        except Exception as e:
+            return {"stage": "term", "result": err(e)}
+        try:
+            bctx, bt = bind_ids(c, core)
+            bt = populate_mutual_companions(bt)
+        except AssertionError:
+            return {"stage": "binding", "result": {"error": "AssertionError"}}
+        return {
+            "stage": "refinement_execution",
+            "status": status,
+            "term": surface_encode(folded),
+            "output": output,
+            "deferred": [],
+            "bound_context": ctx_wire(bctx),
+            "bound_core": encode("term", bt),
+        }
     try:
         core = L.lower_to_core(term)
     except Exception as e:
@@ -123,6 +159,10 @@ def connected(
         bt = populate_mutual_companions(bt)
     except AssertionError:
         return {"stage": "binding", "result": {"error": "AssertionError"}}
+    if evaluate_core:
+        import runtime_differential
+
+        return runtime_differential.evaluate(bt)
     if check_smt or check_horn or check_reachability:
         import smt_prepare_differential
 

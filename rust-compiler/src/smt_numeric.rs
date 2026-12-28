@@ -11,7 +11,7 @@ pub(crate) enum HostNumber {
     Float(f64),
 }
 impl HostNumber {
-    fn float(&self) -> Result<f64, String> {
+    pub(crate) fn float(&self) -> Result<f64, String> {
         match self {
             Self::Float(v) => Ok(*v),
             Self::Int(v) => {

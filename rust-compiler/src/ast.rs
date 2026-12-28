@@ -155,7 +155,7 @@ impl CoreValue {
     }
 }
 
-fn python_float(v: f64) -> String {
+pub(crate) fn python_float(v: f64) -> String {
     if v.is_nan() {
         return "nan".into();
     }

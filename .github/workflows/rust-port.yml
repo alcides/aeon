@@ -68,4 +68,6 @@ jobs:
           fi
       - name: Native linked Horn and verification-prefix smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/horn_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native execution and refinement folding smoke (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - run: .venv/bin/python rust-compiler/tests/differential.py --probe rust-compiler/target/debug/aeon-port-probe

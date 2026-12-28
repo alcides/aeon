@@ -91,6 +91,8 @@ def oracle(r):
                         req.get("check_reachability", False),
                         req.get("check_preconditions", False),
                         str(Path(req["cwd"]) / "Main.ae"),
+                        req.get("evaluate_core", False),
+                        req.get("execute_refinements", False),
                     )
                 elif req.get("elaborate"):
                     result = elaborate_term_differential.connected(ctx, term, req.get("complete_elaboration", False))
@@ -125,6 +127,7 @@ def oracle(r):
                 or req.get("check_horn")
                 or req.get("check_reachability")
                 or req.get("check_preconditions")
+                or req.get("execute_refinements")
                 else str(fresh_counter.counter),
                 "registry": {f.name: deepcopy(getattr(registry, f.name)) for f in fields(registry)},
                 "typeclasses": {

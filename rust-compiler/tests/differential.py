@@ -46,6 +46,8 @@ import core_typing_differential  # noqa: E402
 import subtyping_differential  # noqa: E402
 import ownership_differential  # noqa: E402
 import smt_prepare_differential  # noqa: E402
+import runtime_differential  # noqa: E402
+import refinement_exec_differential  # noqa: E402
 
 
 def kind(value):
@@ -59,6 +61,10 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "refinement_exec":
+        return refinement_exec_differential.oracle(r)
+    if op == "runtime":
+        return runtime_differential.oracle(r)
     if op == "provider_hoist":
         return provider_differential.oracle(r)
     if op == "decorators":
@@ -257,6 +263,10 @@ def main():
         smt_prepare_differential.connected_horn_corpus(),
         smt_prepare_differential.connected_reachability_corpus(),
         smt_prepare_differential.connected_preconditions_corpus(),
+        runtime_differential.corpus(),
+        runtime_differential.connected_corpus(),
+        refinement_exec_differential.corpus(),
+        refinement_exec_differential.connected_corpus(),
         smt_prepare_differential.connected_set_corpus(),
         smt_prepare_differential.connected_datatype_corpus(),
         smt_prepare_differential.connected_real_corpus(),

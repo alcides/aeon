@@ -181,6 +181,8 @@ pub enum ConnectedStage {
     Horn,
     Reachability,
     Preconditions,
+    Runtime,
+    RefinementExec,
 }
 pub fn connected(
     ctx: &ElaborationScope,
@@ -217,10 +219,15 @@ pub fn connected(
         Ok(t) => t,
         Err(e) => return json!({"stage":"context","result":err(e)}),
     };
-    if matches!(stage, ConnectedStage::Preconditions) {
+    if matches!(
+        stage,
+        ConnectedStage::Preconditions | ConnectedStage::RefinementExec
+    ) {
         use aeon_compiler::preconditions::{Precheck, PreconditionError};
-        let ctx = aeon_compiler::core_typing::TypingContext::from_initialized_scope(corectx);
-        return match Precheck::new(l.fresh, registry, 1000, Some(source_path)).check(&term, &ctx) {
+        let typed_ctx = aeon_compiler::core_typing::TypingContext::from_initialized_scope(corectx);
+        let result = match Precheck::new(l.fresh, registry, 1000, Some(source_path))
+            .check(&term, &typed_ctx)
+        {
             Ok(()) => json!({"stage":"preconditions","status":"valid"}),
             Err(PreconditionError::Call {
                 function,
@@ -232,6 +239,38 @@ pub fn connected(
             }
             Err(_) => json!({"stage":"preconditions","status":"unsupported"}),
         };
+        if !matches!(stage, ConnectedStage::RefinementExec) || result["status"] != "valid" {
+            return result;
+        }
+        use aeon_compiler::refinement_exec::{FoldError, Folder, has_user_hole};
+        let (folded, status, output, deferred) = match has_user_hole(&term) {
+            Ok(true) => (term.clone(), "skipped_open_hole", String::new(), vec![]),
+            Ok(false) => match Folder::new(&term, &[], registry, l.fresh).run() {
+                Ok(r) => (r.term, "folded", r.output, r.deferred),
+                Err(FoldError::OpenHole) => {
+                    return json!({"stage":"refinement_execution","status":"HoleEvaluationError"});
+                }
+                Err(FoldError::ResourceLimit) => {
+                    return json!({"stage":"refinement_execution","status":"ResourceLimit"});
+                }
+            },
+            Err(_) => return json!({"stage":"refinement_execution","status":"ResourceLimit"}),
+        };
+        // Repeat lowering of the lexical context as in the actual driver.
+        let mut l = Lowerer::new(l.fresh, registry);
+        let c = match l.lower_context(ctx) {
+            Ok(t) => t,
+            Err(e) => return json!({"stage":"context","result":err(e)}),
+        };
+        let core = match l.lower_to_core(&folded) {
+            Ok(t) => t,
+            Err(e) => return json!({"stage":"term","result":err(e)}),
+        };
+        let (bctx, bt) = match core_bind::bind_ids(&c, &core, l.fresh) {
+            Ok(v) => v,
+            Err(_) => return json!({"stage":"binding","result":err(LowerError::Binding)}),
+        };
+        return json!({"stage":"refinement_execution","status":status,"term":folded,"output":output,"deferred":deferred,"bound_context":encode(&bctx),"bound_core":core_bind::populate_mutual_companions(&bt)});
     }
     let core = match l.lower_to_core(&term) {
         Ok(t) => t,
@@ -241,6 +280,12 @@ pub fn connected(
         Ok(v) => v,
         Err(_) => return json!({"stage":"binding","result":err(LowerError::Binding)}),
     };
+    if matches!(stage, ConnectedStage::Runtime) {
+        return super::runtime_probe::connected(
+            &core_bind::populate_mutual_companions(&bt),
+            registry,
+        );
+    }
     if matches!(
         stage,
         ConnectedStage::Smt | ConnectedStage::Horn | ConnectedStage::Reachability

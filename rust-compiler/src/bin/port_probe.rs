@@ -45,6 +45,11 @@ mod surface_ops_probe;
 #[path = "port_probe/smt_prepare_probe.rs"]
 mod smt_prepare_probe;
 
+#[path = "port_probe/refinement_exec_probe.rs"]
+mod refinement_exec_probe;
+#[path = "port_probe/runtime_probe.rs"]
+mod runtime_probe;
+
 use aeon_compiler::{
     kind::Kind,
     location::{Location, Position},
@@ -78,6 +83,12 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    RefinementExec {
+        request: refinement_exec_probe::Request,
+    },
+    Runtime {
+        request: runtime_probe::Request,
+    },
     SmtPrepare {
         request: smt_prepare_probe::Request,
     },
@@ -251,6 +262,8 @@ fn execute(request: Request) -> Result<Value, String> {
         Request::DesugarProofs { request } => desugar_proofs_probe::run(request),
         Request::DesugarTypes { request } => desugar_types_probe::run(request),
         Request::Ownership { request } => ownership_probe::run(request)?,
+        Request::RefinementExec { request } => refinement_exec_probe::run(request),
+        Request::Runtime { request } => runtime_probe::run(request),
         Request::SmtPrepare { request } => smt_prepare_probe::run(request),
         Request::Subtyping { request } => subtyping_probe::run(request),
         Request::CoreTyping { request } => core_typing_probe::run(request),

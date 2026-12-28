@@ -1832,3 +1832,93 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   PATH-absent smoke passed all 75 connected programs, native Z3 remains
   statically linked, and all three generated-table checks passed.
   All pre-commit hooks passed.
+
+## Checkpoint 29: native operational interpreter and refinement execution
+
+- Ported `aeon/backend/evaluator.py` pure operational path and the
+  `aeon/prelude/prelude.py` supported primitive operations in `runtime.rs`.
+  Exact Name-keyed lexical snapshots (newest same-ID binding); ordered
+  bare-name lookup only for generated native operations. Arena environment
+  handles avoid recursive-closure reference cycles: ordinary recursive
+  lambdas tie self at call time, non-lambda recursion patches a shared cell,
+  contiguous mutually recursive groups share their environment. Eager
+  applications, chosen conditional branches, M0 initializer erasure,
+  type/refinement wrapper erasure and reject-holes behavior are operational,
+  not a substitute for static verification. Optional first-argument Rec
+  call trace matches actual source parent links, including failed calls
+  and curried functions that return callable results.
+- Source runtime scalars distinct from logical SMT values: arbitrary
+  signed integers and floor quotient/remainder, IEEE Float operations and
+  overflow/zero-division, exact mixed numeric comparison, Python truthiness,
+  curried operators, Unicode scalar indexing, arrays, tagged tuples, sets
+  (including equal representatives such as signed zeros), functional
+  application and captured exact deterministic stdout. Identity shortcut
+  for elements within source containers; no structural Eq/Hash substituted
+  for Python runtime equality. Native tuples use the exact source-generated
+  registered constructor shapes; recursor dispatch checks the canonical
+  generated conditional expression and invokes actual field handlers.
+  Generated typeclass dictionary projection and explicit curried field
+  calls are a narrow registry-validated ABI, not general Python eval.
+  Verified actual Copy.duplicate, Eq default/self-referential dictionary
+  methods and override, higher-kinded Functor and List length/map/sum/all/
+  reversed, as well as mutual recursion and ordinary recursive GCD.
+- Explicit limits: no arbitrary Python native expression/import execution,
+  Array/Math foreign-runtime integration, address-dependent callable repr
+  or arbitrary set print repr, Python-specific string formatting or dynamic
+  host object protocols. Native errors/resource limits never count as a
+  successful result. Remaining work includes tighter aggregate execution
+  resource accounting, full source Float display characterization, external
+  interop/trust decisions, runtime contracts and accelerated backend paths.
+  Source runtime fixtures are independent actual execution, not just AST
+  similarity; direct and connected interpreter tests do not imply source
+  program acceptance.
+- `refinement_exec.rs` ports the actual source fold pass: free variables
+  with exact binder scope and source operator exclusions; same base-name
+  binder exclusion; available prelude/spine/dependency names; no arbitrary
+  lexical value invented as closed. Per-pass memo of erased original terms/
+  types and immutable lowered definition spine; fresh evaluator on each
+  execution (no cached live context or evaluated predicate). Erase refinements
+  including datatype predicate args for evaluation only; preserve them in
+  the returned typed syntax. Closed Bool predicate, then bottom-up partial
+  scalar reduction; leave unresolvable terms, failures, Unit/arrays/tuples/
+  callables nonfolded; do not reduce inside let/rec subexpressions. Retain
+  source traversal quirks for type/refinement abstractions, locations,
+  multiplicities, metrics, mutual groups, companions and dependency linking.
+  Unsupported native runtime execution is expressly deferred, never proof.
+- Connected refinement stage runs actual preconditions first, then source
+  main-program hole policy, actual folding and second context/term lowering
+  with bound IDs and mutual companions. Compare complete folded surface AST,
+  exact stdout, bound core/context, and exact failing precondition fields.
+  True/false closed List.all, true equality with closed List.all, partial
+  `a>1+2` and equality become 3; divide-by-zero remains an unexecuted term.
+  Rejection for bad call even with unrelated synthesis hole; valid call
+  plus unrelated hole skips the whole fold (no print effect), no-hole
+  control actually prints 7. Direct fold rejects a user hole. Authored
+  `?main` retains source fold-guard exemption; later CLI/synthesis must
+  distinguish a genuine user target from the synthetic entrypoint.
+- Native PATH-absent smoke covers 21 actual connected interpreter programs
+  and 17 connected refinement/precondition programs (14 enter the fold
+  stage, including two open-hole skips; 3 reject preconditions). Together
+  with the earlier 75 native verifier-prefix controls, these are 113 actual
+  connected native smoke programs. Native static Z3 remains pinned.
+- Next: actual whole-constraint/type and ownership diagnostic aggregation
+  after the fold/second lowering; theorem completion and residual library
+  holes, exact link/interface/artifact trust, false-parameter and decidability
+  diagnostics, standalone outside-checkout `--check` with no runtime/LLVM
+  or synthesis initialization. Then full execution/runtime contracts,
+  synthesis, LLVM/GPU, packaging and public CLI/LSP parity. No cutover,
+  merge, hidden Python fallback or claim of full native compiler acceptance.
+- Verification: **63,405 aggregate comparisons, zero mismatches**
+  (7m37.865s) plus a final focused native PATH-absent comparison of all
+  **756** new runtime/refinement requests, zero mismatches. The latter
+  includes 20 extra signed-zero and mixed-number set representative controls
+  added after the aggregate corpus was loaded: **63,425 distinct requests
+  across the aggregate and final focused runs**, with 63,425 in final CI
+  corpus. Native all-target/all-feature build, 161 unit tests, fmt and
+  Clippy -D warnings passed. Actual frozen focused Python suites
+  (refinement execution, preconditions, mutual recursion, recursion,
+  typeclasses/higher kinds and runtime modulo) **111 passed**. All three
+  generated-table checks and both PATH-absent smoke scripts passed; no
+  dynamic libz3 or Python library linked. Exact prior revision Rust and
+  Docs workflows passed (52392862006, 52392861999); independent Python
+  workflow 52392861991 failed.

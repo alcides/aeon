@@ -60,6 +60,10 @@ pub struct Request {
     check_reachability: bool,
     #[serde(default)]
     check_preconditions: bool,
+    #[serde(default)]
+    evaluate_core: bool,
+    #[serde(default)]
+    execute_refinements: bool,
 }
 fn error(e: DesugarError) -> Value {
     match e {
@@ -202,7 +206,11 @@ pub fn run(req: Request) -> Result<Value, String> {
                 &mut fresh,
                 &classes,
                 &constructors,
-                if req.check_preconditions {
+                if req.execute_refinements {
+                    super::lowering_probe::ConnectedStage::RefinementExec
+                } else if req.evaluate_core {
+                    super::lowering_probe::ConnectedStage::Runtime
+                } else if req.check_preconditions {
                     super::lowering_probe::ConnectedStage::Preconditions
                 } else if req.check_reachability {
                     super::lowering_probe::ConnectedStage::Reachability
@@ -243,6 +251,6 @@ pub fn run(req: Request) -> Result<Value, String> {
         json!({"desugared":before,"bound_program":if req.bind_result{json!(d.program)}else{Value::Null},"bound_context":if req.bind_result{encode_context(&d.elabcontext)}else{Value::Null}})
     })();
     Ok(
-        json!({"result":result,"fresh":if req.check_smt || req.check_horn || req.check_reachability || req.check_preconditions{Value::Null}else{json!(fresh.count().to_string())},"registry":constructors,"typeclasses":classes,"extra_vars":extra_vars}),
+        json!({"result":result,"fresh":if req.check_smt || req.check_horn || req.check_reachability || req.check_preconditions || req.execute_refinements{Value::Null}else{json!(fresh.count().to_string())},"registry":constructors,"typeclasses":classes,"extra_vars":extra_vars}),
     )
 }

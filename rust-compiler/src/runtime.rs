@@ -1,0 +1,894 @@
+//! Pure operational semantics of the core interpreter, without Python eval,
+//! runtime contracts, metadata-selected LLVM/GPU implementations or a TTY.
+//! Generated inductive operations are a narrow, registry-checked native ABI.
+use crate::{
+    ast::{CoreValue, DecimalInt, Term, TermNode},
+    inductives::ConstructorRegistry,
+    multiplicity::Multiplicity,
+    name::Name,
+    smt_numeric::HostNumber,
+};
+use num_bigint::{BigInt, Sign};
+use std::{cmp::Ordering, rc::Rc};
+
+type Value = Rc<RuntimeValue>;
+type Env = usize;
+type Result<T> = std::result::Result<T, RuntimeError>;
+type Bindings = Vec<(Name, Value)>;
+
+#[derive(Clone, Debug)]
+pub enum RuntimeValue {
+    Unit,
+    Bool(bool),
+    Int(BigInt),
+    Float(f64),
+    String(String),
+    Array(Vec<Value>),
+    Tuple(Vec<Value>),
+    Set(Vec<Value>),
+    Callable(Callable),
+}
+#[derive(Clone, Debug)]
+pub enum Callable {
+    Closure {
+        env: Env,
+        parameter: Name,
+        body: Term,
+        recursive: Option<Name>,
+        trace_name: Option<Name>,
+    },
+    Primitive {
+        op: &'static str,
+        args: Vec<Value>,
+    },
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RuntimeError {
+    MissingName(Name),
+    NativeName(String),
+    TypeError,
+    ZeroDivision,
+    Overflow,
+    Index,
+    InvalidConstructor,
+    Hole,
+    Assertion,
+    UnsupportedNative(String),
+    ResourceLimit,
+}
+impl RuntimeError {
+    pub fn category(&self) -> &'static str {
+        match self {
+            Self::MissingName(_) => "KeyError",
+            Self::NativeName(_) => "NameError",
+            Self::TypeError => "TypeError",
+            Self::ZeroDivision => "ZeroDivisionError",
+            Self::Overflow => "OverflowError",
+            Self::Index => "IndexError",
+            Self::InvalidConstructor => "Exception",
+            Self::Hole => "HoleEvaluationError",
+            Self::Assertion => "AssertionError",
+            Self::UnsupportedNative(_) => "UnsupportedNative",
+            Self::ResourceLimit => "ResourceLimit",
+        }
+    }
+}
+
+fn val(v: RuntimeValue) -> Value {
+    Rc::new(v)
+}
+fn unit() -> Value {
+    val(RuntimeValue::Unit)
+}
+fn boolean(b: bool) -> Value {
+    val(RuntimeValue::Bool(b))
+}
+fn int(n: impl Into<BigInt>) -> Value {
+    val(RuntimeValue::Int(n.into()))
+}
+fn literal(v: &CoreValue) -> Value {
+    val(match v {
+        CoreValue::Unit => RuntimeValue::Unit,
+        CoreValue::Bool(v) => RuntimeValue::Bool(*v),
+        CoreValue::Int(v) => RuntimeValue::Int(v.0.clone()),
+        CoreValue::Float(v) => RuntimeValue::Float(f64::from_bits(*v)),
+        CoreValue::String(v) => RuntimeValue::String(v.clone()),
+        CoreValue::Array(v) => RuntimeValue::Array(v.iter().map(literal).collect()),
+    })
+}
+impl RuntimeValue {
+    pub fn scalar(&self) -> Option<CoreValue> {
+        Some(match self {
+            Self::Unit => CoreValue::Unit,
+            Self::Bool(b) => CoreValue::Bool(*b),
+            Self::Int(n) => CoreValue::Int(DecimalInt(n.clone())),
+            Self::Float(f) => CoreValue::Float(f.to_bits()),
+            Self::String(s) => CoreValue::String(s.clone()),
+            _ => return None,
+        })
+    }
+    fn truth(&self) -> bool {
+        match self {
+            Self::Unit => false,
+            Self::Bool(v) => *v,
+            Self::Int(v) => v.sign() != Sign::NoSign,
+            Self::Float(v) => *v != 0.0,
+            Self::String(v) => !v.is_empty(),
+            Self::Array(v) | Self::Tuple(v) | Self::Set(v) => !v.is_empty(),
+            Self::Callable(_) => true,
+        }
+    }
+    fn number(&self) -> Option<HostNumber> {
+        Some(match self {
+            Self::Int(n) => HostNumber::Int(n.clone()),
+            Self::Bool(b) => HostNumber::Int(u8::from(*b).into()),
+            Self::Float(f) => HostNumber::Float(*f),
+            _ => return None,
+        })
+    }
+    fn hashable(&self) -> bool {
+        match self {
+            Self::Array(_) | Self::Set(_) => false,
+            Self::Tuple(v) => v.iter().all(|v| v.hashable()),
+            _ => true,
+        }
+    }
+    fn repr(&self, top: bool) -> Result<String> {
+        Ok(match self {
+            Self::Unit => "None".into(),
+            Self::Bool(true) => "True".into(),
+            Self::Bool(false) => "False".into(),
+            Self::Int(n) => n.to_string(),
+            Self::Float(f) => crate::ast::python_float(*f),
+            Self::String(s) if top => s.clone(),
+            Self::String(s) => crate::vcs::python_string_repr(s),
+            Self::Array(v) | Self::Tuple(v) => {
+                let items = v
+                    .iter()
+                    .map(|x| x.repr(false))
+                    .collect::<Result<Vec<_>>>()?;
+                if matches!(self, Self::Array(_)) {
+                    format!("[{}]", items.join(", "))
+                } else {
+                    format!(
+                        "({}{})",
+                        items.join(", "),
+                        if items.len() == 1 { "," } else { "" }
+                    )
+                }
+            }
+            // Python set iteration and function repr depend on hashing/addresses.
+            // Report the still-unported observable, not an invented print result.
+            Self::Set(_) | Self::Callable(_) => {
+                return Err(RuntimeError::UnsupportedNative("print repr".into()));
+            }
+        })
+    }
+}
+
+// Value identity matters for Python's list/tuple/set element comparison (NaN
+// is unequal to itself as a scalar but an identical object compares equal
+// inside a Python sequence or hash container).
+fn item_eq(a: &Value, b: &Value) -> bool {
+    Rc::ptr_eq(a, b) || equal(a, b)
+}
+fn equal(a: &Value, b: &Value) -> bool {
+    if let (Some(a), Some(b)) = (a.number(), b.number()) {
+        return a.compare(&b) == Some(Ordering::Equal);
+    }
+    match (&**a, &**b) {
+        (RuntimeValue::Unit, RuntimeValue::Unit) => true,
+        (RuntimeValue::String(a), RuntimeValue::String(b)) => a == b,
+        (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b))
+        | (RuntimeValue::Array(a), RuntimeValue::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| item_eq(a, b))
+        }
+        (RuntimeValue::Set(a), RuntimeValue::Set(b)) => a.len() == b.len() && subset(a, b),
+        (RuntimeValue::Callable(_), RuntimeValue::Callable(_)) => Rc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+fn subset(a: &[Value], b: &[Value]) -> bool {
+    a.iter().all(|x| b.iter().any(|y| item_eq(x, y)))
+}
+fn compare(a: &Value, b: &Value) -> Result<Option<Ordering>> {
+    if let (Some(a), Some(b)) = (a.number(), b.number()) {
+        return Ok(a.compare(&b));
+    }
+    match (&**a, &**b) {
+        (RuntimeValue::String(a), RuntimeValue::String(b)) => Ok(Some(a.cmp(b))),
+        (RuntimeValue::Array(a), RuntimeValue::Array(b))
+        | (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b)) => {
+            for (x, y) in a.iter().zip(b) {
+                if !item_eq(x, y) {
+                    return compare(x, y);
+                }
+            }
+            Ok(Some(a.len().cmp(&b.len())))
+        }
+        _ => Err(RuntimeError::TypeError),
+    }
+}
+fn from_num(n: HostNumber) -> Value {
+    val(match n {
+        HostNumber::Int(n) => RuntimeValue::Int(n),
+        HostNumber::Float(f) => RuntimeValue::Float(f),
+    })
+}
+fn float(n: &HostNumber) -> Result<f64> {
+    n.float().map_err(|_| RuntimeError::Overflow)
+}
+fn numeric(op: &str, a: &RuntimeValue, b: &RuntimeValue) -> Result<Value> {
+    let a = a.number().ok_or(RuntimeError::TypeError)?;
+    let b = b.number().ok_or(RuntimeError::TypeError)?;
+    if matches!(op, "+" | "-" | "*") {
+        return a.arithmetic(op, &b).map(from_num).map_err(|e| {
+            if e.contains("resource limit") {
+                RuntimeError::ResourceLimit
+            } else {
+                RuntimeError::Overflow
+            }
+        });
+    }
+    if let (HostNumber::Int(a), HostNumber::Int(b)) = (&a, &b) {
+        if b.sign() == Sign::NoSign {
+            return Err(RuntimeError::ZeroDivision);
+        }
+        let mut q = a / b;
+        let mut r = a % b;
+        if r.sign() != Sign::NoSign && r.sign() != b.sign() {
+            q -= 1;
+            r += b;
+        }
+        return Ok(int(if op == "/" { q } else { r }));
+    }
+    let a = float(&a)?;
+    let b = float(&b)?;
+    if b == 0.0 {
+        return Err(RuntimeError::ZeroDivision);
+    }
+    let f = if op == "/" {
+        a / b
+    } else {
+        let mut r = a % b;
+        if r != 0.0 {
+            if r.is_sign_negative() != b.is_sign_negative() {
+                r += b;
+            }
+        } else {
+            r = 0.0f64.copysign(b);
+        }
+        r
+    };
+    Ok(val(RuntimeValue::Float(f)))
+}
+
+fn put(bindings: &mut Bindings, name: Name, value: Value) {
+    if let Some((_, v)) = bindings.iter_mut().find(|(n, _)| *n == name) {
+        *v = value;
+    } else {
+        bindings.push((name, value));
+    }
+}
+fn peel(mut t: &Term) -> &Term {
+    while let TermNode::TypeAbstraction { body, .. }
+    | TermNode::RefinementAbstraction { body, .. } = &*t.node
+    {
+        t = body;
+    }
+    t
+}
+
+#[derive(Clone, Debug)]
+pub struct TraceEntry {
+    pub name: Name,
+    pub argument: Value,
+    pub result: Option<Value>,
+    pub parent: Option<usize>,
+}
+
+pub struct Evaluator<'a> {
+    registry: &'a ConstructorRegistry,
+    envs: Vec<Bindings>,
+    fuel: usize,
+    binding_budget: usize,
+    pub output: String,
+    pub trace: Option<Vec<TraceEntry>>,
+    trace_stack: Vec<usize>,
+}
+pub const PRELUDE_NAMES: &[&str] = &[
+    "native",
+    "native_import",
+    "unit",
+    "print",
+    "==",
+    "!=",
+    "<",
+    "<=",
+    ">",
+    ">=",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "toFloat",
+    "&&",
+    "||",
+    "-->",
+    "!",
+    "Set_empty",
+    "Set_sng",
+    "Set_cup",
+    "Set_cap",
+    "Set_dif",
+    "Set_mem",
+    "Set_sub",
+    "$",
+    "__index__",
+];
+
+impl<'a> Evaluator<'a> {
+    pub fn new(registry: &'a ConstructorRegistry) -> Self {
+        let bindings = PRELUDE_NAMES
+            .iter()
+            .map(|op| {
+                let v = match *op {
+                    "unit" => unit(),
+                    "Set_empty" => val(RuntimeValue::Set(vec![])),
+                    _ => val(RuntimeValue::Callable(Callable::Primitive {
+                        op,
+                        args: vec![],
+                    })),
+                };
+                (Name::new(op, 0), v)
+            })
+            .collect();
+        Self {
+            registry,
+            envs: vec![bindings],
+            fuel: 1_000_000,
+            binding_budget: 4_000_000,
+            output: String::new(),
+            trace: None,
+            trace_stack: vec![],
+        }
+    }
+    pub fn enable_trace(&mut self) {
+        self.trace = Some(vec![]);
+        self.trace_stack.clear();
+    }
+    pub fn evaluate(&mut self, t: &Term) -> Result<Value> {
+        self.eval(t, 0, 0)
+    }
+    fn tick(&mut self, depth: usize) -> Result<()> {
+        self.fuel = self
+            .fuel
+            .checked_sub(1)
+            .ok_or(RuntimeError::ResourceLimit)?;
+        if depth > 1024 {
+            return Err(RuntimeError::ResourceLimit);
+        }
+        Ok(())
+    }
+    fn snapshot(&mut self, env: Env) -> Result<Env> {
+        self.binding_budget = self
+            .binding_budget
+            .checked_sub(self.envs[env].len() + 1)
+            .ok_or(RuntimeError::ResourceLimit)?;
+        let copy = self.envs[env].clone();
+        let id = self.envs.len();
+        self.envs.push(copy);
+        Ok(id)
+    }
+    fn child(&mut self, env: Env, name: Name, v: Value) -> Result<Env> {
+        let child = self.snapshot(env)?;
+        put(&mut self.envs[child], name, v);
+        Ok(child)
+    }
+    fn lookup(&self, env: Env, name: &Name) -> Result<Value> {
+        self.envs[env]
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+            .ok_or_else(|| RuntimeError::MissingName(name.clone()))
+    }
+    fn bare(&self, env: Env, name: &str) -> Result<Value> {
+        self.envs[env]
+            .iter()
+            .rev()
+            .find(|(n, _)| n.pretty() == name)
+            .map(|(_, v)| v.clone())
+            .ok_or_else(|| RuntimeError::NativeName(name.into()))
+    }
+    fn closure(
+        env: Env,
+        parameter: &Name,
+        body: &Term,
+        recursive: Option<Name>,
+        trace_name: Option<Name>,
+    ) -> Value {
+        val(RuntimeValue::Callable(Callable::Closure {
+            env,
+            parameter: parameter.clone(),
+            body: body.clone(),
+            recursive,
+            trace_name,
+        }))
+    }
+    fn eval(&mut self, t: &Term, mut env: Env, depth: usize) -> Result<Value> {
+        use TermNode::*;
+        let mut t = t;
+        loop {
+            self.tick(depth)?;
+            match &*t.node {
+                Literal { literal: l, .. } => return Ok(literal(l)),
+                Var { name } => return self.lookup(env, name),
+                Hole { .. } => return Err(RuntimeError::Hole),
+                ImplicitRefinementHole { .. } => return Err(RuntimeError::Assertion),
+                Abstraction { var_name, body } => {
+                    return Ok(Self::closure(env, var_name, body, None, None));
+                }
+                Application { fun, arg } => {
+                    let f = self.eval(fun, env, depth + 1)?;
+                    let a = self.eval(arg, env, depth + 1)?;
+                    return self.apply(f, a, env, depth + 1);
+                }
+                Let {
+                    var_name,
+                    var_value,
+                    body,
+                    multiplicity,
+                } => {
+                    let v = if *multiplicity == Multiplicity::Zero {
+                        unit()
+                    } else {
+                        self.eval(var_value, env, depth + 1)?
+                    };
+                    env = self.child(env, var_name.clone(), v)?;
+                    t = body;
+                }
+                Rec {
+                    var_name,
+                    body,
+                    multiplicity: Multiplicity::Zero,
+                    ..
+                } => {
+                    env = self.child(env, var_name.clone(), unit())?;
+                    t = body;
+                }
+                Rec {
+                    mutual_group_id: Some(gid),
+                    ..
+                } => {
+                    let shared = self.snapshot(env)?;
+                    while let Rec {
+                        var_name,
+                        var_value,
+                        body,
+                        mutual_group_id: Some(g),
+                        ..
+                    } = &*t.node
+                    {
+                        if g != gid {
+                            break;
+                        }
+                        let v = if let Abstraction { var_name: p, body } = &*peel(var_value).node {
+                            Self::closure(shared, p, body, None, Some(var_name.clone()))
+                        } else {
+                            put(&mut self.envs[shared], var_name.clone(), unit());
+                            self.eval(var_value, shared, depth + 1)?
+                        };
+                        put(&mut self.envs[shared], var_name.clone(), v);
+                        t = body;
+                        self.tick(depth)?;
+                    }
+                    env = shared;
+                }
+                Rec {
+                    var_name,
+                    var_value,
+                    body,
+                    ..
+                } => {
+                    let v = if let Abstraction { var_name: p, body } = &*peel(var_value).node {
+                        Self::closure(env, p, body, Some(var_name.clone()), Some(var_name.clone()))
+                    } else {
+                        let shared = self.child(env, var_name.clone(), unit())?;
+                        let v = self.eval(var_value, shared, depth + 1)?;
+                        put(&mut self.envs[shared], var_name.clone(), v.clone());
+                        v
+                    };
+                    env = self.child(env, var_name.clone(), v)?;
+                    t = body;
+                }
+                If {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    t = if self.eval(cond, env, depth + 1)?.truth() {
+                        then
+                    } else {
+                        otherwise
+                    }
+                }
+                Annotation { expr, .. } => t = expr,
+                TypeAbstraction { body, .. }
+                | RefinementAbstraction { body, .. }
+                | TypeApplication { body, .. }
+                | RefinementApplication { body, .. } => t = body,
+            }
+        }
+    }
+    fn apply(&mut self, f: Value, a: Value, caller: Env, depth: usize) -> Result<Value> {
+        self.tick(depth)?;
+        let RuntimeValue::Callable(fun) = &*f else {
+            return Err(RuntimeError::TypeError);
+        };
+        match fun {
+            Callable::Closure {
+                env,
+                parameter,
+                body,
+                recursive,
+                trace_name,
+            } => {
+                let mut env = *env;
+                if let Some(name) = recursive {
+                    env = self.child(env, name.clone(), f.clone())?;
+                }
+                let env = self.child(env, parameter.clone(), a.clone())?;
+                if let (Some(name), Some(trace)) = (trace_name, self.trace.as_mut()) {
+                    let idx = trace.len();
+                    trace.push(TraceEntry {
+                        name: name.clone(),
+                        argument: a,
+                        result: None,
+                        parent: self.trace_stack.last().copied(),
+                    });
+                    self.trace_stack.push(idx);
+                    let result = self.eval(body, env, depth + 1);
+                    self.trace_stack.pop();
+                    if let Ok(v) = &result {
+                        self.trace.as_mut().expect("active trace")[idx].result = Some(v.clone());
+                    }
+                    result
+                } else {
+                    self.eval(body, env, depth + 1)
+                }
+            }
+            Callable::Primitive { op, args } => {
+                let mut args = args.clone();
+                args.push(a);
+                let arity = if matches!(
+                    *op,
+                    "native" | "native_import" | "print" | "toFloat" | "!" | "Set_sng"
+                ) {
+                    1
+                } else {
+                    2
+                };
+                if args.len() < arity {
+                    return Ok(val(RuntimeValue::Callable(Callable::Primitive {
+                        op,
+                        args,
+                    })));
+                }
+                self.primitive(op, &args, caller, depth + 1)
+            }
+        }
+    }
+    fn primitive(&mut self, op: &str, args: &[Value], env: Env, depth: usize) -> Result<Value> {
+        use RuntimeValue::*;
+        let a = &args[0];
+        match op {
+            "native" => {
+                if let String(s) = &**a {
+                    self.generated(s, env, depth)
+                } else {
+                    Err(RuntimeError::Assertion)
+                }
+            }
+            "native_import" => Err(RuntimeError::UnsupportedNative("native_import".into())),
+            "print" => {
+                let text = a.repr(true)?;
+                if self.output.len().saturating_add(text.len()) > 1_000_000 {
+                    return Err(RuntimeError::ResourceLimit);
+                }
+                self.output.push_str(&text);
+                self.output.push('\n');
+                Ok(int(0))
+            }
+            "!" => Ok(boolean(!a.truth())),
+            "toFloat" => Ok(val(Float(float(
+                &a.number().ok_or(RuntimeError::TypeError)?,
+            )?))),
+            "Set_sng" => {
+                if a.hashable() {
+                    Ok(val(Set(vec![a.clone()])))
+                } else {
+                    Err(RuntimeError::TypeError)
+                }
+            }
+            _ => {
+                let b = &args[1];
+                match op {
+                    "$" => self.apply(a.clone(), b.clone(), env, depth + 1),
+                    "&&" => Ok(if a.truth() { b } else { a }.clone()),
+                    "||" => Ok(if a.truth() { a } else { b }.clone()),
+                    "-->" => Ok(if a.truth() { b.clone() } else { boolean(true) }),
+                    "==" => Ok(boolean(equal(a, b))),
+                    "!=" => Ok(boolean(!equal(a, b))),
+                    "<" | "<=" | ">" | ">=" => {
+                        if let (Set(x), Set(y)) = (&**a, &**b) {
+                            return Ok(boolean(match op {
+                                "<" => x.len() < y.len() && subset(x, y),
+                                "<=" => subset(x, y),
+                                ">" => x.len() > y.len() && subset(y, x),
+                                _ => subset(y, x),
+                            }));
+                        }
+                        let c = compare(a, b)?;
+                        Ok(boolean(match op {
+                            "<" => c == Some(Ordering::Less),
+                            "<=" => matches!(c, Some(Ordering::Less | Ordering::Equal)),
+                            ">" => c == Some(Ordering::Greater),
+                            _ => matches!(c, Some(Ordering::Greater | Ordering::Equal)),
+                        }))
+                    }
+                    "+" => match (&**a, &**b) {
+                        (String(x), String(y)) => {
+                            if x.len() + y.len() > 1_000_000 {
+                                return Err(RuntimeError::ResourceLimit);
+                            }
+                            Ok(val(String(format!("{x}{y}"))))
+                        }
+                        (Array(x), Array(y)) | (Tuple(x), Tuple(y)) => {
+                            if x.len() + y.len() > 100_000 {
+                                return Err(RuntimeError::ResourceLimit);
+                            }
+                            let items = x.iter().chain(y).cloned().collect();
+                            Ok(val(if matches!(&**a, Array(_)) {
+                                Array(items)
+                            } else {
+                                Tuple(items)
+                            }))
+                        }
+                        _ => numeric(op, a, b),
+                    },
+                    "-" | "*" | "/" | "%" => numeric(op, a, b),
+                    "Set_mem" => {
+                        if let Set(s) = &**b {
+                            if !a.hashable() {
+                                Err(RuntimeError::TypeError)
+                            } else {
+                                Ok(boolean(s.iter().any(|x| item_eq(a, x))))
+                            }
+                        } else {
+                            Err(RuntimeError::TypeError)
+                        }
+                    }
+                    "Set_cup" | "Set_cap" | "Set_dif" | "Set_sub" => {
+                        let (Set(x), Set(y)) = (&**a, &**b) else {
+                            return Err(RuntimeError::TypeError);
+                        };
+                        if op == "Set_sub" {
+                            return Ok(boolean(subset(x, y)));
+                        }
+                        // CPython intersection iterates the smaller operand
+                        // (right on ties), preserving that operand's equal
+                        // representative, e.g. +0.0 versus -0.0.
+                        if op == "Set_cap" {
+                            let (small, large) = if x.len() < y.len() { (x, y) } else { (y, x) };
+                            return Ok(val(Set(small
+                                .iter()
+                                .filter(|v| large.iter().any(|w| item_eq(v, w)))
+                                .cloned()
+                                .collect())));
+                        }
+                        let mut out = vec![];
+                        for v in x {
+                            if op == "Set_cup" || !y.iter().any(|w| item_eq(v, w)) {
+                                out.push(v.clone());
+                            }
+                        }
+                        if op == "Set_cup" {
+                            for v in y {
+                                if !out.iter().any(|w| item_eq(v, w)) {
+                                    out.push(v.clone());
+                                }
+                            }
+                        }
+                        Ok(val(Set(out)))
+                    }
+                    "__index__" => {
+                        let Some(HostNumber::Int(i)) = b.number() else {
+                            return Err(RuntimeError::TypeError);
+                        };
+                        match &**a {
+                            Array(xs) | Tuple(xs) => Ok(xs[index(i, xs.len())?].clone()),
+                            String(s) => {
+                                let i = index(i, s.chars().count())?;
+                                Ok(val(String(
+                                    s.chars().nth(i).ok_or(RuntimeError::Index)?.to_string(),
+                                )))
+                            }
+                            _ => Err(RuntimeError::TypeError),
+                        }
+                    }
+                    _ => Err(RuntimeError::UnsupportedNative(op.into())),
+                }
+            }
+        }
+    }
+    fn generated(&mut self, s: &str, env: Env, depth: usize) -> Result<Value> {
+        use RuntimeValue::*;
+        // Canonical source-generated constructor tuple. No Python execution
+        // or generic string evaluator. The registry validates tag and arity.
+        if let Some(inner) = s.strip_prefix("('").and_then(|s| s.strip_suffix(')'))
+            && let Some((tag, fields)) = inner.split_once("', ")
+            && let Some(types) = self.registry.constructor_fields(tag)
+        {
+            let fields: Vec<_> = if fields.is_empty() {
+                vec![]
+            } else {
+                fields.split(", ").collect()
+            };
+            if fields.len() == types.len() && fields.iter().all(|n| identifier(n)) {
+                let mut values = vec![val(String(tag.into()))];
+                for name in fields {
+                    values.push(self.bare(env, name)?);
+                }
+                return Ok(val(Tuple(values)));
+            }
+        }
+        // Recreate exactly the generated source recursor expression, then
+        // dispatch through the actual handlers (nullary cases are values).
+        for (group, ctors) in &self.registry.groups {
+            let Some(expr) = recursor_expression(self.registry, group, ctors) else {
+                continue;
+            };
+            if s != expr {
+                continue;
+            }
+            let this = self.bare(env, "this")?;
+            let Tuple(items) = &*this else {
+                return Err(RuntimeError::TypeError);
+            };
+            let Some(tag) = items.first() else {
+                return Err(RuntimeError::Index);
+            };
+            let String(tag) = &**tag else {
+                return Err(RuntimeError::InvalidConstructor);
+            };
+            if !ctors.contains(tag) {
+                return Err(RuntimeError::InvalidConstructor);
+            }
+            let arity = self
+                .registry
+                .constructor_fields(tag)
+                .ok_or(RuntimeError::InvalidConstructor)?
+                .len();
+            let suffix = tag
+                .strip_prefix(&format!("{group}_"))
+                .ok_or(RuntimeError::InvalidConstructor)?;
+            let mut case = self.bare(env, &format!("case_{suffix}"))?;
+            for i in 1..=arity {
+                let arg = items.get(i).ok_or(RuntimeError::Index)?.clone();
+                case = self.apply(case, arg, env, depth + 1)?;
+            }
+            return Ok(case);
+        }
+        // Generated typeclass dictionary projection and explicit curried
+        // parameter applications. Validate the entire grammar before calling
+        // anything; only a registered tuple and a fixed positive slot.
+        if let Some((name, rest)) = s.split_once('[')
+            && identifier(name)
+            && let Some((slot, mut suffix)) = rest.split_once(']')
+            && let Ok(i) = slot.parse::<usize>()
+            && i > 0
+            && slot == i.to_string()
+        {
+            let mut params = vec![];
+            while !suffix.is_empty() {
+                let Some((param, remaining)) =
+                    suffix.strip_prefix('(').and_then(|s| s.split_once(')'))
+                else {
+                    return Err(RuntimeError::UnsupportedNative(s.into()));
+                };
+                if !identifier(param) {
+                    return Err(RuntimeError::UnsupportedNative(s.into()));
+                }
+                params.push(param);
+                suffix = remaining;
+            }
+            let dict = self.bare(env, name)?;
+            if let Tuple(items) = &*dict
+                && let Some(tag) = items.first()
+                && let String(tag) = &**tag
+                && let Some(fields) = self.registry.constructor_fields(tag)
+                && i <= fields.len()
+            {
+                let mut value = items.get(i).cloned().ok_or(RuntimeError::Index)?;
+                for param in params {
+                    let arg = self.bare(env, param)?;
+                    value = self.apply(value, arg, env, depth + 1)?;
+                }
+                return Ok(value);
+            }
+        }
+        Err(RuntimeError::UnsupportedNative(s.into()))
+    }
+}
+fn identifier(s: &str) -> bool {
+    let mut c = s.chars();
+    c.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+        && c.all(|c| c == '_' || c.is_alphanumeric())
+}
+fn recursor_expression(
+    registry: &ConstructorRegistry,
+    group: &str,
+    ctors: &[String],
+) -> Option<String> {
+    let mut expr = "(_ for _ in ()).throw(Exception('Invalid constructor'))".to_owned();
+    for tag in ctors.iter().rev() {
+        let suffix = tag.strip_prefix(&format!("{group}_"))?;
+        let n = registry.constructor_fields(tag)?.len();
+        let fields = (1..=n).map(|i| format!("(this[{i}])")).collect::<String>();
+        expr = format!("(case_{suffix}{fields} if this[0] == '{tag}' else {expr})");
+    }
+    Some(expr)
+}
+fn index(mut i: BigInt, n: usize) -> Result<usize> {
+    if i.sign() == Sign::Minus {
+        i += n;
+    }
+    let i = usize::try_from(i).map_err(|_| RuntimeError::Index)?;
+    if i < n {
+        Ok(i)
+    } else {
+        Err(RuntimeError::Index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn arithmetic_floor_and_mixed_numeric() {
+        let a = int(-7);
+        let b = int(-3);
+        assert!(equal(&numeric("/", &a, &b).unwrap(), &int(2)));
+        assert!(equal(&numeric("%", &int(7), &b).unwrap(), &int(-2)));
+        assert!(!equal(
+            &int(BigInt::from(1u64 << 53) + 1),
+            &val(RuntimeValue::Float((1u64 << 53) as f64))
+        ));
+        assert_eq!(
+            numeric("/", &a, &int(0)).unwrap_err(),
+            RuntimeError::ZeroDivision
+        );
+    }
+    #[test]
+    fn arbitrary_native_never_executes() {
+        let reg = ConstructorRegistry::default();
+        let mut e = Evaluator::new(&reg);
+        assert!(matches!(
+            e.generated("1 + 2", 0, 0),
+            Err(RuntimeError::UnsupportedNative(_))
+        ));
+        assert!(matches!(
+            e.generated("('D_nil', )", 0, 0),
+            Err(RuntimeError::UnsupportedNative(_))
+        ));
+    }
+    #[test]
+    fn container_identity_and_set_membership() {
+        let nan = val(RuntimeValue::Float(f64::NAN));
+        assert!(!equal(&nan, &nan));
+        assert!(item_eq(&nan, &nan));
+        assert!(subset(&[int(1)], &[boolean(true)]));
+        assert!(!val(RuntimeValue::Array(vec![])).hashable());
+    }
+}
