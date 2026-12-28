@@ -1,7 +1,7 @@
 //! Substitute a logical value through dependent core types. Unlike the
 //! type-variable substituter, this follows value/refinement binders.
 use crate::{
-    ast::{Liquid, Term, Type, TypeNode},
+    ast::{Liquid, Term, TermNode, Type, TypeNode},
     core_liquid::{self, CoreLiquidError},
     core_typing::{Result, TypingError},
     inductives::ConstructorRegistry,
@@ -142,11 +142,130 @@ fn substitute(
     Ok(Type::new(node, t.loc.clone()))
 }
 
+/// Substitute only the logical values in embedded core types. Ordinary
+/// value binders do not shadow this operation in the source; only an
+/// explicit matching refinement abstraction shadows its body.
+pub fn substitution_liquid_in_term(
+    t: &Term,
+    replacement: &Liquid,
+    target: &Name,
+    fresh: &mut FreshCounter,
+) -> Result<Term> {
+    substitute_term_at(t, replacement, target, fresh, 0)
+}
+fn substitute_term_at(
+    t: &Term,
+    replacement: &Liquid,
+    target: &Name,
+    fresh: &mut FreshCounter,
+    depth: usize,
+) -> Result<Term> {
+    if depth > 512 {
+        return Err(TypingError::ResourceLimit);
+    }
+    let mut rec = |t: &Term| substitute_term_at(t, replacement, target, fresh, depth + 1);
+    let node = match &*t.node {
+        TermNode::Var { .. } | TermNode::Hole { .. } | TermNode::ImplicitRefinementHole { .. } => {
+            return Ok(t.clone());
+        }
+        TermNode::Literal { literal, ty } => TermNode::Literal {
+            literal: literal.clone(),
+            ty: substitution_liquid_in_type(ty, replacement, target, fresh)?,
+        },
+        TermNode::Application { fun, arg } => TermNode::Application {
+            fun: rec(fun)?,
+            arg: rec(arg)?,
+        },
+        TermNode::Abstraction { var_name, body } => TermNode::Abstraction {
+            var_name: var_name.clone(),
+            body: rec(body)?,
+        },
+        TermNode::Let {
+            var_name,
+            var_value,
+            body,
+            multiplicity,
+        } => TermNode::Let {
+            var_name: var_name.clone(),
+            var_value: rec(var_value)?,
+            body: rec(body)?,
+            multiplicity: *multiplicity,
+        },
+        TermNode::Rec {
+            var_name,
+            var_type,
+            var_value,
+            body,
+            decreasing_by,
+            multiplicity,
+            mutual_group_id,
+            companions,
+        } => {
+            let var_type = substitution_liquid_in_type(var_type, replacement, target, fresh)?;
+            TermNode::Rec {
+                var_name: var_name.clone(),
+                var_type,
+                var_value: substitute_term_at(var_value, replacement, target, fresh, depth + 1)?,
+                body: substitute_term_at(body, replacement, target, fresh, depth + 1)?,
+                decreasing_by: decreasing_by.clone(),
+                multiplicity: *multiplicity,
+                mutual_group_id: mutual_group_id.clone(),
+                companions: companions.clone(),
+            }
+        }
+        TermNode::Annotation { expr, ty } => {
+            let ty = substitution_liquid_in_type(ty, replacement, target, fresh)?;
+            TermNode::Annotation {
+                expr: substitute_term_at(expr, replacement, target, fresh, depth + 1)?,
+                ty,
+            }
+        }
+        TermNode::If {
+            cond,
+            then,
+            otherwise,
+        } => TermNode::If {
+            cond: rec(cond)?,
+            then: rec(then)?,
+            otherwise: rec(otherwise)?,
+        },
+        TermNode::TypeAbstraction { name, kind, body } => TermNode::TypeAbstraction {
+            name: name.clone(),
+            kind: kind.clone(),
+            body: rec(body)?,
+        },
+        TermNode::RefinementAbstraction { name, sort, body } => {
+            let sort = substitution_liquid_in_type(sort, replacement, target, fresh)?;
+            TermNode::RefinementAbstraction {
+                name: name.clone(),
+                sort,
+                body: if name == target {
+                    body.clone()
+                } else {
+                    substitute_term_at(body, replacement, target, fresh, depth + 1)?
+                },
+            }
+        }
+        TermNode::TypeApplication { body, ty } => {
+            let ty = substitution_liquid_in_type(ty, replacement, target, fresh)?;
+            TermNode::TypeApplication {
+                body: substitute_term_at(body, replacement, target, fresh, depth + 1)?,
+                ty,
+            }
+        }
+        TermNode::RefinementApplication { body, refinement } => TermNode::RefinementApplication {
+            body: rec(body)?,
+            refinement: rec(refinement)?,
+        },
+    };
+    Ok(Term::new(node, t.loc.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        ast::{Predicate, TermNode, default_location},
+        ast::{Predicate, default_location},
         core_typing::var,
     };
     #[test]

@@ -44,6 +44,8 @@ pub struct Request {
     wellformed: bool,
     #[serde(default)]
     subtyping: bool,
+    #[serde(default)]
+    check_bodies: bool,
 }
 fn error(e: DesugarError) -> Value {
     match e {
@@ -186,8 +188,15 @@ pub fn run(req: Request) -> Result<Value, String> {
                 &mut fresh,
                 &classes,
                 &constructors,
-                req.wellformed,
-                req.subtyping,
+                if req.check_bodies {
+                    super::lowering_probe::ConnectedStage::Bodies
+                } else if req.subtyping {
+                    super::lowering_probe::ConnectedStage::Subtyping
+                } else if req.wellformed {
+                    super::lowering_probe::ConnectedStage::Wellformed
+                } else {
+                    super::lowering_probe::ConnectedStage::Lower
+                },
             );
         }
         if req.elaborate {

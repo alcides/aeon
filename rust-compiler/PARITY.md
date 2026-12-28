@@ -760,3 +760,48 @@ synthesis/checking of term bodies, entailment, theorem discharge, ownership
 checking or source acceptance. The actual driver still requires precondition
 checks before refinement evaluation/folding; no proof or runtime result can
 be inferred from the shape of an obligation.
+
+## Abstract-refinement instantiation, Horn freshness and core body checking
+
+Port actual explicit predicate application (including curried lambdas,
+liquefaction after inlining, simultaneous substitution, and datatype
+predicate arguments), and implicit Horn application with the full predicate
+domain list, last-domain fallback and source literal-slot checks. Preserve
+the original argument at a matched implicit application; do not recursively
+instantiate it as the explicit variant does. Preserve source distinctions
+between predicate-parameter shadowing and the type walk through a
+refinement forall. Unknown or invalid liquid syntax yields errors.
+Fresh Horn instantiation uses the ordered admissible context and result
+witness; native datatype predicates use instantiation-specific domain sorts,
+with higher-order or missing domains rejected. Occurrence queries distinguish
+the source list (which skips reflected function bodies) from the Boolean
+query (which includes them). Neither operation solves a Horn variable.
+
+Native core term checking generates obligations for primitive literals,
+exact primitive and lexical variable identity, annotations, holes, expected
+abstractions, type/refinement abstraction and applications, ordinary calls,
+non-function lets, and conditionals. Preserve raw application identities
+only for the source-eligible heads, with the original 64-node budget unless
+explicit exact mode is requested. Reuse an argument's exact inference
+under the same scope; lift function/argument existential binders only into
+the appropriate obligations and result. In an if, check the guard's own
+preconditions outside its returned facts; branch-local result witnesses
+are guarded by the condition or its negation. A nonliquefiable guard has
+an opaque Boolean witness, not invented facts. Check-mode and synth-mode
+fresh-name ordering is separately compared. Substitution of a liquid value
+through term annotations follows the source, preserving recursive metrics
+and companion metadata.
+
+Compare raw inferred types, raw constraints, alpha keys, legacy free
+projections, fresh counter and source error class. An error category is not
+yet the complete source error payload/message. Explicit unsupported
+boundaries: recursive declaration trust and termination, function-valued
+let reflection, dependent recursor checking, array-valued core literals,
+and full ownership/linearity checking. Neither a generated true VC nor
+the presence of an equation makes a native body an accepted program.
+No native SMT validity, Horn solving, module trust or execution is claimed.
+Connected fixture bodies use the actual prepared/elaborated/lowered/bound
+core and declared lexical input signatures, independently comparing checked
+nonrecursive definitions, including conflicting refinement obligations.
+They do not mark any declarations or modules trusted, execute refinement
+precondition checks/folding, check recursion or certify compiled artifacts.

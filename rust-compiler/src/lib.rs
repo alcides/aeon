@@ -66,16 +66,19 @@ pub mod elaboration_types;
 
 pub mod inference_resolution;
 
+pub mod core_check;
 pub mod core_liquid;
 pub mod core_typing;
 pub mod core_value_substitute;
 pub mod elaborate_term;
 pub mod elaboration_remove;
+pub mod horn;
 pub mod inference_diagnostics;
 mod inference_terms;
 mod instance_resolution;
 pub mod liquid_typing;
 pub mod lowering;
+pub mod refinement_instantiation;
 pub mod subtyping;
 pub mod vcs;
 pub mod well_formed;

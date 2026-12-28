@@ -1000,3 +1000,79 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   Native source-to-constraint probe with Python absent from PATH yielded
   30 declaration constraints and four recursive signature subtyping
   constructions. These are generated obligations, not proof outcomes.
+
+## Checkpoint 19 — native abstract refinement instantiation and core term checking
+
+- `refinement_instantiation.rs`: explicit LiquidPredicate or curried lambda
+  instantiation with source simultaneous argument substitution, recursive
+  nested argument traversal, implicit Horn applications with predicate sort
+  domains and overflow fallback, literal-slot validation, captured predicate
+  parameters and datatype predicate-argument substitution. Preserve source
+  divergent scoping rules for the type walk and predicate argument wrappers.
+- `horn.rs`: fresh logical unknowns from the actual admissible lexical
+  context, original domain for abstraction extension, sequential existential
+  binding, datatype predicate-domain instantiation and fresh parameter order.
+  Explicitly reject missing and higher-order domains. Horn occurrence
+  detection includes reflected bodies whereas the occurrence list does not,
+  matching source behavior. Neither operation solves logical unknowns.
+- `core_value_substitute.rs`: actual liquid-value substitution through term
+  annotations, refinement abstraction sort/body scopes and embedded types;
+  recursive metrics and mutual companion metadata stay intact.
+- `core_check.rs`: native synth/check of nonrecursive core terms (primitive
+  literals, exact builtin or lexical variables, selfification with source
+  identity/budget rules, hole schemas vs expected checks, annotation, expected
+  lambda, type and refinement application, refinement abstraction, expected
+  type abstraction, ordinary application, scalar let and conditional).
+  Argument capture avoids exponential duplicate synthesis. Open existential
+  result witnesses only for the current argument/branch obligations, never
+  around an earlier call's precondition. Guard result facts cannot justify
+  the guard's own call; branch-local result witnesses remain conditional.
+  Predicate-context conversion is only for erased predicate arguments, not
+  executable logical parameters. Source raw conjunctions, location resets
+  and fresh-name ordering preserved.
+- Remaining explicit deferred rules: Rec (incl. mutual groups, trust and
+  termination), function-valued let reflection, dependent recursor motives,
+  array literal values (scalar-only core literal wire currently), plus
+  ownership/QTT, SMT/Horn solving and checking final proof/driver outputs.
+  Error classes only, not full diagnostic payload. No source or native
+  acceptance inferred from a constructed verification condition.
+- Independent differential additions: 2,385 abstract-refinement/Horn/
+  embedded-substitution requests and 3,018 core synth/check/selfification
+  requests. Both minimal/malformed contexts and real lowered prelude
+  signatures used, including the three source existential precondition
+  placements (curried argument, checked guard, inferred guard through let),
+  valid and invalid control inputs, zero-divisor and polymorphic/captured
+  refinement cases. A separate 17 connected source inputs reach the actual
+  front-end and bound core: 16 body-constraint outputs (21 non-recursive
+  fixture definitions), one elaboration error. Previous 67 connected
+  declaration-constraint tests additionally compare fresh signatures.
+  For earlier-call versus result-witness scope, compare VC shape first;
+  native proof rejection/acceptance remains a future solver milestone.
+- Validation: 117 Rust unit tests (6 added), Cargo build/fmt/Clippy;
+  75 focused Python reference tests including refinement instantiation,
+  parametric/n-ary refinements, selfification, all three existential
+  precondition cases, existential replacement, division by zero, array-head
+  refinements and dependent callbacks passed (52.74 s). These prove Python
+  behavior only. Previous head Rust and Docs workflows passed; separate
+  Python application dependency drift remains. Native corpus and generation
+  checks are reported below.
+- Next: actual reflection gate (including array logical body, structured
+  identity, external symbol admissibility and no unproved recursive
+  reflection), Rec and mutual declarations and termination obligations,
+  dependent recursor checking, ownership/QTT and array literal checking.
+  Native entailment/SMT/Horn solving must reproduce positive and negative
+  controls for the three impossible-result placements and Array.take_head
+  size-50 false-acceptance case and element/callback positives, then actual
+  driver precondition-before-folding, proof completions and module linkage.
+- Exact final corpus: **43,059 requests, zero mismatches** (4m26s). 5,420
+  added requests, including 5,403 typed leaf/synth/check and 17 connected
+  source cases. The new leaf cases produced 3,335 value/VC responses and
+  2,068 source errors; deferred native-only rules are not counted as matches.
+  All three generated table checks and repository pre-commit passed. The
+  separate exact `array_refinement_contracts_test.py` reference suite passed
+  all 17 tests (64.94 s), so **92 focused Python tests** total, including the
+  size-50 false-acceptance case and matched positive and negative controls.
+  A native source-to-body-constraint probe with Python absent from PATH
+  constructed VCs for division, branching, let and explicit abstract
+  refinement polymorphism (five definitions in four source inputs).
+  These are not verified proof outcomes.

@@ -61,6 +61,23 @@ impl TypingContext {
     pub fn with_var(&self, name: Name, ty: Type) -> Self {
         self.with_binding(name, BinderData::Variable(ty))
     }
+    /// Predicate arguments are erased; logical parameters may be used there,
+    /// not in executable terms.
+    pub fn predicate_context(&self) -> Self {
+        Self {
+            scope: Scope::new(
+                self.scope
+                    .entries()
+                    .into_iter()
+                    .map(|b| match b.data() {
+                        BinderData::Refinement(t) => Binder::new(b.name(), BinderData::Variable(t)),
+                        _ => b,
+                    })
+                    .collect(),
+            ),
+            trusted_names: self.trusted_names.clone(),
+        }
+    }
     pub fn typevars(&self) -> Vec<(Name, Kind)> {
         self.scope
             .entries()

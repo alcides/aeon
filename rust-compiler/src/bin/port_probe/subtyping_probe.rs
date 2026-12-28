@@ -1,12 +1,17 @@
 use super::core_typing_probe::{Entry, error, value};
 use aeon_compiler::{
-    ast::{Liquid, Term, TermNode, Type},
+    ast::{Liquid, Predicate, Term, TermNode, Type},
     bindings::{BinderData, Scope},
+    core_check::{CheckError, Checker},
     core_typing::{self as ct, TypingContext},
-    core_value_substitute::{substitution_in_type, substitution_liquid_in_type},
+    core_value_substitute::{
+        substitution_in_type, substitution_liquid_in_term, substitution_liquid_in_type,
+    },
+    horn,
     inductives::ConstructorRegistry,
     location::Location,
     name::{FreshCounter, Name},
+    refinement_instantiation::{Instantiation, Replacement},
     subtyping::{self as sub, Subtyping},
     vcs::{self, Constraint},
 };
@@ -23,6 +28,42 @@ pub struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Action {
+    Synth {
+        term: Term,
+    },
+    Check {
+        term: Term,
+        ty: Type,
+    },
+    Selfify {
+        term: Term,
+        ty: Type,
+        exact: bool,
+        reflection: bool,
+    },
+
+    Fresh {
+        ty: Type,
+    },
+    Holes {
+        liquid: Liquid,
+        contains: bool,
+    },
+    ConstraintHoles {
+        vc: Constraint,
+        contains: bool,
+    },
+    SubstituteEmbedded {
+        term: Term,
+        replacement: Liquid,
+        target: Name,
+    },
+    Instantiate {
+        target: Name,
+        replacement: ReplacementWire,
+        input: InstantiateInput,
+    },
+
     Inspect {
         vc: Constraint,
     },
@@ -78,6 +119,38 @@ enum Action {
         base_only: bool,
     },
 }
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ReplacementWire {
+    Predicate { predicate: Predicate },
+    Lambda { term: Term },
+    Horn { sort: Type, name: Name },
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum InstantiateInput {
+    Liquid { liquid: Liquid },
+    Type { ty: Type },
+    Predicate { predicate: Predicate },
+}
+fn check_error(e: CheckError) -> Value {
+    if let CheckError::Typing(e) = e {
+        return error(e);
+    }
+    json!({"error":match e{
+        CheckError::VariableNotInContext=>"CoreVariableNotInContext",
+        CheckError::InvalidApplication=>"CoreInvalidApplicationError",
+        CheckError::Wellformedness=>"CoreWellformnessError",
+        CheckError::WrongKind=>"CoreWrongKindInTypeApplicationError",
+        CheckError::RequiresBareTypes=>"CoreTypeApplicationRequiresBareTypesError",
+        CheckError::Subtyping=>"CoreSubtypingError",
+        CheckError::Deferred(_)=>"Deferred",
+        CheckError::Typing(_)=>unreachable!(),
+    }})
+}
+fn check_value<T: serde::Serialize>(r: aeon_compiler::core_check::Result<T>) -> Value {
+    r.map(|v| json!({"value":v})).unwrap_or_else(check_error)
+}
 fn observe(c: Constraint) -> ct::Result<Value> {
     Ok(json!({"vc":c,"alpha":vcs::alpha_key(&c)?,"free":vcs::variables_free_in(&c)}))
 }
@@ -86,6 +159,79 @@ pub fn run(req: Request) -> Value {
     let mut fresh = FreshCounter::default();
     let reg = &req.registry;
     let result = match req.action {
+        Action::Synth { term } => check_value(
+            Checker::new(&mut fresh, reg)
+                .synth(&ctx, &term)
+                .and_then(|(c, ty)| Ok(json!({"vc":observe(c)?,"type":ty}))),
+        ),
+        Action::Check { term, ty } => check_value(
+            Checker::new(&mut fresh, reg)
+                .check(&ctx, &term, &ty)
+                .and_then(|c| Ok(observe(c)?)),
+        ),
+        Action::Selfify {
+            term,
+            ty,
+            exact,
+            reflection,
+        } => check_value(
+            Checker {
+                fresh: &mut fresh,
+                registry: reg,
+                exact_application_identities: exact,
+                reflection_call_identities: reflection,
+            }
+            .selfify(&ctx, &term, ty),
+        ),
+
+        Action::Fresh { ty } => value(horn::fresh(&ctx, &ty, &mut fresh)),
+        Action::Holes { liquid, contains } => {
+            if contains {
+                value(horn::contains_horn(&liquid))
+            } else {
+                value(horn::obtain_holes(&liquid))
+            }
+        }
+        Action::ConstraintHoles { vc, contains } => {
+            if contains {
+                value(horn::contains_horn_constraint(&vc))
+            } else {
+                value(horn::obtain_holes_constraint(&vc))
+            }
+        }
+        Action::SubstituteEmbedded {
+            term,
+            replacement,
+            target,
+        } => value(substitution_liquid_in_term(
+            &term,
+            &replacement,
+            &target,
+            &mut fresh,
+        )),
+        Action::Instantiate {
+            target,
+            replacement,
+            input,
+        } => {
+            let replacement = match &replacement {
+                ReplacementWire::Predicate { predicate } => Replacement::Predicate(predicate),
+                ReplacementWire::Lambda { term } => Replacement::Lambda(term),
+                ReplacementWire::Horn { sort, name } => Replacement::Horn { sort, name },
+            };
+            let mut inst = Instantiation {
+                target: &target,
+                replacement,
+                fresh: &mut fresh,
+                registry: reg,
+            };
+            match input {
+                InstantiateInput::Liquid { liquid } => value(inst.liquid(&liquid)),
+                InstantiateInput::Type { ty } => value(inst.ty(&ty)),
+                InstantiateInput::Predicate { predicate } => value(inst.predicate(&predicate)),
+            }
+        }
+
         Action::Inspect { vc } => value(observe(vc)),
         Action::Conjoin { a, b } => value(observe(vcs::conjoin(a, b))),
         Action::Compare { a, b } => value(Ok(a.source_eq(&b))),
@@ -195,6 +341,7 @@ pub fn connected(
     let mut ext = None;
     let mut cur = term;
     let mut defs = vec![];
+    let mut fresh_signatures = vec![];
     while let TermNode::Rec {
         var_name,
         var_type,
@@ -210,8 +357,48 @@ pub fn connected(
             var_name,
             res.map(|r| json!({"value":r})).unwrap_or_else(error)
         ]));
+        fresh_signatures.push(json!([
+            var_name,
+            value(horn::fresh(local, var_type, fresh))
+        ]));
         ext = Some(local.with_var(var_name.clone(), var_type.clone()));
         cur = body;
     }
-    json!({"stage":"constraints","declarations":records,"subtypes":defs})
+    json!({"stage":"constraints","declarations":records,"subtypes":defs,"fresh_signatures":fresh_signatures})
+}
+
+/// Check selected nonrecursive fixture bodies against declared signatures
+/// in their genuine lowered lexical context. This demonstrates the checker
+/// seam, not module verification, recursive trust or solver validity.
+pub fn connected_bodies(
+    ctx: Scope<Type>,
+    term: &Term,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Value {
+    let ctx = TypingContext::from_initialized_scope(ctx);
+    let mut ext = None;
+    let mut records = vec![];
+    let mut current = term;
+    while let TermNode::Rec {
+        var_name,
+        var_type,
+        var_value,
+        body,
+        ..
+    } = &*current.node
+    {
+        let local = ext.as_ref().unwrap_or(&ctx);
+        if var_name.pretty().starts_with("port_") {
+            let res = check_value(
+                Checker::new(fresh, registry)
+                    .check(local, var_value, var_type)
+                    .and_then(|c| Ok(observe(c)?)),
+            );
+            records.push(json!([var_name, res]));
+        }
+        ext = Some(local.with_var(var_name.clone(), var_type.clone()));
+        current = body;
+    }
+    json!({"stage":"body_constraints","records":records})
 }

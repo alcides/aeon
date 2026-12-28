@@ -78,7 +78,11 @@ def oracle(r):
                 }
                 if req.get("lower"):
                     result = lowering_differential.connected(
-                        ctx, term, req.get("wellformed", False), req.get("subtyping", False)
+                        ctx,
+                        term,
+                        req.get("wellformed", False),
+                        req.get("subtyping", False),
+                        req.get("check_bodies", False),
                     )
                 elif req.get("elaborate"):
                     result = elaborate_term_differential.connected(ctx, term, req.get("complete_elaboration", False))

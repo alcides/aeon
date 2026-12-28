@@ -168,14 +168,20 @@ pub fn run(req: Request) -> Value {
     };
     json!({"result":result,"fresh":fresh.count().to_string()})
 }
+#[derive(Copy, Clone)]
+pub enum ConnectedStage {
+    Lower,
+    Wellformed,
+    Subtyping,
+    Bodies,
+}
 pub fn connected(
     ctx: &ElaborationScope,
     term: &STerm,
     fresh: &mut FreshCounter,
     classes: &Registry,
     registry: &ConstructorRegistry,
-    wellformed: bool,
-    subtyping: bool,
+    stage: ConnectedStage,
 ) -> Value {
     let mut e = Elaborator::new(fresh);
     let scope = ElabScope::from_surface(ctx, &mut e.graph);
@@ -211,7 +217,15 @@ pub fn connected(
         Ok(v) => v,
         Err(_) => return json!({"stage":"binding","result":err(LowerError::Binding)}),
     };
-    if subtyping {
+    if matches!(stage, ConnectedStage::Bodies) {
+        return super::subtyping_probe::connected_bodies(
+            bctx,
+            &core_bind::populate_mutual_companions(&bt),
+            l.fresh,
+            registry,
+        );
+    }
+    if matches!(stage, ConnectedStage::Subtyping) {
         return super::subtyping_probe::connected(
             bctx,
             &core_bind::populate_mutual_companions(&bt),
@@ -219,7 +233,7 @@ pub fn connected(
             registry,
         );
     }
-    if wellformed {
+    if matches!(stage, ConnectedStage::Wellformed) {
         return super::core_typing_probe::connected(
             bctx,
             &core_bind::populate_mutual_companions(&bt),
