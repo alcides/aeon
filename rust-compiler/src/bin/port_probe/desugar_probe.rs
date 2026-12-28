@@ -48,6 +48,8 @@ pub struct Request {
     check_bodies: bool,
     #[serde(default)]
     check_recursive: bool,
+    #[serde(default)]
+    check_linearity: bool,
 }
 fn error(e: DesugarError) -> Value {
     match e {
@@ -190,7 +192,9 @@ pub fn run(req: Request) -> Result<Value, String> {
                 &mut fresh,
                 &classes,
                 &constructors,
-                if req.check_recursive {
+                if req.check_linearity {
+                    super::lowering_probe::ConnectedStage::Linearity
+                } else if req.check_recursive {
                     super::lowering_probe::ConnectedStage::Recursive
                 } else if req.check_bodies {
                     super::lowering_probe::ConnectedStage::Bodies

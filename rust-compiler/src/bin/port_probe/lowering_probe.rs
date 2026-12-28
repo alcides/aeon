@@ -175,6 +175,7 @@ pub enum ConnectedStage {
     Subtyping,
     Bodies,
     Recursive,
+    Linearity,
 }
 pub fn connected(
     ctx: &ElaborationScope,
@@ -218,6 +219,12 @@ pub fn connected(
         Ok(v) => v,
         Err(_) => return json!({"stage":"binding","result":err(LowerError::Binding)}),
     };
+    if matches!(stage, ConnectedStage::Linearity) {
+        return super::ownership_probe::connected(
+            bctx,
+            &core_bind::populate_mutual_companions(&bt),
+        );
+    }
     if matches!(stage, ConnectedStage::Recursive) {
         return super::subtyping_probe::connected_recursive(
             bctx,

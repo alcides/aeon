@@ -86,3 +86,10 @@ pub mod subtyping;
 pub mod termination;
 pub mod vcs;
 pub mod well_formed;
+
+pub mod ownership;
+pub mod qtt_usage;
+
+pub mod ownership_facts;
+
+pub mod linearity;

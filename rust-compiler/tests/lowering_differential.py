@@ -70,7 +70,9 @@ def ctx_wire(ctx):
     return out
 
 
-def connected(ctx, term, wellformed=False, subtyping=False, check_bodies=False, check_recursive=False):
+def connected(
+    ctx, term, wellformed=False, subtyping=False, check_bodies=False, check_recursive=False, check_linearity=False
+):
     try:
         term, errors = elaborate_collecting_errors(ctx, term, st_top)
     except (AeonError, AssertionError, ValueError, RecursionError) as e:
@@ -90,6 +92,10 @@ def connected(ctx, term, wellformed=False, subtyping=False, check_bodies=False, 
         bt = populate_mutual_companions(bt)
     except AssertionError:
         return {"stage": "binding", "result": {"error": "AssertionError"}}
+    if check_linearity:
+        import ownership_differential
+
+        return ownership_differential.connected(bctx, bt)
     if check_recursive:
         import subtyping_differential
 

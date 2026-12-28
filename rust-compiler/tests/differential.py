@@ -44,6 +44,7 @@ import elaborate_term_differential  # noqa: E402
 import lowering_differential  # noqa: E402
 import core_typing_differential  # noqa: E402
 import subtyping_differential  # noqa: E402
+import ownership_differential  # noqa: E402
 
 
 def kind(value):
@@ -63,6 +64,8 @@ def oracle(r):
         return decorator_differential.oracle(r)
     if op == "desugar_proofs":
         return desugar_proofs_differential.oracle(r)
+    if op == "ownership":
+        return ownership_differential.oracle(r)
     if op == "subtyping":
         return subtyping_differential.oracle(r)
     if op == "core_typing":
@@ -225,6 +228,8 @@ def main():
         + list(lowering_differential.connected_corpus())
         + list(core_typing_differential.corpus())
         + list(core_typing_differential.connected_corpus())
+        + list(ownership_differential.corpus())
+        + list(ownership_differential.connected_corpus())
         + list(subtyping_differential.corpus())
         + list(subtyping_differential.horn_corpus())
         + list(subtyping_differential.checker_corpus())

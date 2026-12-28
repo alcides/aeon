@@ -84,6 +84,7 @@ def oracle(r):
                         req.get("subtyping", False),
                         req.get("check_bodies", False),
                         req.get("check_recursive", False),
+                        req.get("check_linearity", False),
                     )
                 elif req.get("elaborate"):
                     result = elaborate_term_differential.connected(ctx, term, req.get("complete_elaboration", False))

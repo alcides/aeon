@@ -1150,3 +1150,71 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   and erased relation match), one syntactic UnreachablePatternError. The
   separate source solver acceptance/rejection tests passed (76 in 20.85s,
   seven in 12.25s); they do not discharge the native VCs.
+
+## Checkpoint 21 — ownership inference and ordered QTT checking
+
+- Ported `aeon/typechecking/ownership.py` and `linearity.py` as
+  `ownership.rs`, `ownership_facts.rs`, `qtt_usage.rs`, `linearity.rs`.
+  Actual native `check_linearity` is separate from type checking, as in the
+  source. Typed ownership profiles propagate owners and formal loans across
+  returned closures, higher-order calls, actual lexical bindings, refinement
+  and type applications and annotations. Conservative opaque external
+  results, exact linear-constructor identities, recursive shape collapse and
+  mutual fixed point; no trust inference from names or metadata. Runtime
+  occurrences are isolated before analysis, so shared AST Arc nodes in
+  different lexical positions cannot overwrite each other's facts.
+- Source QTT usage algebra includes separate counts, sticky mismatch/Bottom,
+  deferred lower bounds and ordered reads/consumption. Actual walker computes
+  capture reads even during ownership inference, uses the declared argument
+  multiplicities, reserves a complete resource call's owners until all later
+  arguments have evaluated, distinguishes loan roots from moves, and
+  substitutes aliases where aggregation would lose read/move order. Typed
+  diagnostic visitor includes retained/returned ownership, callback loans,
+  escape or move while a lexical borrowed closure is still in scope, early
+  curried resource work, recursive closure captures, and all per-binder QTT
+  violations with exact location fields. Rejected/incomplete analyses do not
+  become clean usage results. The source's exact native/FFI spelling gate and
+  nondeterministic order of simultaneous loan errors are documented in PARITY.
+- 2,611 typed/leaf comparisons: 500 shape, 1,200 usage, 350 tally, 561 full
+  analysis (per-occurrence values/types/references/loans and binding/origin/
+  recursive maps plus actual tallies and diagnostics). 70 additional connected
+  source programs through actual parse/desugar/elaborate/lower/bind and native
+  usage checking, using the real packaged Array, Copy and List libraries.
+  Includes accepted complete updates with nested later observations, repeated
+  reads, same-call owner/loan aliases and moves in later arguments, scoped
+  read closures, higher-order callback transfers, partial owning closures,
+  annotation/identity and polymorphic factories, recursive and mutual
+  factories and reusable recursive list results. The source implementation
+  after #702/#703, not the original #701 description, is the oracle.
+- Eight new native unit tests cover usage sentinels, loan/move order, shape
+  merge/collapse, shared-Arc occurrence isolation, opaque recursion, scoped
+  closure and complete reserved-owner calls (131 total). All of the above
+  compare usage diagnostics only, not an actual SMT or runtime outcome.
+  Cached imported artifacts, native arrays and eventual checked execution
+  remain separate gates.
+- Next: represent array-valued core literals and implement source typed
+  element checks, then native SMT lowering, solver and Horn assignment
+  (whole-constraint before diagnostic splitting), reflection and proof
+  discharge, auxiliary recursor reachability, actual driver preconditions
+  before refinement folding/evaluation, module trust/artifacts, native
+  execution/LLVM/CLI/LSP/synthesis. Do not equate an empty usage diagnostic
+  list with a verified definition. Preserve the frozen complete-update
+  acceptance and simultaneous own/borrow alias rejection when integrating
+  solver and native runtime. Source array_borrowing_test.py 164–303 and
+  scoped_borrowing_test.py and closure_ownership_test.py are gate fixtures.
+- Local source verification: 105 focused tests passed (62 linearity and
+  linear-type; 15 array borrowing; six recursive/closure ownership; 22 scoped
+  borrowing), including source runtime results where those tests exercise them.
+  A larger combined run hit its bounded deadline without a full-suite result;
+  it is not counted. All three native grammar/Unicode generation checks and
+  repository pre-commit passed. The native source probe ran all 70 connected
+  programs with Python absent from PATH: 36 with no usage violations, 34
+  with explicit usage violations. These are usage diagnostics, not compiler
+  acceptance. Previous checkpoint CI: Rust and Docs successful; Python
+  application workflow failed separately. Keep the 15 pinned
+  `tests/liquidjava_protocols_test.py` cases as an integrated verifier/ownership
+  gate (lock lifecycle, reader, email builder, and downloader); preserve
+  cached-import ownership and actual runtime results at later stages.
+- Exact final corpus: **48,350 requests, zero mismatches** (2,681 added),
+  all 131 native unit tests, all-target/all-feature build, fmt and Clippy
+  with warnings denied passed. Independent Python source code unchanged.

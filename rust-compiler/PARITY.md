@@ -863,3 +863,59 @@ program construction through core checking over the full bound term,
 including structurally correct and incorrect recursion, mutual definitions,
 and retained/erased datatype match examples; these are constraint-generation
 results, not native verification outcomes.
+
+## Ownership facts and ordered QTT usage
+
+The standalone native `linearity::check_linearity(term, context)` entry point
+implements the source's separate `ownership.py` and `linearity.py` pass over
+linked core syntax. Its `Result<Vec<Diagnostic>, AnalysisError>` distinguishes
+an empty list of **usage** violations from a failed, incomplete or exhausted
+analysis. It does not discharge type/refinement, reachability or termination
+constraints, complete synthesis holes, authorize code execution, or make an
+imported signature trusted. The compilation driver must still order all of
+those phases as the source does.
+
+- `ownership::Shapes`: exact transparent type wrappers and scalar identity;
+  retained owners, returned closure profiles, borrowed formal roots,
+  specialization, merge with formal alignment, opaque recursive-result
+  collapse, and admissibility at quantified callback parameters. External
+  signatures are conservative; annotations cannot erase an inferred owner.
+- `ownership_facts::Analysis`: infer on an isolated runtime occurrence tree
+  (immutable `Arc` subtrees shared by distinct positions must not overwrite
+  lexical facts). Preserve exact bound names, type facts, reference sets,
+  origin projection and borrowed callback markers. Infer read captures by
+  running the actual ordered walker using the partially built fact table.
+  Iterate real Rec and mutual companion profiles until stable; opaque nested
+  results collapse to a finite shape. Work/depth exhaustion is explicit.
+- `qtt_usage`: exact QTT combination and scaling, syntactic counts separate
+  from quantities, sticky mismatch and opaque FFI Bottom, deferred hole
+  minima, ordered borrow/move and capture; branch joins and alias projection
+  including the source distinction between direct scaling and erased tallies.
+  `ownership_facts::Walker` accounts for typed curried calls, the reserved
+  owner transfer after later arguments in a complete call, simultaneous loans
+  and moves, alias substitution where order matters, and curried capture.
+- `linearity`: visit every runtime binder and argument, validate owner type,
+  local borrow restrictions, lexical loan scope, escape/transfer/capture,
+  callbacks, early work in curried resource functions, recursive capture,
+  deferred/erased/linear binder obligations, with typed error fields, counts,
+  and actual ordered locations of variable uses. Simultaneous loan diagnostics
+  use deterministic name order; the source's hash-set iteration is not a
+  stable ordering contract. The harness compares the full diagnostic multiset
+  (but not cross-diagnostic ordering), and preserves each use-location list.
+
+The source FFI sentinel recognizes `native` and `native_import` by exact
+reserved spelling, even in a raw core Var with a different identifier. That
+legacy behavior is retained separately from core reflection and module
+artifact trust; it is not permission to execute a string or grant solver
+trust. A future source fix should be evaluated on both implementations, not
+silently combined with the port. The native pass isolates shared runtime
+occurrences instead of using structural `Eq` as ownership-table identity;
+metadata and erased refinements remain shared and are not traversed. Resource
+limits and native-only failures are surfaced, not treated as missing evidence.
+The connected harness uses the actual packaged Array/List and Copy sources,
+not dummy declarations, and runs preparation, elaboration, lowering and
+binding before checking usage. The separate pure-lowering seam still omits
+actual driver preconditions and closed refinement evaluation. Native
+array-valued core literals, SMT/Horn, proof completions and module trust are
+outstanding; array syntax in source programs here tests usage of lowered
+calls, not execution or checked array-valued core literals.

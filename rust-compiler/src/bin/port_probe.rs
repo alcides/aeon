@@ -33,6 +33,8 @@ mod module_probe;
 mod name_graph;
 #[path = "port_probe/name_resolution_probe.rs"]
 mod name_resolution_probe;
+#[path = "port_probe/ownership_probe.rs"]
+mod ownership_probe;
 #[path = "port_probe/provider_probe.rs"]
 mod provider_probe;
 #[path = "port_probe/subtyping_probe.rs"]
@@ -73,6 +75,9 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    Ownership {
+        request: ownership_probe::Request,
+    },
     Subtyping {
         request: subtyping_probe::Request,
     },
@@ -239,6 +244,7 @@ fn execute(request: Request) -> Result<Value, String> {
         Request::Decorators { request } => decorator_probe::run(request),
         Request::DesugarProofs { request } => desugar_proofs_probe::run(request),
         Request::DesugarTypes { request } => desugar_types_probe::run(request),
+        Request::Ownership { request } => ownership_probe::run(request)?,
         Request::Subtyping { request } => subtyping_probe::run(request),
         Request::CoreTyping { request } => core_typing_probe::run(request),
         Request::Lowering { request } => lowering_probe::run(request),

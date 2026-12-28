@@ -94,6 +94,7 @@ def ctx(entries):
                     name,
                     decode("names", data["args"]),
                     rforalls=[(decode("name", n), decode("type", t)) for n, t in data["rforalls"]],
+                    linear=data.get("linear", False),
                     arg_kinds=tuple(decode("kind", k) for k in data["arg_kinds"]),
                 )
             )
