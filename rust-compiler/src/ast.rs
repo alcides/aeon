@@ -61,6 +61,100 @@ impl Literal {
         }
     }
 }
+/// Runtime values in core terms. Unlike logical scalars, arrays can hold
+/// nested native values, including malformed elements rejected by checking.
+/// Structural identity retains every value and bit; source list equality
+/// is intentionally not used for Rust Eq/Hash.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tag", content = "value", rename_all = "snake_case")]
+pub enum CoreValue {
+    Unit,
+    Bool(bool),
+    Int(DecimalInt),
+    Float(u64),
+    String(String),
+    Array(Vec<CoreValue>),
+}
+impl From<Literal> for CoreValue {
+    fn from(value: Literal) -> Self {
+        match value {
+            Literal::Unit => Self::Unit,
+            Literal::Bool(v) => Self::Bool(v),
+            Literal::Int(v) => Self::Int(v),
+            Literal::Float(v) => Self::Float(v),
+            Literal::String(v) => Self::String(v),
+        }
+    }
+}
+impl CoreValue {
+    pub fn from_float(value: f64) -> Self {
+        Self::Float(value.to_bits())
+    }
+    pub fn scalar(&self) -> Option<Literal> {
+        Some(match self {
+            Self::Unit => Literal::Unit,
+            Self::Bool(v) => Literal::Bool(*v),
+            Self::Int(v) => Literal::Int(v.clone()),
+            Self::Float(v) => Literal::Float(*v),
+            Self::String(v) => Literal::String(v.clone()),
+            Self::Array(_) => return None,
+        })
+    }
+    fn repr(&self) -> String {
+        match self {
+            Self::Unit => "None".into(),
+            Self::Bool(true) => "True".into(),
+            Self::Bool(false) => "False".into(),
+            Self::String(s) => crate::vcs::python_string_repr(s),
+            Self::Array(items) => format!(
+                "[{}]",
+                items.iter().map(Self::repr).collect::<Vec<_>>().join(", ")
+            ),
+            _ => self.scalar().expect("scalar").python_text(),
+        }
+    }
+    fn python_text(&self) -> String {
+        if let Some(l) = self.scalar() {
+            l.python_text()
+        } else {
+            self.repr().to_lowercase()
+        }
+    }
+    fn term_source_eq(&self, rhs: &Self) -> bool {
+        match (self, rhs) {
+            (Self::Array(a), Self::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.list_source_eq(b))
+            }
+            _ => self
+                .scalar()
+                .zip(rhs.scalar())
+                .is_some_and(|(a, b)| a.term_source_eq(&b)),
+        }
+    }
+    fn list_source_eq(&self, rhs: &Self) -> bool {
+        // Python lists compare element numbers numerically, not using the
+        // top-level Literal bit comparison. Independently decoded NaN
+        // elements are unequal (Python object-identity shortcut is not
+        // representable in a value-only wire).
+        match (self, rhs) {
+            (Self::Float(a), Self::Float(b)) => f64::from_bits(*a) == f64::from_bits(*b),
+            (Self::Float(a), Self::Int(b)) | (Self::Int(b), Self::Float(a)) => {
+                let v = f64::from_bits(*a);
+                v.is_finite()
+                    && v.fract() == 0.0
+                    && format!("{v:.0}")
+                        .parse::<BigInt>()
+                        .ok()
+                        .is_some_and(|n| n == b.0)
+            }
+            (Self::Float(a), Self::Bool(b)) | (Self::Bool(b), Self::Float(a)) => {
+                f64::from_bits(*a) == f64::from(u8::from(*b))
+            }
+            _ => self.term_source_eq(rhs),
+        }
+    }
+}
+
 fn python_float(v: f64) -> String {
     if v.is_nan() {
         return "nan".into();
@@ -805,7 +899,7 @@ pub struct MutualCompanion {
 #[serde(tag = "tag", rename_all = "snake_case")]
 pub enum TermNode {
     Literal {
-        literal: Literal,
+        literal: CoreValue,
         ty: Type,
     },
     Var {
@@ -1046,10 +1140,11 @@ impl fmt::Display for Term {
             Literal { literal, ty } => {
                 if ty.source_eq(&Type::builtin("String")) {
                     let raw = match literal {
-                        crate::ast::Literal::String(s) => s.clone(),
-                        crate::ast::Literal::Bool(true) => "True".into(),
-                        crate::ast::Literal::Bool(false) => "False".into(),
-                        crate::ast::Literal::Unit => "None".into(),
+                        CoreValue::String(s) => s.clone(),
+                        CoreValue::Bool(true) => "True".into(),
+                        CoreValue::Bool(false) => "False".into(),
+                        CoreValue::Unit => "None".into(),
+                        CoreValue::Array(_) => literal.repr(),
                         _ => literal.python_text(),
                     };
                     return write!(f, "\"{raw}\"");

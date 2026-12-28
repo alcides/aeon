@@ -50,6 +50,8 @@ pub struct Request {
     check_recursive: bool,
     #[serde(default)]
     check_linearity: bool,
+    #[serde(default)]
+    check_entailment: bool,
 }
 fn error(e: DesugarError) -> Value {
     match e {
@@ -192,7 +194,9 @@ pub fn run(req: Request) -> Result<Value, String> {
                 &mut fresh,
                 &classes,
                 &constructors,
-                if req.check_linearity {
+                if req.check_entailment {
+                    super::lowering_probe::ConnectedStage::Entailment
+                } else if req.check_linearity {
                     super::lowering_probe::ConnectedStage::Linearity
                 } else if req.check_recursive {
                     super::lowering_probe::ConnectedStage::Recursive

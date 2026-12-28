@@ -31,6 +31,14 @@ pub struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Action {
+    Qualifiers {
+        goal: Option<Type>,
+        term: Option<Term>,
+        max_atoms: Option<isize>,
+    },
+    EntailmentContext {
+        vc: Constraint,
+    },
     Reflection {
         name: Name,
         ty: Type,
@@ -211,11 +219,30 @@ fn check_value<T: serde::Serialize>(r: aeon_compiler::core_check::Result<T>) -> 
 fn observe(c: Constraint) -> ct::Result<Value> {
     Ok(json!({"vc":c,"alpha":vcs::alpha_key(&c)?,"free":vcs::variables_free_in(&c)}))
 }
+fn qualifier_value(
+    ctx: &TypingContext,
+    goal: Option<&Type>,
+    term: Option<&Term>,
+    max_atoms: Option<isize>,
+) -> Value {
+    match aeon_compiler::qualifiers::extract_qualifier_atoms(ctx, goal, term, max_atoms) {
+        Ok(atoms) => {
+            let mut wire: Vec<_> = atoms.into_iter().map(|a| json!(a)).collect();
+            wire.sort_by_cached_key(|a| a.to_string());
+            json!({"value":wire})
+        }
+        Err(e) => {
+            json!({"error":match e {aeon_compiler::qualifiers::QualifierError::Unhashable=>"TypeError",aeon_compiler::qualifiers::QualifierError::Index=>"IndexError",aeon_compiler::qualifiers::QualifierError::ResourceLimit=>"ResourceLimit"}})
+        }
+    }
+}
 pub fn run(req: Request) -> Value {
     let ctx = TypingContext::new(req.entries.into_iter().map(Entry::binder).collect());
     let mut fresh = FreshCounter::default();
     let reg = &req.registry;
     let result = match req.action {
+        Action::Qualifiers {goal,term,max_atoms} => qualifier_value(&ctx,goal.as_ref(),term.as_ref(),max_atoms),
+        Action::EntailmentContext{vc} => value(aeon_compiler::entailment::entailment_context(&ctx, vc, &mut fresh, reg).and_then(observe)),
         Action::Reflection{name,ty,term,metric,context}=>value(reflection::reflected_impl_for(&name,&ty,&term,metric,context.then_some(&ctx),reg)),
         Action::EraseReturn{ty}=>value(reflection::erase_return_refinement(&ty)),
         Action::NativeValue{term}=>value(Ok(reflection::is_trusted_native_value(&term))),
@@ -491,4 +518,75 @@ pub fn connected_recursive(
             .and_then(|c| Ok(observe(c)?)),
     );
     json!({"stage":"recursive_constraints","result":result})
+}
+
+/// Compare the real source-lowered scope, checker obligations, qualifier
+/// extraction and entailment projection. No solver decision is made here.
+pub fn connected_entailment(
+    ctx: Scope<Type>,
+    term: &Term,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Value {
+    use aeon_compiler::ast::{CoreValue, DecimalInt, TypeNode};
+    let ctx = TypingContext::from_initialized_scope(ctx);
+    let mut ext = None;
+    let mut records = vec![];
+    let mut current = term;
+    while let TermNode::Rec {
+        var_name,
+        var_type,
+        var_value,
+        body,
+        ..
+    } = &*current.node
+    {
+        let local = ext.as_ref().unwrap_or(&ctx);
+        if var_name.pretty().starts_with("port_") {
+            let projection = check_value(
+                Checker::new(fresh, registry)
+                    .check(local, var_value, var_type)
+                    .and_then(|c| {
+                        Ok(observe(aeon_compiler::entailment::entailment_context(
+                            local, c, fresh, registry,
+                        )?)?)
+                    }),
+            );
+            let qualifiers = qualifier_value(local, None, None, Some(512));
+            let base = var_type.base();
+            let mut candidates = vec![];
+            if matches!(&*base.node, TypeNode::Constructor{name,..} if name.pretty()=="Array") {
+                for items in [
+                    vec![],
+                    vec![
+                        CoreValue::Int(DecimalInt(1.into())),
+                        CoreValue::Int(DecimalInt(2.into())),
+                    ],
+                    vec![CoreValue::Bool(true)],
+                ] {
+                    let literal = Term::new(
+                        TermNode::Literal {
+                            literal: CoreValue::Array(items),
+                            ty: base.clone(),
+                        },
+                        var_value.loc.clone(),
+                    );
+                    let res = check_value(
+                        Checker::new(fresh, registry)
+                            .check(local, &literal, var_type)
+                            .and_then(|c| {
+                                Ok(observe(aeon_compiler::entailment::entailment_context(
+                                    local, c, fresh, registry,
+                                )?)?)
+                            }),
+                    );
+                    candidates.push(res);
+                }
+            }
+            records.push(json!([var_name, projection, qualifiers, candidates]));
+        }
+        ext = Some(local.with_var(var_name.clone(), var_type.clone()));
+        current = body;
+    }
+    json!({"stage":"entailment_context","records":records})
 }

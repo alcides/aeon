@@ -202,6 +202,7 @@ def main():
     requests = (
         list(corpus())
         + list(ast_differential.corpus())
+        + list(ast_differential.array_corpus())
         + list(parser_differential.corpus())
         + list(surface_differential.corpus())
         + list(surface_ast_differential.corpus())
@@ -234,8 +235,11 @@ def main():
         + list(subtyping_differential.horn_corpus())
         + list(subtyping_differential.checker_corpus())
         + list(subtyping_differential.recursion_corpus())
+        + list(subtyping_differential.array_entailment_corpus())
+        + list(subtyping_differential.qualifier_corpus())
         + list(subtyping_differential.connected_corpus())
         + list(subtyping_differential.connected_checker_corpus())
+        + list(subtyping_differential.connected_entailment_corpus())
         + list(subtyping_differential.connected_recursion_corpus())
     )
     proc = subprocess.run(

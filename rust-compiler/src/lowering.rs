@@ -344,7 +344,7 @@ impl<'a> Lowerer<'a> {
                 TermNode::ImplicitRefinementHole { name: name.clone() }
             }
             SLiteral { value, ty } => TermNode::Literal {
-                literal: value.clone(),
+                literal: value.clone().into(),
                 ty: self.type_at(ty, &[], depth + 1)?,
             },
             SVar { name } => TermNode::Var { name: name.clone() },

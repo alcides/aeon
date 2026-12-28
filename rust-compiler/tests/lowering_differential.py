@@ -71,7 +71,14 @@ def ctx_wire(ctx):
 
 
 def connected(
-    ctx, term, wellformed=False, subtyping=False, check_bodies=False, check_recursive=False, check_linearity=False
+    ctx,
+    term,
+    wellformed=False,
+    subtyping=False,
+    check_bodies=False,
+    check_recursive=False,
+    check_linearity=False,
+    check_entailment=False,
 ):
     try:
         term, errors = elaborate_collecting_errors(ctx, term, st_top)
@@ -92,6 +99,10 @@ def connected(
         bt = populate_mutual_companions(bt)
     except AssertionError:
         return {"stage": "binding", "result": {"error": "AssertionError"}}
+    if check_entailment:
+        import subtyping_differential
+
+        return subtyping_differential.connected_entailment(bctx, bt)
     if check_linearity:
         import ownership_differential
 

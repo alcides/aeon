@@ -9,6 +9,7 @@ use crate::{
 pub enum LiftError {
     AssertionError,
     ValueError,
+    DeferredNativeArray,
 }
 type Result<T> = std::result::Result<T, LiftError>;
 fn literal_type(l: &Literal) -> &'static str {
@@ -175,7 +176,7 @@ pub fn lift(t: &Term) -> Result<STerm> {
     use STermNode::*;
     let node = match &*t.node {
         TermNode::Literal { literal, ty } => SLiteral {
-            value: literal.clone(),
+            value: literal.scalar().ok_or(LiftError::DeferredNativeArray)?,
             ty: lift_type(ty)?,
         },
         TermNode::Var { name } => SVar { name: name.clone() },

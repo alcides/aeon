@@ -5,6 +5,7 @@ projection, order and fresh allocations. No solver acceptance is measured.
 """
 
 import itertools
+import json
 from dataclasses import replace
 import random
 
@@ -22,6 +23,8 @@ from aeon.core.substitutions import (
 from aeon.core.predicates import instantiate_predicate, instantiate_predicate_horn
 from aeon.verification import horn as H
 from aeon.typechecking import context as C, typeinfer as P
+from aeon.typechecking.entailment import entailment_context
+from aeon.typechecking.qualifiers import extract_qualifier_atoms
 from aeon.utils.location import FileLocation, SynthesizedLocation
 from aeon.utils.name import fresh_counter
 from aeon.verification import sub as S, vcs as V
@@ -117,6 +120,19 @@ def oracle(r):
 
             def action():
                 match a["kind"]:
+                    case "qualifiers":
+                        atoms = extract_qualifier_atoms(
+                            c,
+                            None if a["goal"] is None else decode("type", a["goal"]),
+                            None if a["term"] is None else decode("term", a["term"]),
+                            max_atoms=a["max_atoms"],
+                        )
+                        return sorted(
+                            (encode("liquid", atom) for atom in atoms),
+                            key=lambda a: json.dumps(a, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                        )
+                    case "entailment_context":
+                        return observe(entailment_context(c, dec_c(a["vc"])))
                     case "reflection":
                         r = P._reflected_impl_for(
                             decode("name", a["name"]),
@@ -318,6 +334,10 @@ def oracle(r):
 
             try:
                 result = value(action)
+            except TypeError as exc:
+                if a["kind"] != "qualifiers":
+                    raise
+                result = {"error": type(exc).__name__}
             except P.CoreTypeCheckingError as exc:
                 result = {"error": type(exc).__name__}
             except Exception as exc:
@@ -1393,5 +1413,293 @@ def connected_recursion_corpus():
                 "check_recursive": True,
                 "wellformed": False,
                 "subtyping": False,
+            },
+        }
+
+
+def array_entailment_corpus():
+    """Solver-returned values and the actual lexical projection before SMT."""
+    from aeon.core.types import t_int, t_bool, t_float, t_string
+
+    a, x, y = n("a", 19), n("x", 20), n("y", 21)
+    arr, arr_other = n("Array", 81), n("Array", 82)
+    size = n("Array_size", 91)
+    i, b, f, s = t_int, t_bool, t_float, t_string
+    positive = ref(i, app(">", L.LiquidVar(x), lit(0)), x)
+    nested = t("Array", i, ident=81)
+
+    def array(element, ident=81):
+        return t("Array", element, ident=ident)
+
+    sig = Y.TypePolymorphism(a, Y.Kind.STAR, ab(array(Y.TypeVar(a)), i, x))
+    declarations = [
+        ctor_entry(arr, [a], [Y.Kind.STAR]),
+        ctor_entry(arr_other, [a], [Y.Kind.STAR]),
+    ]
+    old = fresh_counter.counter
+    fresh_counter.counter = 2000
+    try:
+        operators = [var_entry(n(op), P.prim_op(n(op))) for op in [">", ">=", "==", "&&", "+"]]
+    finally:
+        fresh_counter.counter = old
+    operators += [var_entry(x, i)]
+    good = var_entry(size, sig, "uninterpreted")
+    contexts = [
+        declarations + operators,
+        declarations + operators + [good],
+        declarations + operators + [good, var_entry(n("Array_size", 92), ab(array(i, 82), i), "uninterpreted")],
+        declarations + operators + [good, var_entry(n("Array_size", 93), ab(array(i), i), "uninterpreted")],
+        declarations + operators + [var_entry(size, ab(array(i), ref(i, lit(True))), "uninterpreted")],
+        declarations + operators + [var_entry(size, sig, "variable")],
+        operators,
+    ]
+    values = [
+        [],
+        [0],
+        [1, 2],
+        [1, -2],
+        [True, False],
+        [1.0, 2.0],
+        ["é", "😀"],
+        [1, "wrong"],
+        [None],
+        [[1], [2, 3]],
+        [[1], [True]],
+        [[[]]],
+        [[], []],
+        [2**128, -(2**128)],
+        [0.0, -0.0],
+        [True, 1],
+        [1, [2]],
+        None,
+        1,
+        "not a list",
+    ]
+    types = [
+        array(i),
+        array(b),
+        array(f),
+        array(s),
+        array(positive),
+        array(nested),
+        array(array(positive)),
+        array(i, 82),
+        array(i, 0),
+        t("Array", ident=81),
+        t("Array", i, i, ident=81),
+        array(Y.Top()),
+    ]
+    loc = FileLocation("solver-array.ae", (4, 8), (4, 14))
+    for k, entries in enumerate(contexts):
+        for ty in types:
+            for val in values:
+                term = T.Literal(val, ty, loc)
+                yield req("synth", entries, term=encode("term", term))
+                # Also prove length as a real checker obligation, not an
+                # unconditional success returned by the array-specific rule.
+                if k == 1 and ty in types[:7] and isinstance(val, list):
+                    for length in (len(val), len(val) + 1):
+                        expected = ref(ty, app("==", app("Array_size", L.LiquidVar(y), ident=91), lit(length)), y)
+                        yield req("check", entries, term=encode("term", term), ty=encode("type", expected))
+    # Lexical assumptions, exact type identities and retained function contracts.
+    fn, p = n("f", 27), n("p", 31)
+    refined = ref(i, app("==", L.LiquidVar(y), L.LiquidVar(x)), y)
+    fun = Y.AbstractionType(x, positive, refined, multiplicity=M.M1, loc=loc)
+    reflected = {
+        "name": encode("name", fn),
+        "data": {
+            "category": "reflected",
+            "ty": encode("type", fun),
+            "params": encode("names", [x]),
+            "body": encode("liquid", app("+", L.LiquidVar(x), lit(1))),
+        },
+    }
+    variants = [
+        var_entry(x, i),
+        var_entry(x, positive),
+        var_entry(y, refined),
+        var_entry(y, nested),
+        var_entry(x, Y.TypeVar(a)),
+        var_entry(x, Y.Top()),
+        var_entry(fn, fun),
+        var_entry(n("+"), fun),
+        var_entry(n("+", 2), fun),
+        var_entry(fn, ab(fun, i)),
+        var_entry(fn, sig),
+        var_entry(fn, Y.RefinementPolymorphism(p, ab(i, b), fun)),
+        var_entry(p, ab(i, b), "refinement"),
+        var_entry(p, i, "refinement"),
+        good,
+        var_entry(size, i, "uninterpreted"),
+        reflected,
+        type_entry(a, Y.Kind.STAR),
+        declarations[0],
+        var_entry(y, Y.ExistentialType(((x, i),), i)),
+    ]
+    for j, entry in enumerate(variants):
+        for later in [
+            [],
+            [var_entry(x, i)],
+            [good],
+            [reflected],
+            [var_entry(p, ab(i, b), "refinement")],
+            [variants[(j + 3) % len(variants)]],
+        ]:
+            for goal in [
+                S.ctrue,
+                S.cfalse,
+                V.LiquidConstraint(app(">", L.LiquidVar(x), lit(0))),
+                V.LiquidConstraint(app("==", L.LiquidVar(x), L.LiquidVar(y))),
+            ]:
+                yield req("entailment_context", declarations + operators + [entry] + later, vc=enc_c(goal))
+
+
+def qualifier_corpus():
+    i, b = Y.t_int, Y.t_bool
+    a, x, y, z, p = [n(s, j + 40) for j, s in enumerate(["a", "x", "y", "z", "p"])]
+    av = Y.TypeVar(a)
+    xv, yv, zv = map(L.LiquidVar, [x, y, z])
+    hole = Y.LiquidHornApplication(n("h", 82), [(xv, i)])
+    atoms = [
+        app(">", xv, lit(0)),
+        app("<=", yv, lit(42)),
+        app("==", zv, xv),
+        app("||", lit(False), app("!=", xv, yv)),
+        hole,
+        lit(True),
+        lit(False),
+        app("&&", app(">", xv, lit(0)), app("&&", hole, app("<=", yv, lit(42)))),
+        app("&&", xv),
+        L.LiquidHole(),
+    ]
+    list_a, list_i = t("List", av, ident=81), t("List", i, ident=81)
+    set_a = t("Set", av)
+    measure = Y.TypePolymorphism(a, Y.Kind.STAR, ab(list_a, set_a))
+    # Exact IDs of logical names retained, membership shape matching by
+    # source text across type constructors/type variables.
+    entries = [
+        var_entry(n("xs", 100), t("List", v("a", 222), ident=82)),
+        var_entry(x, av),
+        var_entry(y, v("a", 222)),
+        var_entry(z, i),
+        var_entry(n("ys", 101), list_i),
+        var_entry(n("elems", 97), measure, "uninterpreted"),
+        var_entry(n("Set_excluded", 98), measure, "uninterpreted"),
+        var_entry(n("not_unary", 99), ab(list_a, ab(av, set_a))),
+        var_entry(n("elems_int", 96), ab(list_i, t("Set", i))),
+    ]
+    goal_types = [
+        None,
+        ref(i, atoms[7], x),
+        ab(ref(i, atoms[0], x), ref(i, atoms[1], y)),
+        t("Box", ref(i, atoms[0], x), refinements=[L.LiquidPredicate((x,), atoms[3])]),
+        Y.TypePolymorphism(a, Y.Kind.BASE, ref(i, atoms[1], y)),
+        Y.RefinementPolymorphism(p, ab(ref(i, atoms[0], x), b), ref(i, atoms[2], z)),
+        Y.ExistentialType(((x, ref(i, atoms[1], y)),), ref(i, atoms[0], x)),
+    ]
+    ann = T.Annotation(T.Literal(1, ref(i, atoms[2], z)), ref(i, atoms[0], x))
+    ignored = T.Annotation(T.Literal(0, i), ref(i, app("<", xv, lit(123)), x))
+    terms = [
+        None,
+        ann,
+        T.Application(ann, ann),
+        T.Abstraction(x, ann),
+        T.Let(x, ann, ann),
+        T.If(ann, ann, ann),
+        T.TypeAbstraction(a, Y.Kind.BASE, ann),
+        T.TypeApplication(ann, ref(i, atoms[1], y)),
+        T.RefinementApplication(ann, ignored),
+        T.RefinementAbstraction(p, ab(i, b), ignored),
+        T.Rec(x, ref(i, atoms[1], y), ann, ann, decreasing_by=[ignored]),
+        T.Literal([1, 2], t("Array", ref(i, atoms[1], y))),
+    ]
+    for context in [
+        [],
+        entries,
+        entries + [var_entry(x, ref(i, atoms[7], x))],
+        [
+            var_entry(x, ref(i, atoms[0], x)),
+            var_entry(y, ref(i, atoms[1], y), "uninterpreted"),
+            var_entry(p, ab(ref(i, atoms[2], z), b), "refinement"),
+        ],
+    ]:
+        for goal in goal_types:
+            for term in terms:
+                for max_atoms in [None, 0, 1, 4, 512, -1]:
+                    yield req(
+                        "qualifiers",
+                        context,
+                        goal=None if goal is None else encode("type", goal),
+                        term=None if term is None else encode("term", term),
+                        max_atoms=max_atoms,
+                    )
+    # Error behavior, duplicate atoms with distinct locations, signed zero.
+    for p0 in atoms:
+        yield req("qualifiers", [var_entry(x, ref(i, p0, x))], goal=None, term=None, max_atoms=512)
+    one = app(">", xv, lit(0))
+    two = L.LiquidApp(n(">"), [xv, lit(0)], FileLocation("q.ae", (1, 1), (1, 5)))
+    for pred in [app("&&", one, two), app("&&", app("==", xv, lit(0.0)), app("==", xv, lit(-0.0)))]:
+        yield req("qualifiers", [var_entry(x, ref(i, pred, x))], goal=None, term=None, max_atoms=512)
+
+
+def connected_entailment(ctx, term):
+    records = []
+    while isinstance(term, T.Rec):
+        if term.var_name.name.startswith("port_"):
+
+            def projection(val):
+                try:
+                    return value(lambda: observe(entailment_context(ctx, P.check(ctx, val, term.var_type))))
+                except P.CoreTypeCheckingError as exc:
+                    return {"error": type(exc).__name__}
+
+            projected = projection(term.var_value)
+            try:
+                atoms = extract_qualifier_atoms(ctx)
+                qualifiers = {
+                    "value": sorted(
+                        (encode("liquid", a) for a in atoms),
+                        key=lambda a: json.dumps(a, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    )
+                }
+            except TypeError as exc:
+                qualifiers = {"error": type(exc).__name__}
+            base = Y.base(term.var_type)
+            candidates = []
+            if isinstance(base, Y.TypeConstructor) and base.name.name == "Array":
+                for items in [[], [1, 2], [True]]:
+                    candidates.append(projection(T.Literal(items, base, term.var_value.loc)))
+            records.append([encode("name", term.var_name), projected, qualifiers, candidates])
+        ctx = ctx.with_var(term.var_name, term.var_type)
+        term = term.body
+    return {"stage": "entailment_context", "records": records}
+
+
+def connected_entailment_corpus():
+    from desugar_differential import corpus as sources
+    from pathlib import Path
+
+    prototype = next(iter(sources()))
+    for r in connected_checker_corpus():
+        yield {**r, "request": {**r["request"], "check_bodies": False, "check_entailment": True}}
+    for source in [
+        "import Array; def port_values:{a:(Array Int)|Array.size a=2}:=?h;",
+        "import Array; def port_values:{a:(Array Int)|Array.size a=1}:=?h;",
+        "import Array; def port_values:(Array {v:Int|v>0}):=?h;",
+        "import Array; def port_values:(Array (Array Int)):=?h;",
+        "import Array; def port_values:(Array Bool):=?h;",
+        "import Array; def port_length(borrow a:(Array Int)):Int:=Array.length a;",
+        "import List; def port_length(xs:(List Int)):Int:=List.length xs;",
+    ]:
+        yield {
+            **prototype,
+            "request": {
+                **prototype["request"],
+                "source": source,
+                "package": str(Path(__file__).resolve().parents[2] / "aeon"),
+                "lower": True,
+                "bind_result": True,
+                "check_entailment": True,
+                "wellformed": False,
             },
         }

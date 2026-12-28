@@ -162,6 +162,8 @@ def decode_literal(d):
     tag = d["tag"]
     if tag == "unit":
         return None
+    if tag == "array":
+        return [decode_literal(v) for v in d["value"]]
     if tag == "int":
         return int(d["value"])
     if tag == "float":
@@ -180,6 +182,8 @@ def encode_literal(value):
         return {"tag": "float", "value": int.from_bytes(struct.pack("!d", value), "big")}
     if type(value) is str:
         return {"tag": "string", "value": value}
+    if type(value) is list:
+        return {"tag": "array", "value": [encode_literal(v) for v in value]}
     raise TypeError(type(value))
 
 
@@ -600,3 +604,42 @@ def corpus():
         yield request("liquid", x, x)
         x = literal_term(value, float_t)
         yield request("term", x, x)
+
+
+def array_corpus():
+    """Runtime array values are not logical literals. The source's list
+    equality differs from the top-level float-bit comparator."""
+    ty = Y.TypeConstructor(Name("Array", 81), [Y.t_int])
+    values = [
+        [],
+        [0],
+        [False],
+        [True],
+        [1],
+        [1.0],
+        [0.0],
+        [-0.0],
+        [2**128],
+        [float(2**128)],
+        [2**128 + 1],
+        [float("inf")],
+        [float("nan")],
+        [1, "É'😀"],
+        [["a\n", None], [True, -3]],
+        [[1]],
+        [[True]],
+        [[1.0]],
+        None,
+        1,
+        "scalar",
+    ]
+    for a, b in itertools.product(values, repeat=2):
+        yield {
+            "op": "ast",
+            "request": {
+                "kind": "term",
+                "a": encode("term", T.Literal(a, ty)),
+                "b": encode("term", T.Literal(b, ty)),
+                "render": True,
+            },
+        }

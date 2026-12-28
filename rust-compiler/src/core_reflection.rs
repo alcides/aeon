@@ -1,7 +1,7 @@
 //! Candidate logical definitions. These are never checked artifacts. The
 //! caller must separately generate body and (when needed) termination VCs.
 use crate::{
-    ast::{Liquid, LiquidNode, Literal, Term, TermNode, Type, TypeNode},
+    ast::{Liquid, LiquidNode, Term, TermNode, Type, TypeNode},
     core_liquid::{self, datatype_operation},
     core_typing::{Result, TypingContext, TypingError, app},
     inductives::ConstructorRegistry,
@@ -146,7 +146,7 @@ pub fn array_logical_body(
         return Ok(None);
     };
     let TermNode::Literal {
-        literal: Literal::String(code),
+        literal: crate::ast::CoreValue::String(code),
         ..
     } = &*arg.node
     else {
@@ -428,7 +428,7 @@ mod tests {
         );
         let code = Term::new(
             TermNode::Literal {
-                literal: Literal::String("[a]".into()),
+                literal: crate::ast::CoreValue::String("[a]".into()),
                 ty: Type::builtin("String"),
             },
             default_location(),
@@ -453,7 +453,7 @@ mod tests {
             vt(Name::new("native", 0)),
             Term::new(
                 TermNode::Literal {
-                    literal: Literal::Int(DecimalInt(0.into())),
+                    literal: crate::ast::CoreValue::Int(DecimalInt(0.into())),
                     ty: i.clone(),
                 },
                 default_location(),
@@ -473,7 +473,7 @@ mod tests {
             TypeNode::Refined {
                 name: x.clone(),
                 base: i.clone(),
-                refinement: Liquid::literal(Literal::Bool(false)),
+                refinement: Liquid::literal(crate::ast::Literal::Bool(false)),
             },
             default_location(),
         );

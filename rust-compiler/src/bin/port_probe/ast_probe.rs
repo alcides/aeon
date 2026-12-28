@@ -201,5 +201,5 @@ impl AstRequest {
 }
 
 fn lift_result<T: serde::Serialize>(result: Result<T, aeon_compiler::lifting::LiftError>) -> Value {
-    result.map(|v|json!({"value":v})).unwrap_or_else(|e|json!({"error":match e{aeon_compiler::lifting::LiftError::AssertionError=>"AssertionError",aeon_compiler::lifting::LiftError::ValueError=>"ValueError"}}))
+    result.map(|v|json!({"value":v})).unwrap_or_else(|e|json!({"error":match e{aeon_compiler::lifting::LiftError::AssertionError=>"AssertionError",aeon_compiler::lifting::LiftError::ValueError=>"ValueError",aeon_compiler::lifting::LiftError::DeferredNativeArray=>"DeferredNativeArray"}}))
 }

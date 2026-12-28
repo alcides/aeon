@@ -1,7 +1,7 @@
 //! Shared evidence for generated constructor handlers. Termination and the
 //! future motive-directed checking rule must agree on these exact facts.
 use crate::{
-    ast::{Liquid, Literal, Predicate, Term, TermNode, Type, TypeNode, default_location},
+    ast::{Liquid, Predicate, Term, TermNode, Type, TypeNode, default_location},
     core_liquid,
     core_typing::{Result, TypingContext, TypingError, app, liquid_and},
     core_value_substitute::substitution_in_type,
@@ -32,7 +32,7 @@ pub fn unconstrained_predicate(sort: &Type) -> Result<Term> {
     }
     let mut body = Term::new(
         TermNode::Literal {
-            literal: Literal::Bool(true),
+            literal: crate::ast::CoreValue::Bool(true),
             ty: Type::builtin("Bool"),
         },
         default_location(),

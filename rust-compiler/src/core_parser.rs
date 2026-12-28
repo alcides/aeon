@@ -3,7 +3,7 @@
 //! contextual scanner sets. They are generated at development time, not at
 //! runtime. No Python process or interpreter is used by this module.
 use crate::{
-    ast::{self, DecimalInt, Liquid, LiquidNode, Literal, Term, TermNode, Type, TypeNode},
+    ast::{self, DecimalInt, Liquid, LiquidNode, Term, TermNode, Type, TypeNode},
     kind::Kind,
     multiplicity::Multiplicity,
     name::Name,
@@ -707,7 +707,7 @@ pub(crate) fn parse_tree_with<'a>(
 
 fn integer(n: impl Into<num_bigint::BigInt>) -> Term {
     term(TermNode::Literal {
-        literal: Literal::Int(DecimalInt(n.into())),
+        literal: crate::ast::CoreValue::Int(DecimalInt(n.into())),
         ty: Type::builtin("Int"),
     })
 }
@@ -959,7 +959,7 @@ fn reduce(alias: &str, args: Vec<Value>) -> Result<Value, ParseError> {
         "minus" => {
             let x = next!().term()?;
             let result = if let TermNode::Literal {
-                literal: Literal::Int(n),
+                literal: crate::ast::CoreValue::Int(n),
                 ty: t,
             } = &*x.node
                 && t.source_eq(&Type::builtin("Int"))
@@ -1017,7 +1017,7 @@ fn reduce(alias: &str, args: Vec<Value>) -> Result<Value, ParseError> {
                 .map_err(|_| ParseError::transform())?,
         )),
         "float_lit" => Value::Term(term(TermNode::Literal {
-            literal: Literal::from_float(
+            literal: crate::ast::CoreValue::from_float(
                 next!()
                     .text()?
                     .parse()
@@ -1026,11 +1026,11 @@ fn reduce(alias: &str, args: Vec<Value>) -> Result<Value, ParseError> {
             ty: Type::builtin("Float"),
         })),
         "bool_lit" => Value::Term(term(TermNode::Literal {
-            literal: Literal::Bool(next!().text()? == "true"),
+            literal: crate::ast::CoreValue::Bool(next!().text()? == "true"),
             ty: Type::builtin("Bool"),
         })),
         "string_lit" => Value::Term(term(TermNode::Literal {
-            literal: Literal::String(decode_string(&next!().text()?)?),
+            literal: crate::ast::CoreValue::String(decode_string(&next!().text()?)?),
             ty: Type::builtin("String"),
         })),
         "var" => Value::Term(var(next!().name()?)),
@@ -1092,7 +1092,7 @@ mod tests {
     #[test]
     fn contextual_lexing_distinguishes_signed_float_from_integer_operator() {
         let float = term(TermNode::Literal {
-            literal: Literal::from_float(-1.0),
+            literal: crate::ast::CoreValue::from_float(-1.0),
             ty: Type::builtin("Float"),
         });
         assert_eq!(
@@ -1132,7 +1132,7 @@ mod tests {
         assert_eq!(
             t,
             term(TermNode::Literal {
-                literal: Literal::String("α\nA".into()),
+                literal: crate::ast::CoreValue::String("α\nA".into()),
                 ty: Type::builtin("String")
             })
         );

@@ -919,3 +919,66 @@ actual driver preconditions and closed refinement evaluation. Native
 array-valued core literals, SMT/Horn, proof completions and module trust are
 outstanding; array syntax in source programs here tests usage of lowered
 calls, not execution or checked array-valued core literals.
+
+## Runtime-valued array literals and verification input projection
+
+`ast::CoreValue` separates term/runtime literal payloads from logical
+`Literal` scalars. Existing scalar wire tags and exact float-bit identity
+remain unchanged. Nested arrays use the recursive `array` value tag; no
+array-valued SMT literal or implicit scalar coercion has been introduced.
+Term structural identity keeps payload types and bits even when the legacy
+source comparison regards list elements as equal (Bool/Int/Float numerical
+equality, signed zero, arbitrary integer width). The source's list hashing
+raises TypeError, and Rust structural hashing is not an attempt to reproduce
+that error or a proof identity. Python's in-memory NaN object-identity
+shortcut in list comparison is not modeled in the value-only wire; independently
+decoded NaNs compare unequal. Non-scalar opaque Python objects and tuples
+are not native array elements; their runtime interoperability remains an
+explicit boundary rather than a cast. Core-to-surface lifting of runtime
+arrays is explicitly deferred to the synthesis/resugaring slice; ordinary
+surface array syntax already lowers to constructor calls.
+
+`Checker::synth_array_literal` requires a list payload, an actual one-argument
+well-formed Array constructor and checks every element against the declared
+element type, recursively for nested lists. Exact scalar value classes
+select Bool, Int, Float and String. Unit/unsupported values and mismatches
+do not establish a cast. For a registered matching `Array_size` uninterpreted
+declaration (including exact constructor identity, correct result and
+newest qualifying entry), the inferred refinement states only the observed
+list length. Without it, the returned type has no extra length refinement.
+Element refinements and arbitrary content predicates remain separate VCs.
+Arrays are not liquefied into constants. This stage does not prove the VCs,
+execute a native Array operation or accept a synthesis candidate.
+
+`entailment::entailment_context` projects the actual lexical context into
+the complete VC with reverse binder wrapping, using exact name identity.
+Keep parametric constructor arguments and type-variable sorts, refinement
+binder flags, first-order lexical declaration signatures, uninterpreted
+contracts (lower polymorphism only, preserve refinements), and explicit
+reflected bodies. Type-level/Top/polymorphic lexical binders and higher-order
+variable functions contribute no new assumptions where the source omits
+them. No proof cache, validity, or automatic artifact trust is established.
+
+`qualifiers::extract_qualifier_atoms` extracts finite candidate atoms from
+variable/uninterpreted signatures, optional goal/term and set-valued unary
+measures at bound variables. Match source traversal (including ignored
+refinement abstractions, erased refinement arguments, existential types,
+recursive metrics and companions), split conjunctions, omit true and
+top-level Horns, and respect the cap. Membership templates match constructor
+and type-variable text the way the source does, but emit exact bound
+identities. The returned sequence represents a set, not a proof. Dedup
+ignores locations, normalizes signed zero and preserves first observed atom.
+The legacy Python application comparator ignores arity, yet hash includes
+all arguments. Native qualifier set keys retain full arity: malformed
+prefix/hash-collision equivalence is not a valid logical-atom contract.
+Source truncation ties with equal repr depend on set iteration; native
+retains insertion order for such ties. Unhashable holes and resource
+exhaustion are explicit, not empty candidate sets.
+
+The connected harness takes genuine lowered, bound programs using packaged
+Array/List libraries, builds source/native checker VCs, projects their
+lexical scope and extracts qualifier atoms. It also checks native array
+payloads at the actual bound Array result type. These are preparation
+results for the solver, **not acceptance or refutation**. SMT canonical
+scopes, per-call guarded contracts, specialization, reflection evaluation,
+SMT translation/validity and whole-constraint Horn assignment follow next.

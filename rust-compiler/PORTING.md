@@ -1218,3 +1218,67 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
 - Exact final corpus: **48,350 requests, zero mismatches** (2,681 added),
   all 131 native unit tests, all-target/all-feature build, fmt and Clippy
   with warnings denied passed. Independent Python source code unchanged.
+
+## Checkpoint 22 — native array payloads, entailment context and qualifiers
+
+- Core runtime payloads are now separate from first-order liquid scalars
+  (`CoreValue`), preserving existing scalar wire formats while adding
+  recursive typed array values. Legacy list equality differs from native
+  structural identity; exact top-level float bits and arbitrary-width
+  integers remain intact. Source scalar-only syntax and liquid APIs still
+  use the separate logical scalar representation. Explicit deferred
+  core-to-surface array lifting remains for synthesis/resugaring.
+- The actual native checker ports `_synth_array_literal`: well-formed Array
+  constructor with exactly one element type; recursively check every value
+  using its actual scalar class or the declared nested Array base; combine
+  all element obligations. Retain the source's exact Array_size signature
+  and declaration identity gate, newest qualifying uninterpreted binder,
+  and observed length only. No arbitrary content assumption or array
+  logical constant. Malformed scalar/array payload and unbound lookalike
+  constructors follow the source error path.
+- `entailment.rs` ports lexical VC projection before Horn/SMT, preserving
+  ordered scope and exact identity, parametric types, refinement binder
+  flag, explicit retained uninterpreted/first-order lexical contracts, and
+  reflected declarations. No inferred trust or validity.
+- `qualifiers.rs` ports source finite atom extraction, conjunct filtering,
+  type/term traversal and unary set-valued measure membership templates,
+  stable dedup and truncation. Candidate atoms are not facts. Legacy
+  malformed prefix/hash interactions and equal-repr cap ties are explicitly
+  documented in PARITY; native resource limits/unhashable holes return errors.
+- Added 2,398 typed checker/projection requests, 2,028 qualifier requests,
+  441 runtime-array AST comparisons and 24 actual connected source
+  programs. 23 reach projected VCs (28 selected definitions) and one
+  rejects during elaboration; five real bound Array result types exercise
+  fifteen candidate array payloads. Real Array contexts contain 194
+  distinct qualifier atoms and the List context 21. Native connected
+  programs ran with Python absent from PATH; outputs compare VC structure
+  and atoms, not validity. Five additional Rust unit tests (136 total).
+- Next: canonical SMT scope flattening with scoped collision-only alpha
+  renaming and shared-sibling freshness, declaration curried formals, actual
+  per-call guarded return contracts and specialization; guarded reflection
+  versus bounded PLE, concrete carrier sorts/arrays/sets/datatypes and SMT
+  validity. Then whole-constraint Horn assignment before splitting and
+  native entailment integration (including deferred recursor branch
+  reachability). Keep actual compiler precondition checks before reduction,
+  proofs and checked imports separate from solver proof state. No fake
+  valid answer for unknown/unsupported/timeouts. Preserve source contexts
+  and proof-status distinctions, not only boolean success.
+- Focused Python baseline: 33 passed (native array literal typing,
+  qualifiers, array refinement contracts), including actual solver-side
+  negatives in the source implementation. Native all-target/all-feature
+  build, 136 unit tests, fmt and Clippy passed. Full differential validation
+  and repository pre-commit results below.
+- Full differential gate: **53,241 requests, zero mismatches** (4,891
+  added), exit 0 in 4m45.688s. All three native grammar/Unicode generation
+  checks and repository pre-commit passed. Previous-head Rust and Docs CI
+  passed; Python application CI failed separately. No Python product
+  code or dependency modification.
+- Runtime gate from the frozen source: preserve the 35-element once-only,
+  left-to-right array trace across the 32-element chunk boundary in
+  `tests/array_constructors_test.py` (adapt Python FFI test helpers to native
+  hooks), and the 31/32/33 and 63/64/65 size controls. At solver integration
+  compare actual raw-array verdicts, including wrong length and mixed
+  nested values. Explicitly distinguish SAT counterexample from unknown
+  with reason (inject deterministic unknown for the test rather than a
+  fragile tiny wall-time limit), and session validity cache from TDSyn's
+  retryable uncertain-candidate cache. Neither uncertainty is a proof.

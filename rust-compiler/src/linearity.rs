@@ -602,7 +602,7 @@ pub fn check_linearity(term: &Term, context: Option<&TypingContext>) -> Result<V
 mod tests {
     use super::*;
     use crate::{
-        ast::{Literal, default_location},
+        ast::default_location,
         bindings::{Binder, BinderData, SharedName},
         core_typing::TypingContext,
     };
@@ -617,7 +617,7 @@ mod tests {
     }
     fn integer() -> Term {
         term(TermNode::Literal {
-            literal: Literal::Int(crate::ast::DecimalInt(0.into())),
+            literal: crate::ast::CoreValue::Int(crate::ast::DecimalInt(0.into())),
             ty: Type::builtin("Int"),
         })
     }
@@ -660,7 +660,7 @@ mod tests {
         let no = let_(
             &x,
             term(TermNode::Literal {
-                literal: Literal::Bool(true),
+                literal: crate::ast::CoreValue::Bool(true),
                 ty: Type::builtin("Bool"),
             }),
             shared,

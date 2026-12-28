@@ -93,3 +93,7 @@ pub mod qtt_usage;
 pub mod ownership_facts;
 
 pub mod linearity;
+
+pub mod entailment;
+
+pub mod qualifiers;

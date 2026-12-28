@@ -535,7 +535,17 @@ impl Liquefier<'_> {
                 if name.id() != &0.into() {
                     return Err(CoreLiquidError::UnableToLiquefy);
                 }
-                let literal = checked_literal(name.pretty(), literal)?;
+                let literal = if name.pretty() == "Unit" {
+                    crate::ast::Literal::Unit
+                } else {
+                    checked_literal(
+                        name.pretty(),
+                        &literal.scalar().ok_or_else(|| match name.pretty() {
+                            "Int" | "Float" | "Bool" | "String" => CoreLiquidError::Assertion,
+                            _ => CoreLiquidError::UnableToLiquefy,
+                        })?,
+                    )?
+                };
                 LiquidNode::Literal { literal }
             }
             Var { name } => LiquidNode::Var { name: name.clone() },

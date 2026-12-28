@@ -1,8 +1,11 @@
 //! Native bidirectional construction of core typing obligations. The
-//! supported rules return VCs, not proof results. Unported rules are explicit
-//! errors, particularly recursive declarations and recursor motives.
+//! supported rules return VCs, not proof results. Solver-dependent auxiliary
+//! recursor reachability remains explicitly deferred until native entailment.
 use crate::{
-    ast::{Liquid, LiquidNode, Literal, Term, TermNode, Type, TypeNode, default_location},
+    ast::{
+        CoreValue, DecimalInt, Liquid, LiquidNode, Literal, Term, TermNode, Type, TypeNode,
+        default_location,
+    },
     bindings::BinderData,
     core_liquid::{self, substitute_vartype},
     core_reflection::{self, Reflected},
@@ -651,6 +654,84 @@ impl Checker<'_> {
         }
         Ok((conjoin(conjoin(c1, c2), metric), t2))
     }
+    /// Native solver values are observations, not casts: check every
+    /// element, and assert only an actual length via the matching declaration.
+    fn synth_array_literal(
+        &mut self,
+        ctx: &TypingContext,
+        term: &Term,
+        value: &CoreValue,
+        ty: &Type,
+        depth: usize,
+    ) -> Result<Inferred> {
+        if depth > 512 {
+            return Err(TypingError::ResourceLimit.into());
+        }
+        let (CoreValue::Array(values), TypeNode::Constructor { name, args, .. }) =
+            (value, &*ty.node)
+        else {
+            return Err(CheckError::Subtyping);
+        };
+        let [element] = args.as_slice() else {
+            return Err(CheckError::Subtyping);
+        };
+        if !wellformed(ctx, ty, &Kind::Star, self.fresh)? {
+            return Err(CheckError::Subtyping);
+        }
+        let base = element.base();
+        let mut c = Constraint::truth(true);
+        for value in values {
+            let actual = match value {
+                CoreValue::Bool(_) => Type::builtin("Bool"),
+                CoreValue::Int(_) => Type::builtin("Int"),
+                CoreValue::Float(_) => Type::builtin("Float"),
+                CoreValue::String(_) => Type::builtin("String"),
+                CoreValue::Array(_) if matches!(&*base.node, TypeNode::Constructor {name,..} if name.pretty() == "Array") => {
+                    base.clone()
+                }
+                _ => return Err(CheckError::Subtyping),
+            };
+            let element_term = Term::new(
+                TermNode::Literal {
+                    literal: value.clone(),
+                    ty: actual,
+                },
+                term.loc.clone(),
+            );
+            c = conjoin(c, self.check_at(ctx, &element_term, element, depth + 1)?.0);
+        }
+        let binder = Name::new("array_literal", self.fresh.fresh());
+        for declaration in ctx.scope.entries().into_iter().rev() {
+            let decl_name = declaration.name().value();
+            if decl_name.pretty() != "Array_size" {
+                continue;
+            }
+            let BinderData::Uninterpreted(signature) = declaration.data() else {
+                continue;
+            };
+            let mut signature = &signature;
+            while let TypeNode::Polymorphism { body, .. } = &*signature.node {
+                signature = body;
+            }
+            if let TypeNode::Abstraction {
+                var_type, result, ..
+            } = &*signature.node
+                && matches!(&*var_type.node, TypeNode::Constructor {name: domain,..} if domain == name)
+                && result.source_eq(&Type::builtin("Int"))
+            {
+                let length = app(decl_name, vec![Liquid::variable(binder.clone())]);
+                let pred = app(
+                    Name::new("==", 0),
+                    vec![
+                        length,
+                        Liquid::literal(Literal::Int(DecimalInt(values.len().into()))),
+                    ],
+                );
+                return Ok((c, refined(binder, ty.clone(), pred)));
+            }
+        }
+        Ok((c, ty.clone()))
+    }
     pub fn synth(&mut self, ctx: &TypingContext, t: &Term) -> Result<Inferred> {
         self.synth_at(ctx, t, 0)
     }
@@ -671,11 +752,15 @@ impl Checker<'_> {
                 };
                 let l = match (name.pretty(), literal) {
                     ("Unit", _) => Literal::Unit,
-                    ("Bool", Literal::Bool(_))
-                    | ("Int", Literal::Int(_))
-                    | ("Float", Literal::Float(_))
-                    | ("String", Literal::String(_)) => literal.clone(),
-                    ("Array", _) => return Err(CheckError::Deferred("array literal values")),
+                    ("Bool", CoreValue::Bool(_))
+                    | ("Int", CoreValue::Int(_))
+                    | ("Float", CoreValue::Float(_))
+                    | ("String", CoreValue::String(_)) => {
+                        literal.scalar().ok_or(TypingError::Assertion)?
+                    }
+                    ("Array", _) => {
+                        return self.synth_array_literal(ctx, t, literal, ty, depth + 1);
+                    }
                     _ => return Err(TypingError::Assertion.into()),
                 };
                 Ok((yes(), ct::prim_literal(l, self.fresh)))
@@ -1215,7 +1300,7 @@ mod tests {
     }
     fn val(n: i64) -> Term {
         term(TermNode::Literal {
-            literal: Literal::Int(DecimalInt(n.into())),
+            literal: crate::ast::CoreValue::Int(DecimalInt(n.into())),
             ty: Type::builtin("Int"),
         })
     }
@@ -1325,5 +1410,92 @@ mod tests {
                 .check(&ctx, &rec, &i)
                 .is_ok()
         );
+    }
+}
+
+#[cfg(test)]
+mod array_tests {
+    use super::*;
+    use crate::{
+        bindings::{Binder, SharedName},
+        core_typing::abstraction,
+    };
+    fn array(name: &Name, element: Type) -> Type {
+        Type::new(
+            TypeNode::Constructor {
+                name: name.clone(),
+                args: vec![element],
+                refinements: vec![],
+            },
+            default_location(),
+        )
+    }
+    fn setup() -> (TypingContext, Name, Name) {
+        let name = Name::new("Array", 80);
+        let a = Name::new("a", 40);
+        let size = Name::new("Array_size", 88);
+        let ctx = TypingContext::new(vec![Binder::new(
+            SharedName::new(name.clone()),
+            BinderData::TypeConstructor {
+                args: vec![SharedName::new(a)],
+                rforalls: vec![],
+                linear: true,
+                arg_kinds: vec![Kind::Star],
+                is_typeclass: false,
+            },
+        )])
+        .with_binding(
+            size.clone(),
+            BinderData::Uninterpreted(abstraction(
+                Name::new("x", 41),
+                array(&name, Type::builtin("Int")),
+                Type::builtin("Int"),
+            )),
+        );
+        (ctx, name, size)
+    }
+    fn lit(values: Vec<CoreValue>, ty: Type) -> Term {
+        Term::new(
+            TermNode::Literal {
+                literal: CoreValue::Array(values),
+                ty,
+            },
+            default_location(),
+        )
+    }
+    #[test]
+    fn native_array_lengths_are_scoped_and_elements_checked() {
+        let (ctx, arr, size) = setup();
+        let ty = array(&arr, Type::builtin("Int"));
+        let registry = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut checker = Checker::new(&mut fresh, &registry);
+        let one = CoreValue::Int(DecimalInt(1.into()));
+        let term = lit(vec![one.clone(), one], ty.clone());
+        let (_, inferred) = checker.synth(&ctx, &term).unwrap();
+        assert!(
+            matches!(&*inferred.node,TypeNode::Refined{refinement,..} if refinement.free_vars().contains(&size))
+        );
+        assert!(core_liquid::liquefy(&term, &registry).unwrap().is_none());
+        let wrong = lit(vec![CoreValue::Bool(true)], ty.clone());
+        assert!(matches!(
+            checker.synth(&ctx, &wrong),
+            Err(CheckError::Subtyping)
+        ));
+        let nested = array(&arr, ty);
+        let invalid = lit(vec![CoreValue::Array(vec![CoreValue::Bool(true)])], nested);
+        assert!(matches!(
+            checker.synth(&ctx, &invalid),
+            Err(CheckError::Subtyping)
+        ));
+    }
+    #[test]
+    fn native_list_numeric_equality_is_not_structural_identity() {
+        let (_, arr, _) = setup();
+        let ty = array(&arr, Type::builtin("Int"));
+        let a = lit(vec![CoreValue::Int(DecimalInt(1.into()))], ty.clone());
+        let b = lit(vec![CoreValue::Bool(true)], ty);
+        assert!(a.source_eq(&b));
+        assert_ne!(a, b);
     }
 }

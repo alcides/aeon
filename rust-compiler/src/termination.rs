@@ -776,7 +776,7 @@ mod tests {
     fn number(i: i64) -> Term {
         Term::new(
             TermNode::Literal {
-                literal: Literal::Int(DecimalInt(i.into())),
+                literal: crate::ast::CoreValue::Int(DecimalInt(i.into())),
                 ty: Type::builtin("Int"),
             },
             default_location(),
