@@ -3774,3 +3774,64 @@ Next: exact selected collective helper and function-binding inlining
 with recursive pipeline rejection, shared scalar lets, scalar-result
 reduction composition/Unit/discard, more providers/backends, synthesis
 and public LSP/CLI.
+
+## Checkpoint 55 — inline exact selected NDArray helpers before scheduling
+
+- **Source correspondence:** `aeon/llvm/array_plan.py::normalize`,
+  `has_collective`, and `tests/cuda_array_pipeline_test.py::test_composition_through_helper_and_branch`.
+  `llvm_cpu/schedule.rs` resolves fully applied selected definitions by
+  exact linked identity, not pretty spelling. A callee must have a supported
+  collective outside its callback lambdas, concrete matching result and
+  argument representations, and a single runtime occurrence of each array
+  formal. Scalar arguments in this slice are only typed variables or
+  literals, not computed expressions; ordinary scalar callback calls remain
+  ordinary machine calls.
+- Simultaneous bounded substitution retains concrete type instantiations and
+  omits eliminated refinement wrappers. It rejects formal/caller binder
+  collisions in raw core, checks linear consumption and exact argument
+  arity/result, and detects recursive collective expansion through the
+  active callee stack. The normalized array tree reuses existing fusion,
+  branch and descriptor paths. A single-stage inlined helper receives a
+  schedule even when no other stage is needed, preserving the public
+  selected definition's original arity. Existing direct entries remain
+  unchanged. No helper interpreter or Python execution is introduced.
+- **Characterization:** 34 additional independently checked programs
+  compare actual source and native machine execution. These cover rank
+  1–3, zero extents, scalar literal and variable capture, helper→map fusion,
+  nested argument fusion, taken-only helper invocation, map→scan and
+  scan→filter→map, and nested exact selected collective definitions.
+  Separate raw reference/native witnesses verify one launch for direct
+  helper, two versus one launch for a fused helper conditional followed
+  by scan, same owner and exact managed-storage version delta.
+  Native negative controls reject wrong same-spelling identity, partial
+  application and recursive collective body; an installed CLI program
+  exercises a fused selected helper.
+- **Boundaries:** local function-value binding/anonymous callee substitution,
+  computed scalar actuals (source substitutes them rather than narrowing
+  through a call ABI), helpers consuming an array formal in multiple
+  syntactic branch positions, whole shared scalar lets, unsupported
+  collectives, scalar-result reductions and Unit/discard remain future
+  work. No change to source Python production code; no GPU, synthesis,
+  LSP or full product parity claim.
+
+Prior exact CI: checkpoint 54 Docs workflow 52632353379 passed. Python
+application 52632353366 full-suite job 162873658702: 32 failed/7,551
+passed/302 skipped (31 pre-existing cvc5 API incompatibilities and one
+removed scikit-learn classifier); optional RL_MCTS job 162873659302
+failed one cvc5 test (42 passed). All other observed jobs passed.
+Rust workflow 52632353367 passed.
+
+Final validation: **66,881 independent requests, zero mismatches**
+(66,847 previous full corpus plus 34 checked-source selected-helper
+programs). 284 PATH-absent checked NDArray machine comparisons passed;
+separate raw source and native helper/owner/version/launch witnesses
+passed. 251 Rust tests with LLVM required; 43 focused original Python
+CPU pipeline tests (54 deselected, six warnings). Installed CLI 51 exact
+source comparisons and 51 native-only successes, one contract, three
+each unsupported/resource/library guards. All-target/all-feature build,
+fmt, Clippy -D warnings, three generator checks and precommit pass.
+Actual LLVM 19.1.7 vs source 22.1.0.
+Next: scoped local function-value binding/direct collective callee
+normalization, computed scalar actuals, shared scalar lets, scalar-result
+reduction composition/Unit/discard, wider providers/backends, synthesis
+and public LSP/CLI.

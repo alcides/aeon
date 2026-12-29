@@ -2753,3 +2753,38 @@ generator checks and precommit pass. LLVM 19.1.7 vs source 22.1.0.
 Prior exact Rust and Docs CI passed; Python application failures
 remain separately documented in PORTING.md, including the isolated
 synthesis budget-exhaustion control which passed locally.
+
+### Checkpoint 55: selected collective helper normalization
+
+Source planner normalization substitutes a fully applied selected function's
+body before scheduling if the callee contains a collective outside callback
+lambdas. This is not the ordinary machine call ABI. For the concrete
+array-result subset, match the exact linked target, check argument
+representations, require single runtime use per owned array formal and
+permit only variable/literal scalar actuals. Preserve checked concrete type
+applications; drop eliminated refinement wrappers; reject raw binder
+collisions and bound traversal, expansion and stage counts. A recursive
+collective pipeline is not accepted. The existing normalized array tree
+then schedules real LLVM stages with source fusion, branch selection and
+owner/version semantics, including a one-stage helper plan.
+
+The additional 34 checked source examples distinguish inlined helper
+invocation from separate nested launches, including ranks 1–3 and empty
+extents, fused nested helper maps, conditional helper arms, scan and
+filter composition. Raw actual source and native execution witnesses
+compare the owner, managed storage publication/version and machine-call
+count (one-stage helper and selected-arm fused map→scan). Negative raw
+native controls reject a wrong exact identity, partial application and
+recursive collective expansion. Local function-valued bindings, computed
+scalar arguments, multiple syntactic occurrences of an owned array
+formal, shared scalar lets, scalar-result reduction/Unit, GPU,
+synthesis and public CLI/LSP equivalence remain distinct unfinished slices.
+
+Final validation: **66,881 independent requests, zero mismatches**,
+284 PATH-absent actual checked NDArray CPU comparisons including 34 new
+helper cases, 251 Rust tests with LLVM required, 43 focused original CPU
+tests, 51 exact installed CLI source comparisons and 51 native-only
+successes (plus one contract and three each unsupported/resource/library
+guards). All-target/all-feature build, fmt, Clippy, generator checks and
+precommit pass. Prior exact Rust/Docs CI passed; Python baseline
+dependency failures remain documented in PORTING.md.

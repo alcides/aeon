@@ -132,13 +132,18 @@ def reference_elementwise_owner_witness():
     from aeon.utils.name import Name
     import llvmlite.binding as llvm
 
-    def compile_plan(backend, body, types, result):
+    def compile_plan(backend, body, types, result, helpers=()):
         # Exercise the actual source planner and CPU execution engine;
         # avoid importing the repository's non-installed tests package.
         backend.generator = CPULLVMIRGenerator()
-        node = backend.lowerer.lower(parse_term(body), expected_type=LLVMFunctionType(types, result))
+        node = backend.lowerer.lower(
+            parse_term(body),
+            expected_type=LLVMFunctionType(types, result),
+            type_env={h.name: h.type for h in helpers},
+            env={h.name: h for h in helpers},
+        )
         node.name = Name("native_plan_witness", 0)
-        definitions, plans = build_plans([node])
+        definitions, plans = build_plans([*helpers, node])
         code = backend.generator.generate_ir(definitions)
         llvm.parse_assembly(code).verify()
         pipeline = MultiBackendPipeline()
@@ -374,6 +379,33 @@ def reference_elementwise_owner_witness():
     before = calls
     assert run(a, False) is a and calls == before and list(a.data) == [2] * 3
     assert run(a, True) is a and calls == before + 1 and list(a.data) == [12] * 3
+    # Exact selected helper is substituted before fusion and branching.
+    helper = backend.lowerer.lower(
+        parse_term("fun a => fun bias => NDArray_map a (fun x => x+bias)"),
+        expected_type=LLVMFunctionType([one, LLVMInt], one),
+    )
+    helper.name = Name("helper", 0)
+    run, _, plan = compile_plan(backend, "fun a => helper a 3", [one], one, [helper])
+    assert len(plan.steps) == 1
+    a = NDArray(ManagedArray([2] * 4), (4,))
+    before, version = calls, a._storage.version
+    assert run(a) is a and list(a.data) == [5] * 4
+    assert calls == before + 1 and a._storage.version - version == 1
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun choose => NDArray_scan (if choose then "
+        "NDArray_map (helper a 3) (fun x => x*2) else a) (fun x => fun y => x+y) 0",
+        [one, LLVMBool],
+        one,
+        [helper],
+    )
+    assert len(plan.steps) == 2 and isinstance(plan.steps[0], Branch)
+    assert len(plan.steps[0].yes) == 1 and not plan.steps[0].no
+    for choose, expected, launches in [(True, [8, 18, 30, 44], 2), (False, [1, 3, 6, 10], 1)]:
+        a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+        before, version = calls, a._storage.version
+        assert run(a, choose) is a and list(a.data) == expected
+        assert calls == before + launches and a._storage.version - version == launches
     backend.executor.execute = execute
     # Inclusive and exclusive scans each reuse the original owner.
     for exclusive in (False, True):

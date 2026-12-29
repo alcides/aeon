@@ -202,6 +202,109 @@ fn used(
     Some(())
 }
 
+/// The source planner inlines a selected exact callee only when its
+/// body contains a collective outside a function-valued callback.
+fn contains_collective(
+    t: &Term,
+    ops: &HashMap<Name, arrays::ArrayOp>,
+    budget: &mut usize,
+    depth: usize,
+) -> Option<bool> {
+    *budget = budget.checked_sub(1)?;
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    if application(t, ops).is_some() {
+        return Some(true);
+    }
+    let children = match &*peel(t).ok()?.node {
+        TermNode::Application { fun, arg } => vec![fun, arg],
+        TermNode::Let {
+            var_value, body, ..
+        } => vec![var_value, body],
+        TermNode::If {
+            cond,
+            then,
+            otherwise,
+        } => vec![cond, then, otherwise],
+        TermNode::Abstraction { .. } | TermNode::Var { .. } | TermNode::Literal { .. } => vec![],
+        _ => return None,
+    };
+    for child in children {
+        if contains_collective(child, ops, budget, depth + 1)? {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Simultaneous substitution through the runtime term, retaining checked
+/// concrete type instantiations and dropping eliminated refinement facts.
+/// Checked linked names are globally distinct. Reject collisions in raw
+/// core instead of capturing a caller variable or shadowing a formal.
+fn instantiate(
+    t: &Term,
+    bindings: &HashMap<Name, Term>,
+    counts: &mut HashMap<Name, usize>,
+    caller: &HashMap<Name, Ref>,
+    budget: &mut usize,
+    depth: usize,
+) -> Option<Term> {
+    *budget = budget.checked_sub(1)?;
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    let binder = |name: &Name| !bindings.contains_key(name) && !caller.contains_key(name);
+    let mut go = |t: &Term| instantiate(t, bindings, counts, caller, budget, depth + 1);
+    let node = match &*t.node {
+        TermNode::Var { name } => {
+            if let Some(value) = bindings.get(name) {
+                *counts.entry(name.clone()).or_default() += 1;
+                return Some(value.clone());
+            }
+            return Some(t.clone());
+        }
+        TermNode::Literal { .. } => return Some(t.clone()),
+        TermNode::Application { fun, arg } => TermNode::Application {
+            fun: go(fun)?,
+            arg: go(arg)?,
+        },
+        TermNode::Abstraction { var_name, body } if binder(var_name) => TermNode::Abstraction {
+            var_name: var_name.clone(),
+            body: go(body)?,
+        },
+        TermNode::Let {
+            var_name,
+            var_value,
+            body,
+            multiplicity,
+        } if binder(var_name) => TermNode::Let {
+            var_name: var_name.clone(),
+            var_value: go(var_value)?,
+            body: go(body)?,
+            multiplicity: *multiplicity,
+        },
+        TermNode::If {
+            cond,
+            then,
+            otherwise,
+        } => TermNode::If {
+            cond: go(cond)?,
+            then: go(then)?,
+            otherwise: go(otherwise)?,
+        },
+        TermNode::TypeApplication { body, ty } => TermNode::TypeApplication {
+            body: go(body)?,
+            ty: ty.clone(),
+        },
+        TermNode::Annotation { expr: body, .. } | TermNode::RefinementApplication { body, .. } => {
+            return go(body);
+        }
+        _ => return None,
+    };
+    Some(Term::new(node, t.loc.clone()))
+}
+
 /// A normalized expression tree contains only arrays and exact checked
 /// collective applications; other operands retain their original scalar
 /// terms. Each substituted array binding is consumed once. Unlike eager
@@ -214,6 +317,9 @@ struct ArrayExpr {
 struct Normalizer<'a> {
     ops: &'a HashMap<Name, arrays::ArrayOp>,
     params: &'a HashMap<Name, Ref>,
+    definitions: &'a [Definition],
+    stack: Vec<Name>,
+    inlined: bool,
     aliases: HashMap<Name, Option<ArrayExpr>>,
     budget: usize,
 }
@@ -239,6 +345,88 @@ impl Normalizer<'_> {
         let mut refs = vec![];
         used(t, &scope, &mut vec![], &mut refs, &mut self.budget, 0)?;
         refs.is_empty().then(|| t.clone())
+    }
+
+    fn inline_helper(&mut self, t: &Term, depth: usize) -> Option<ArrayExpr> {
+        let mut head = peel(t).ok()?;
+        let mut args = vec![];
+        while let TermNode::Application { fun, arg } = &*head.node {
+            if args.len() >= MAX_ARGS {
+                return None;
+            }
+            args.push(arg);
+            head = peel(fun).ok()?;
+        }
+        let TermNode::Var { name } = &*head.node else {
+            return None;
+        };
+        let d = self.definitions.iter().find(|d| d.name == *name)?;
+        if self.stack.contains(name)
+            || self.params.contains_key(name)
+            || self.aliases.contains_key(name)
+            || !matches!(d.sig.result, Scalar::NDArray(..))
+            || d.params.len() != args.len()
+            || !contains_collective(&d.body, self.ops, &mut self.budget, 0)?
+        {
+            return None;
+        }
+        // Only concrete, exact arity calls with pure scalar leaves are
+        // supported here. Source substitutes computed scalar arguments
+        // into callbacks rather than preserving an ordinary call ABI;
+        // that separate evaluation-order slice is not guessed.
+        args.reverse();
+        let mut bindings = HashMap::new();
+        for ((param, ty), arg) in d.params.iter().zip(&d.sig.args).zip(args) {
+            let value = if matches!(ty, Scalar::NDArray(..)) {
+                let value = self.normalize(arg, depth + 1)?;
+                if value.ty != *ty {
+                    return None;
+                }
+                value.term
+            } else if scalar(*ty) {
+                let arg = self.scalar_term(arg)?;
+                let leaf = peel(&arg).ok()?;
+                let actual = match &*leaf.node {
+                    TermNode::Var { name } => self.params.get(name)?.ty,
+                    TermNode::Literal { ty, .. } => Scalar::of(ty).ok()?,
+                    _ => return None,
+                };
+                if actual != *ty {
+                    return None;
+                }
+                leaf.clone()
+            } else {
+                return None;
+            };
+            if bindings.insert(param.clone(), value).is_some() {
+                return None;
+            }
+        }
+        let mut counts = HashMap::new();
+        let body = instantiate(
+            &d.body,
+            &bindings,
+            &mut counts,
+            self.params,
+            &mut self.budget,
+            0,
+        )?;
+        if d.params
+            .iter()
+            .zip(&d.sig.args)
+            .any(|(p, ty)| matches!(ty, Scalar::NDArray(..)) && counts.get(p) != Some(&1))
+        {
+            return None;
+        }
+        self.stack.push(name.clone());
+        let result = self.normalize(&body, depth + 1);
+        self.stack.pop();
+        let result = result?;
+        if result.ty != d.sig.result {
+            return None;
+        }
+        self.inlined = true;
+        Some(result)
     }
 
     fn normalize(&mut self, t: &Term, depth: usize) -> Option<ArrayExpr> {
@@ -309,7 +497,9 @@ impl Normalizer<'_> {
             }
             _ => (),
         }
-        let a = application(t, self.ops)?;
+        let Some(a) = application(t, self.ops) else {
+            return self.inline_helper(t, depth);
+        };
         let source = self.normalize(a.args[0], depth + 1)?;
         let (expected, output, rank_index) = match a.op {
             Op::Map => (3, 1, 2),
@@ -679,6 +869,9 @@ pub(super) fn expand(
         let mut normalizer = Normalizer {
             ops,
             params: &builder.scope,
+            definitions: defs,
+            stack: vec![d.name.clone()],
+            inlined: false,
             aliases: HashMap::new(),
             budget: MAX_NODES,
         };
@@ -688,12 +881,13 @@ pub(super) fn expand(
         if normalized.ty != d.sig.result {
             continue;
         }
+        let inlined = normalizer.inlined;
         let Some(result) = builder.lower(&normalized.term, 0) else {
             continue;
         };
         if result.ty != d.sig.result
             || builder.stages.is_empty()
-            || (builder.stages.len() < 2 && builder.branches == 0)
+            || (builder.stages.len() < 2 && builder.branches == 0 && !inlined)
         {
             continue;
         }
@@ -800,6 +994,162 @@ mod tests {
             facts: vec![],
             result_fact: None,
         }
+    }
+
+    #[test]
+    fn exact_collective_helper_inlines_into_taken_branch_and_fuses() {
+        let map = Name::new("NDArray_map", 1);
+        let scan = Name::new("NDArray_scan", 2);
+        let a = Name::new("a", 3);
+        let b = Name::new("a", 4);
+        let x = Name::new("x", 5);
+        let y = Name::new("y", 6);
+        let bias = Name::new("bias", 7);
+        let gate = Name::new("gate", 8);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let ops = HashMap::from([
+            (map.clone(), arrays::ArrayOp::ND(Op::Map)),
+            (scan.clone(), arrays::ArrayOp::ND(Op::Scan(false))),
+        ]);
+        let helper = definition(
+            "helper",
+            9,
+            vec![(b.clone(), ty), (bias.clone(), Scalar::I32)],
+            ty,
+            operation(
+                &map,
+                &["Int", "Int", "Rank1"],
+                vec![var(&b), lambda(&x, bin("+", var(&x), var(&bias)))],
+            ),
+        );
+        let single = definition(
+            "single",
+            10,
+            vec![(a.clone(), ty)],
+            ty,
+            app(app(var(&helper.name), var(&a)), int(3)),
+        );
+        let fused = operation(
+            &map,
+            &["Int", "Int", "Rank1"],
+            vec![single.body.clone(), lambda(&y, bin("*", var(&y), int(2)))],
+        );
+        let conditional = definition(
+            "conditional",
+            11,
+            vec![(a.clone(), ty), (gate.clone(), Scalar::Bool)],
+            ty,
+            operation(
+                &scan,
+                &["Int", "Rank1"],
+                vec![
+                    term(TermNode::If {
+                        cond: var(&gate),
+                        then: fused,
+                        otherwise: var(&a),
+                    }),
+                    lambda(&x, lambda(&y, bin("+", var(&x), var(&y)))),
+                    int(0),
+                ],
+            ),
+        );
+        let defs = [helper.clone(), single, conditional];
+        let expanded = expand(&defs, &ops).unwrap();
+        assert_eq!(expanded.schedules[&1].steps.len(), 1);
+        assert!(matches!(&expanded.schedules[&2].steps[..],
+            [Step::Branch { yes, no, .. }, Step::Launch { .. }] if yes.len() == 1 && no.is_empty()));
+        let program = match CpuProgram::compile(&defs, &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("actual helper schedule: {e}"),
+        };
+        for choose in [true, false] {
+            let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                [1, 2, 3, 4].into_iter().map(value).collect(),
+            )));
+            let a = NDArray::from_host(host.clone(), vec![4]).unwrap();
+            let calls = program.calls();
+            let result = program
+                .invoke(2, &[a.clone(), Rc::new(RuntimeValue::Bool(choose))])
+                .unwrap();
+            assert!(Rc::ptr_eq(&a, &result));
+            let (expected, launches) = if choose {
+                (vec![8, 18, 30, 44], 2)
+            } else {
+                (vec![1, 3, 6, 10], 1)
+            };
+            assert_eq!(cells(&a), expected);
+            assert_eq!(program.calls(), calls + launches);
+            let RuntimeValue::ManagedArray(host) = &*host else {
+                panic!()
+            };
+            assert_eq!(host.version(), launches as u64);
+        }
+        let a_value = NDArray::from_host(
+            Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(vec![
+                value(2);
+                4
+            ]))),
+            vec![4],
+        )
+        .unwrap();
+        let calls = program.calls();
+        assert!(Rc::ptr_eq(
+            &program.invoke(1, std::slice::from_ref(&a_value)).unwrap(),
+            &a_value
+        ));
+        assert_eq!(cells(&a_value), vec![5; 4]);
+        assert_eq!(program.calls(), calls + 1);
+
+        // A same-spelling unselected identity, a partially applied
+        // helper and recursive collective body are never scheduled.
+        let wrong = definition(
+            "wrong",
+            12,
+            vec![(a.clone(), ty)],
+            ty,
+            app(app(var(&Name::new("helper", 999)), var(&a)), int(3)),
+        );
+        assert!(
+            !expand(&[helper.clone(), wrong], &ops)
+                .unwrap()
+                .schedules
+                .contains_key(&1)
+        );
+        let partial = definition(
+            "partial",
+            13,
+            vec![(a.clone(), ty)],
+            ty,
+            app(var(&helper.name), var(&a)),
+        );
+        assert!(
+            !expand(&[helper.clone(), partial], &ops)
+                .unwrap()
+                .schedules
+                .contains_key(&1)
+        );
+        let mut recursive = helper.clone();
+        recursive.body = operation(
+            &map,
+            &["Int", "Int", "Rank1"],
+            vec![
+                app(app(var(&helper.name), var(&b)), var(&bias)),
+                lambda(&x, var(&x)),
+            ],
+        );
+        assert!(
+            expand(std::slice::from_ref(&recursive), &ops)
+                .unwrap()
+                .schedules
+                .is_empty()
+        );
+        assert!(CpuProgram::compile(&[recursive], &ops).is_err());
     }
 
     #[test]

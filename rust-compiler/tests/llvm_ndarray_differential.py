@@ -76,6 +76,7 @@ def corpus():
     yield from schedule_corpus()
     yield from normalized_schedule_corpus()
     yield from conditional_schedule_corpus()
+    yield from helper_schedule_corpus()
 
 
 def row_corpus():
@@ -421,3 +422,41 @@ def conditional_schedule_corpus():
             pre
             + f"@llvm\ndef conditional(1 a:(NDArray Int Rank1))(gate:Bool):(NDArray Bool Rank1):=if gate then NDArray.map a (fun x => x>2) else NDArray.map (NDArray.map a (fun x => x>2)) (fun x => !x); def main(u:Int):(Array Bool):=to_array (conditional (from_array #[1,2,3,4]) {gate});"
         )
+
+
+def helper_schedule_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for dims in [(4,), (0,), (2, 3), (2, 0), (2, 1, 3)]:
+        rank = len(dims)
+        ty = f"(NDArray Int Rank{rank})"
+        create = f"(full{rank} {' '.join(map(str, dims))} 7)"
+        helper = f"@llvm\ndef helper(1 a:{ty})(bias:Int):{ty}:=NDArray.map a (fun x => x+bias); "
+        for body, gate in [
+            ("helper a 3", "true"),
+            ("NDArray.map (helper a bias) (fun x => x*2)", "true"),
+            ("if gate then helper a bias else NDArray.map a (fun x => x-3)", "true"),
+            ("if gate then helper a bias else NDArray.map a (fun x => x-3)", "false"),
+            ("NDArray.scan (helper a bias) (fun x => fun y => x+y) 0", "true"),
+            ("helper (NDArray.map a (fun x => x*2)) bias", "true"),
+        ]:
+            yield request(
+                pre
+                + helper
+                + f"@llvm\ndef run(1 a:{ty})(bias:Int)(gate:Bool):{ty}:={body}; "
+                + f"def main(u:Int):(Array Int):=to_array (to_1d (run {create} 7 {gate}));"
+            )
+    one = "(NDArray Int Rank1)"
+    for bias in [1, 4, 9]:
+        yield request(
+            pre
+            + f"@llvm\ndef helper(1 a:{one})(bias:Int):{one}:=NDArray.filter (NDArray.scan a (fun x => fun y => x+y) 0) (fun x => x>bias); "
+            + f"@llvm\ndef run(1 a:{one})(bias:Int):{one}:=NDArray.map (helper a bias) (fun x => x*2); "
+            + f"def main(u:Int):(Array Int):=to_array (run (from_array #[1,2,3,4]) {bias});"
+        )
+    yield request(
+        pre
+        + f"@llvm\ndef helper(1 a:{one})(bias:Int):{one}:=NDArray.map a (fun x => x+bias); "
+        + f"@llvm\ndef twice(1 a:{one})(bias:Int):{one}:=NDArray.map (helper a bias) (fun x => x*2); "
+        + f"@llvm\ndef run(1 a:{one})(bias:Int):{one}:=NDArray.scan (twice a bias) (fun x => fun y => x+y) 0; "
+        + "def main(u:Int):(Array Int):=to_array (run (from_array #[1,2,3,4]) 7);"
+    )
