@@ -293,6 +293,7 @@ def main():
         smt_prepare_differential.connected_preconditions_corpus(),
         runtime_differential.corpus(),
         runtime_differential.array_corpus(),
+        runtime_differential.ndarray_corpus(),
         runtime_differential.scalar_native_corpus(),
         runtime_differential.contract_runtime_corpus(),
         llvm_cpu_differential.corpus(),

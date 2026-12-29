@@ -121,7 +121,7 @@ impl Evaluator<'_> {
             UnaryOp(u) => {
                 let v = self.scalar_expr(&u.operand, env, depth + 1, source)?;
                 if u.op == py::UnaryOp::Not {
-                    return Ok(boolean(!v.truth()));
+                    return Ok(boolean(!v.truth()?));
                 }
                 Ok(match v.number().ok_or(RuntimeError::TypeError)? {
                     HostNumber::Int(v) => int(if u.op == py::UnaryOp::USub { -v } else { v }),
@@ -209,8 +209,8 @@ impl Evaluator<'_> {
                 let mut last = unit();
                 for expr in &b.values {
                     last = self.scalar_expr(expr, env, depth + 1, source)?;
-                    if (b.op == py::BoolOp::And && !last.truth())
-                        || (b.op == py::BoolOp::Or && last.truth())
+                    if (b.op == py::BoolOp::And && !last.truth()?)
+                        || (b.op == py::BoolOp::Or && last.truth()?)
                     {
                         break;
                     }
@@ -230,7 +230,10 @@ impl Evaluator<'_> {
                         py::CmpOp::GtE => ">=",
                         _ => return Err(unsupported()),
                     };
-                    if !self.primitive(op, &[a, b.clone()], env, depth + 1)?.truth() {
+                    if !self
+                        .primitive(op, &[a, b.clone()], env, depth + 1)?
+                        .truth()?
+                    {
                         return Ok(boolean(false));
                     }
                     a = b;
@@ -240,7 +243,7 @@ impl Evaluator<'_> {
             IfExp(c) => {
                 let cond = self.scalar_expr(&c.test, env, depth + 1, source)?;
                 self.scalar_expr(
-                    if cond.truth() { &c.body } else { &c.orelse },
+                    if cond.truth()? { &c.body } else { &c.orelse },
                     env,
                     depth + 1,
                     source,

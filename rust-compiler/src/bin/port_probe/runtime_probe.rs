@@ -27,6 +27,22 @@ pub(super) fn wire(v: &RuntimeValue) -> Value {
         let items = items.borrow().iter().map(|x| wire(x)).collect::<Vec<_>>();
         return json!({"tag":"array","value":items});
     }
+    if let RuntimeValue::NDArray(a) = v {
+        return match a.snapshot_values() {
+            Some((shape, values)) => {
+                json!({"tag":"ndarray","shape":shape,"value":values.iter().map(|x| wire(x)).collect::<Vec<_>>()})
+            }
+            None => json!({"tag":"ndarray_consumed"}),
+        };
+    }
+    if let RuntimeValue::BorrowedBuffer(b) = v {
+        return match b.values() {
+            Ok(values) => {
+                json!({"tag":"borrowed_buffer","value":values.iter().map(|x| wire(x)).collect::<Vec<_>>()})
+            }
+            Err(_) => json!({"tag":"borrowed_expired"}),
+        };
+    }
     let (tag, items) = match v {
         RuntimeValue::Tuple(items) => ("tuple", items),
         RuntimeValue::Set(items) => ("set", items),

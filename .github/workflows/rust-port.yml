@@ -77,6 +77,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native Array runtime ABI (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/array_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native NDArray host storage (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/ndarray_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native scalar expressions and runtime contracts (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/contract_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native real LLVM scalar CPU JIT (Python absent from PATH)

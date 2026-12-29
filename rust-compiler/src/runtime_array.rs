@@ -41,7 +41,7 @@ fn tuple_at(v: &Value, i: usize) -> Result<Value> {
 // A forged/trusted native alias can bypass that discipline, so reject
 // a cyclic insertion explicitly rather than leak storage or recurse
 // without bound in the Rust representation.
-fn reject_cycle(target: &Value, proposed: &Value) -> Result<()> {
+pub(super) fn reject_cycle(target: &Value, proposed: &Value) -> Result<()> {
     let mut pending = vec![proposed.clone()];
     let mut visited = HashSet::new();
     let mut work = 1_000_000usize;
@@ -57,6 +57,8 @@ fn reject_cycle(target: &Value, proposed: &Value) -> Result<()> {
         }
         match &*v {
             RuntimeValue::Array(xs) => pending.extend(xs.borrow().iter().cloned()),
+            RuntimeValue::NDArray(a) => pending.extend(a.host_for_cycle()),
+            RuntimeValue::BorrowedBuffer(b) => pending.extend(b.host_for_cycle()),
             RuntimeValue::Tuple(xs) | RuntimeValue::Set(xs) => pending.extend(xs.iter().cloned()),
             _ => {}
         }
@@ -242,12 +244,12 @@ impl Evaluator<'_> {
                     };
                     match s {
                         "list(filter(f, arr))" => {
-                            if v.truth() {
+                            if v.truth()? {
                                 out.push(x);
                             }
                         }
                         "sum(1 for x in arr if f(x))" => {
-                            if v.truth() {
+                            if v.truth()? {
                                 n += 1;
                             }
                         }

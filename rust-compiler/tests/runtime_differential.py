@@ -20,6 +20,16 @@ from ast_differential import encode, decode, encode_literal, encode_location
 
 
 def wire(value):
+    from aeon.bindings.ndarray import BorrowedBuffer, NDArray
+
+    if isinstance(value, NDArray):
+        if not value._owned:
+            return {"tag": "ndarray_consumed"}
+        return {"tag": "ndarray", "shape": list(value.shape), "value": [wire(x) for x in value._read_data()]}
+    if isinstance(value, BorrowedBuffer):
+        if value._borrowed_storage is None:
+            return {"tag": "borrowed_expired"}
+        return {"tag": "borrowed_buffer", "value": [wire(x) for x in value]}
     if isinstance(value, tuple):
         return {"tag": "tuple", "value": [wire(x) for x in value]}
     if isinstance(value, set):
@@ -553,3 +563,229 @@ def contract_runtime_corpus():
     yield req(rfun("f", "(x:Float)->{v:Float | v / 2.0 > 0.0}", lam("x", v("x")), app("f", lit(-1.0))))
     # A recursive native call must tie the knot over the *wrapped* callee.
     yield req(rfun("f", "(x:{v:Int | v>=0})->Int", lam("x", native("f(-1)")), app("f", lit(1))), trace=True)
+
+
+def ndarray_corpus():
+    """Exact NDArray.ae host expressions evaluated by the frozen evaluator.
+    Deliberately raw cases exercise errors beyond checked linear source.
+    """
+
+    def native(text):
+        return app("native", lit(text))
+
+    def bindings(values, term):
+        for name, value in reversed(values):
+            term = let(name, value, term)
+        return term
+
+    def full(names):
+        return native(f"__import__('aeon.bindings.ndarray', fromlist=['full']).full(({names}), value)")
+
+    bridge = native("__import__('aeon.bindings.ndarray', fromlist=['from_array']).from_array(arr)")
+    for names, shapes in [
+        (["n"], [(0,), (1,), (5,), (-1,), (True,), (2**31,), (2**90,), (1.5,)]),
+        (["rows", "cols"], [(2, 3), (0, 3), (3, 0), (2**30, 4), (True, 1)]),
+        (["depth", "rows", "cols"], [(2, 2, 3), (2, 0, 3), (0, 2**31 - 1, 2**31 - 1), (2**30, 2**30, 16)]),
+    ]:
+        for shape in shapes:
+            code = full(", ".join(names) + ("," if len(names) == 1 else ""))
+            for val in (7, -0.0, False):
+                yield request(bindings([(n, lit(d)) for n, d in zip(names, shape)] + [("value", lit(val))], code))
+    for xs in ([], [1, 2, 3], [1, 2, 3, 4], ["é", "😀"]):
+        yield request(
+            bindings([("original", lit(xs)), ("arr", v("original")), ("arr", bridge)], native("arr.to_array()"))
+        )
+        yield request(
+            bindings([("arr", lit(xs)), ("arr", bridge), ("old", v("arr")), ("arr", native("arr.to_1d()"))], v("old"))
+        )
+        yield request(
+            bindings(
+                [
+                    ("arr", lit(xs)),
+                    ("arr", bridge),
+                    ("old", v("arr")),
+                    ("arr", native("arr.to_1d()")),
+                    ("arr", v("old")),
+                ],
+                native("arr.elements"),
+            )
+        )
+    for rows, cols in [(2, 2), (1, 4), (4, 1), (0, 4), (2, 3), (True, 4), (2**31, 0)]:
+        yield request(
+            bindings(
+                [
+                    ("arr", lit([0, 1, 2, 3])),
+                    ("arr", bridge),
+                    ("rows", lit(rows)),
+                    ("cols", lit(cols)),
+                    ("arr", native("arr.from_1d2(rows, cols)")),
+                ],
+                native("arr.to_1d()"),
+            )
+        )
+    for row, col in [(0, 0), (1, 2), (-1, 0), (0, -1), (2, 0), (0, 3), (False, 0), (0, 2**80)]:
+        for expr in ("arr.get(row, col)", "arr.set(row, col, value)"):
+            yield request(
+                bindings(
+                    [
+                        ("rows", lit(2)),
+                        ("cols", lit(3)),
+                        ("value", lit(7)),
+                        ("arr", full("rows, cols")),
+                        ("row", lit(row)),
+                        ("col", lit(col)),
+                        ("value", lit(42)),
+                    ],
+                    native(expr),
+                )
+            )
+    for axis in [-1, 0, 1, 2, 3, True, 2**80]:
+        yield request(
+            bindings(
+                [
+                    ("depth", lit(1)),
+                    ("rows", lit(2)),
+                    ("cols", lit(3)),
+                    ("value", lit(7)),
+                    ("arr", full("depth, rows, cols")),
+                    ("axis", lit(axis)),
+                ],
+                native("arr.dimension(axis)"),
+            )
+        )
+    # Alias witnesses: source list gets mutated across reshape and to_array.
+    yield request(
+        bindings(
+            [
+                ("original", lit([1, 2, 3, 4])),
+                ("arr", v("original")),
+                ("arr", bridge),
+                ("rows", lit(2)),
+                ("cols", lit(2)),
+                ("arr", native("arr.from_1d2(rows, cols)")),
+                ("row", lit(1)),
+                ("col", lit(0)),
+                ("value", lit(42)),
+                ("arr", native("arr.set(row, col, value)")),
+                ("arr", native("arr.to_1d()")),
+                ("arr", native("arr.to_array()")),
+                ("i", lit(0)),
+                ("x", lit(99)),
+                ("result", native("(arr.__setitem__(i, x), arr)[1]")),
+            ],
+            v("original"),
+        )
+    )
+    for xs in ([], [1, 2, 3], [0, -3, 5], [0.0, -0.0]):
+        for expr, callback in (
+            ("arr.map(f)", lam("x", app("+", v("x"), lit(1)))),
+            ("arr.filter(f)", lam("x", app(">", v("x"), lit(1)))),
+            ("arr.reduce(f, z)", lam("a", lam("x", app("-", v("a"), v("x"))))),
+            ("arr.scan(f, z)", lam("a", lam("x", app("-", v("a"), v("x"))))),
+            ("arr.scan(f, z, exclusive=True)", lam("a", lam("x", app("-", v("a"), v("x"))))),
+            ("arr.map(f)", lam("x", app("/", lit(1), lit(0)))),
+        ):
+            yield request(bindings([("arr", lit(xs)), ("arr", bridge), ("f", callback), ("z", lit(10))], native(expr)))
+        for ys in (xs, [4, 5]):
+            yield request(
+                bindings(
+                    [
+                        ("arr", lit(ys)),
+                        ("other", bridge),
+                        ("arr", lit(xs)),
+                        ("arr", bridge),
+                        ("f", lam("x", lam("y", app("-", v("x"), v("y"))))),
+                    ],
+                    native("arr.zipWith(other, f)"),
+                )
+            )
+    for steps in (0, 1, 2, 3, -1, True, 2**31):
+        # Actual callback reads the expiring view and writes into its destination.
+        callback = lam(
+            "step",
+            lam(
+                "xs",
+                lam(
+                    "arr",
+                    bindings(
+                        [("i", lit(0)), ("value", app("+", native("xs[i]"), lit(1)))], native("arr.set(i, value)")
+                    ),
+                ),
+            ),
+        )
+        yield request(
+            bindings(
+                [("arr", lit([1, 5])), ("arr", bridge), ("steps", lit(steps)), ("value", lit(0)), ("f", callback)],
+                native("arr.iterate(steps, value, f)"),
+            )
+        )
+    for callback in (
+        lam("step", lam("xs", lam("arr", v("xs")))),
+        lam("step", lam("xs", lam("arr", app("/", lit(1), lit(0))))),
+    ):
+        yield request(
+            bindings(
+                [("arr", lit([1, 2])), ("arr", bridge), ("steps", lit(1)), ("value", lit(0)), ("f", callback)],
+                native("arr.iterate(steps, value, f)"),
+            )
+        )
+    for value in (0, -0.0, 3, "text"):
+        yield request(
+            bindings([("arr", lit([0, 0])), ("arr", bridge), ("value", lit(value))], native("arr.fill(value)"))
+        )
+    yield request(
+        bindings(
+            [("arr", lit([1])), ("arr", bridge), ("old", v("arr")), ("discarded", native("arr.discard()"))], v("old")
+        )
+    )
+    yield request(
+        bindings([("arr", lit([1])), ("arr", bridge), ("discarded", native("arr.discard()"))], native("arr.discard()"))
+    )
+    for rows, cols in [(0, 3), (3, 0), (2, 3), (1, 4)]:
+        callback = lam(
+            "row_index", lam("arr", let("value", app("+", v("row_index"), lit(2)), native("arr.fill(value)")))
+        )
+        yield request(
+            bindings(
+                [
+                    ("rows", lit(rows)),
+                    ("cols", lit(cols)),
+                    ("value", lit(7)),
+                    ("arr", full("rows, cols")),
+                    ("f", callback),
+                ],
+                native("arr.map_rows(f)"),
+            )
+        )
+    for callback in (lam("i", lam("arr", native("arr.to_1d()"))), lam("i", lam("arr", lit(0)))):
+        yield request(
+            bindings(
+                [("rows", lit(2)), ("cols", lit(3)), ("value", lit(7)), ("arr", full("rows, cols")), ("f", callback)],
+                native("arr.map_rows(f)"),
+            )
+        )
+    for escaped_use in (native("xs[i]"), T.If(v("xs"), lit(1), lit(0))):
+        callback = lam(
+            "step",
+            lam(
+                "xs",
+                lam(
+                    "arr", bindings([("i", lit(0)), ("value", lam("dummy", escaped_use))], native("arr.set(i, value)"))
+                ),
+            ),
+        )
+        yield request(
+            bindings(
+                [
+                    ("arr", lit([1])),
+                    ("arr", bridge),
+                    ("steps", lit(1)),
+                    ("value", lit(0)),
+                    ("f", callback),
+                    ("arr", native("arr.iterate(steps, value, f)")),
+                    ("i", lit(0)),
+                    ("escaped", native("arr.get(i)")),
+                ],
+                app("escaped", lit(0)),
+            )
+        )

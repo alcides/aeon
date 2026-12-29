@@ -178,6 +178,41 @@ def main(u:Int):Unit:=print
             (),
             "19\n",
         ),
+        ("ndarray-reshape-example", (REPO / "examples/llvm/ndarray_reshape.ae").read_text(), (), "6\n"),
+        (
+            "ndarray-collectives",
+            """import Array;
+open NDArray
+def main (u:Int):Unit :=
+    let 1 arr := full2 2 3 2 in
+    let 1 arr := arr.map (fun x=>x+u) in
+    let 1 arr := arr.scan (fun a=>fun x=>a+x) 0 in
+    let total := arr.reduce (fun a=>fun x=>a+x) 0 in
+    let 1 flat := arr.to_1d in
+    let 1 packed := flat.filter (fun x=>x>6) in
+    let 1 values := packed.to_array in
+    let v := (Array.consume Array.sum) values in
+    print (total+v);
+""",
+            (),
+            "117\n",
+        ),
+        (
+            "ndarray-iterate",
+            """import Array;
+import ReadOnly;
+open NDArray
+def main (u:Int):Unit :=
+    let 1 arr := full1 2 3 in
+    let 1 arr := arr.iterate 3 0 (fun step => fun xs => fun output =>
+        NDArray.map output (fun x=>((ReadOnly.read xs 0)+1))) in
+    let n := arr.get1 0 in
+    let _ := arr.discard in
+    print n;
+""",
+            (),
+            "6\n",
+        ),
     ]
     for name, source, flags, output in programs:
         path = project / f"{name}.ae"

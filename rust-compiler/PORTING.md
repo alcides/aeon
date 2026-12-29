@@ -3061,3 +3061,49 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   (31 cvc5 API incompatibilities, one removed sklearn classifier);
   optional RL_MCTS job 162435743205 one cvc5 failure/42 passed.
   No source production changes; #746 remains separate.
+
+## 44. Native NDArray host storage and scoped iteration
+
+- **Native storage:** distinguish ordinary Array from a consuming
+  NDArray handle over the same list. Validate ranks 1–3, dimensions,
+  product, suffix strides (including zero axes), index and ownership
+  before access. Reshape transfers shared storage without copying;
+  Array bridge returns exact original owner. Invalid reshape retains
+  ownership. Runtime take matches original get semantics; set/fill
+  mutate underlying list, track versions, preserve equal elements and
+  positive-zero marker. Native allocation budget is explicit.
+- **Host operations:** exact NDArray.ae constructors, conversions,
+  dimension/count/get/take/set/fill/discard, map/filter/reduce/scans/
+  zipWith/map_rows, plus alternating two-buffer iterate and exact
+  ReadOnly.read. Curried native callbacks run without Python.
+  Iteration validates shape and destination storage identity, expires
+  the view even on error (including retained closure read/truth tests) and discards unused ownership. map_rows
+  commits earlier rows before a later callback failure; elementwise
+  operations publish after successful callbacks. Native guards reject
+  forged cyclic insertions. Arbitrary host Python and generic raw
+  alias side effects are not being added.
+- **Remaining:** ManagedArray and persistent ReadOnlyBuffer/snapshot,
+  reduce_axis (source returns ManagedArray), host-device storage
+  coherency, native CPU NDArray descriptors and real machine
+  execution, full collective normalization/plan and GPU, broader
+  providers, synthesis, LSP and packaging. No device or LLVM NDArray
+  parity claimed. Python remains authoritative.
+- **Validation:** **66,396 aggregate independent requests, zero
+  mismatches**; 149 exact independent direct core comparisons,
+  zero mismatches; PATH-absent smoke with source identity/version/
+  zero-stride/borrow-expiry witnesses outside denominator. 215 Rust
+  tests with real LLVM required, 27 focused source tests passed (six
+  warnings), three real checked-source CLI NDArray programs (6,
+  117 and 6 exact output respectively). Normal CLI 56 invocations
+  (48 exact, one error class, five guard, two cache); LLVM CLI 32
+  exact, one contract, three each unsupported/resource/library
+  guards; check 43 invocations (30 exact, three binder and three
+  assertion-message); artifact 46/14; runtime contract 40/40.
+  All-target/all-feature build, fmt, Clippy -D warnings, 13 prior
+  PATH-absent smoke suites, three generator checks and precommit
+  passed. Actual LLVM 19.1.7 vs source 22.1.0; native Z3 5.4.1.0.
+- **Prior exact CI:** checkpoint 43 Rust 52515644839 and Docs
+  52515644810 passed. Python application 52515644854 full-suite job
+  162472069196: 32 failed / 7,551 passed / 302 skipped, with 31
+  established cvc5 API incompatibilities and one sklearn-removed classifier; optional RL_MCTS 162472069152
+  one cvc5 failure / 42 passed. No source production changes.

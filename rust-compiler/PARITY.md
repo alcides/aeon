@@ -2259,3 +2259,66 @@ guards. Normal CLI 53/52; check 43 invocations, contract
 all-feature build, fmt, Clippy -D warnings, twelve prior native
 PATH-absent smokes, three generator checks and precommit pass. Actual
 LLVM 19.1.7 vs source 22.1.0; native Z3 5.4.1.0.
+
+### Native host NDArray ownership and operations (checkpoint 44)
+
+Implemented the exact bundled NDArray host ABI for ordinary list-backed
+storage. The native runtime now distinguishes an NDArray owner from the
+original Array. Reshape consumes only the handle, transfers the same
+shared storage, and never copies its elements. Returning to rank-one
+Array exposes the original list object. Invalid shape/rank/element
+count fails before ownership transfer; consumed owners fail subsequent
+operations. Dimensions are non-Bool non-negative signed-32-bit Ints;
+product is checked without overflowing, even with zero axes and a
+large suffix stride. The bounded Rust runtime refuses actual allocations
+over 100,000 elements separately from invalid shapes. Checked row-major
+indexing, dimension/count, get/take (the source runtime does not
+invalidate take), set, fill and discard are supported. Set increments
+the storage version; equal list replacement does not replace the old
+elements or increment it; positive zero tracks the corresponding
+version. Raw alias identity survives transfer and mutation.
+
+The exact host map, stable filter (packs to rank one), left reduce,
+inclusive/exclusive scan, shape-checked zipWith, and map_rows execute
+native curried Aeon callbacks. Elementwise list-comprehension updates
+are published only after callbacks succeed; map_rows commits rows in
+order, matching source partial-row progress on failure. Checked host
+iterate alternates two same-shaped buffers, reinitializes the
+destination each iteration, verifies the returned storage identity
+and shape, invalidates the borrowed view on every callback exit, and
+discards unused ownership. ReadOnly.read indexes the expiring view
+without a Python interpreter; expired views also report ValueError
+through truth testing, including a retained callback closure. No GPU
+device allocation is implied.
+Source callback sequences and untyped failure cases are independently
+exercised. Generic raw Python mutation through unchecked aliases,
+arbitrary native Python snippets, generic ReadOnly sequence operators
+and address-dependent NDArray repr remain outside this subset.
+
+This is host execution, **not** native LLVM NDArray descriptors or GPU
+execution. ManagedArray (distinct list-compatible versioned storage),
+persistent ReadOnlyBuffer/snapshot, reduce_axis (returns managed
+storage), device/provider coherency, the CPU NDArray ABI/descriptor
+bridge, and general ArrayPlan orchestration remain explicit follow-ups.
+The ordinary Array LLVM ABI is unchanged. Frozen Python remains
+authoritative.
+
+Validation: **66,396 aggregate independent differential requests,
+zero mismatches**; 149 independent direct core source/native comparisons,
+including invalid dimensions and bounds, zero-sized shapes, consumed
+owners, mutation, callback order/failure, shape mismatch, left folds,
+packing, rows and iteration. Native process runs with PATH absent.
+Separate original-source identity/version/zero-stride/borrow-expiry
+witnesses and four native storage tests are outside that count. Real
+checked source reshape example, collectives and iterate+ReadOnly
+programs execute natively with exact output. 215 Rust tests passed
+with real LLVM required; 27 focused original-source tests passed
+(six warnings). Installed normal CLI 56 invocations (48 exact, one error class,
+five guards, two cache); LLVM CLI 32 exact successes, one contract,
+three unsupported, three resource and three library guards; check
+43 invocations (30 exact, three binder-only normalized and three
+assert-message comparisons); artifact 46/14; contracts 40/40. All
+comparison contracts matched. All-target/all-feature build, fmt,
+Clippy -D warnings, 13 previous native PATH-absent smoke suites,
+three generator checks and precommit pass. Actual LLVM 19.1.7 vs
+reference 22.1.0; native Z3 5.4.1.0.

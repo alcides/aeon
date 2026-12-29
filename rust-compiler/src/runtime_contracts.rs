@@ -220,7 +220,7 @@ impl Evaluator<'_> {
                 let builtin = *fun == Name::new(head, 0);
                 if builtin && head == "!" && args.len() == 1 {
                     return Ok(boolean(
-                        !self.liquid(&args[0], env, caller, depth + 1)?.truth(),
+                        !self.liquid(&args[0], env, caller, depth + 1)?.truth()?,
                     ));
                 }
                 if builtin
@@ -245,9 +245,9 @@ impl Evaluator<'_> {
                     let a = self.liquid(&args[0], env, caller, depth + 1)?;
                     let b = self.liquid(&args[1], env, caller, depth + 1)?;
                     return Ok(match head {
-                        "&&" => boolean(a.truth() && b.truth()),
-                        "||" => boolean(a.truth() || b.truth()),
-                        "-->" => boolean(!a.truth() || b.truth()),
+                        "&&" => boolean(a.truth()? && b.truth()?),
+                        "||" => boolean(a.truth()? || b.truth()?),
+                        "-->" => boolean(!a.truth()? || b.truth()?),
                         "/" | "%" => {
                             if !matches!(a.number(), Some(HostNumber::Int(_)))
                                 || !matches!(b.number(), Some(HostNumber::Int(n)) if n.sign() != Sign::NoSign)
@@ -303,7 +303,7 @@ impl Evaluator<'_> {
         }
         bounded_predicate(predicate)?;
         match self.liquid(predicate, env, caller, depth + 1) {
-            Ok(v) if v.truth() => Ok(()),
+            Ok(v) if v.truth()? => Ok(()),
             Err(LiquidError::Unevaluable) => Ok(()),
             Err(LiquidError::Runtime(e)) => Err(e),
             Ok(_) => Err(RuntimeError::ContractViolation(Box::new(

@@ -13,6 +13,9 @@ use num_bigint::{BigInt, Sign};
 use std::{cell::RefCell, cmp::Ordering, rc::Rc};
 #[path = "runtime_array.rs"]
 mod runtime_array;
+#[path = "runtime_ndarray.rs"]
+mod runtime_ndarray;
+pub use runtime_ndarray::{BorrowedBuffer, NDArray};
 #[path = "runtime_contracts.rs"]
 mod runtime_contracts;
 #[path = "runtime_native_scalar.rs"]
@@ -55,6 +58,8 @@ pub enum RuntimeValue {
     // Python list identity must survive a checked consuming Array.set.
     // The Rust value holds actual mutable storage shared by Rc aliases.
     Array(RefCell<Vec<Value>>),
+    NDArray(NDArray),
+    BorrowedBuffer(BorrowedBuffer),
     Tuple(Vec<Value>),
     Set(Vec<Value>),
     Callable(Callable),
@@ -89,6 +94,7 @@ pub enum RuntimeError {
     Overflow,
     Index,
     FilterLength,
+    NDArrayValue,
     InvalidConstructor,
     Hole,
     Assertion,
@@ -106,7 +112,7 @@ impl RuntimeError {
             Self::ZeroDivision => "ZeroDivisionError",
             Self::Overflow => "OverflowError",
             Self::Index => "IndexError",
-            Self::FilterLength => "ValueError",
+            Self::FilterLength | Self::NDArrayValue => "ValueError",
             Self::InvalidConstructor => "Exception",
             Self::Hole => "HoleEvaluationError",
             Self::Assertion => "AssertionError",
@@ -151,8 +157,8 @@ impl RuntimeValue {
             _ => return None,
         })
     }
-    fn truth(&self) -> bool {
-        match self {
+    fn truth(&self) -> Result<bool> {
+        Ok(match self {
             Self::Unit => false,
             Self::Bool(v) => *v,
             Self::Int(v) => v.sign() != Sign::NoSign,
@@ -160,8 +166,9 @@ impl RuntimeValue {
             Self::String(v) => !v.is_empty(),
             Self::Array(v) => !v.borrow().is_empty(),
             Self::Tuple(v) | Self::Set(v) => !v.is_empty(),
-            Self::Callable(_) | Self::NativeModule(_) => true,
-        }
+            Self::Callable(_) | Self::NativeModule(_) | Self::NDArray(_) => true,
+            Self::BorrowedBuffer(b) => b.is_nonempty()?,
+        })
     }
     fn number(&self) -> Option<HostNumber> {
         Some(match self {
@@ -173,7 +180,7 @@ impl RuntimeValue {
     }
     fn hashable(&self) -> bool {
         match self {
-            Self::Array(_) | Self::Set(_) => false,
+            Self::Array(_) | Self::Set(_) | Self::BorrowedBuffer(_) => false,
             Self::Tuple(v) => v.iter().all(|v| v.hashable()),
             _ => true,
         }
@@ -239,7 +246,10 @@ impl RuntimeValue {
             }
             // Python set iteration and function repr depend on hashing/addresses.
             // Report the still-unported observable, not an invented print result.
-            Self::Set(_) | Self::Callable(_) | Self::NativeModule(_) => {
+            Self::BorrowedBuffer(b) => {
+                RuntimeValue::Array(RefCell::new(b.values()?)).render_into(out, top, depth)
+            }
+            Self::NDArray(_) | Self::Set(_) | Self::Callable(_) | Self::NativeModule(_) => {
                 Err(RuntimeError::UnsupportedNative("print repr".into()))
             }
         }
@@ -268,7 +278,8 @@ fn equal(a: &Value, b: &Value) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| item_eq(a, b))
         }
         (RuntimeValue::Set(a), RuntimeValue::Set(b)) => a.len() == b.len() && subset(a, b),
-        (RuntimeValue::Callable(_), RuntimeValue::Callable(_)) => Rc::ptr_eq(a, b),
+        (RuntimeValue::Callable(_), RuntimeValue::Callable(_))
+        | (RuntimeValue::NDArray(_), RuntimeValue::NDArray(_)) => Rc::ptr_eq(a, b),
         _ => false,
     }
 }
@@ -688,7 +699,7 @@ impl<'a> Evaluator<'a> {
                     then,
                     otherwise,
                 } => {
-                    t = if self.eval(cond, env, depth + 1)?.truth() {
+                    t = if self.eval(cond, env, depth + 1)?.truth()? {
                         then
                     } else {
                         otherwise
@@ -842,7 +853,7 @@ impl<'a> Evaluator<'a> {
                 self.output.push('\n');
                 Ok(int(0))
             }
-            "!" => Ok(boolean(!a.truth())),
+            "!" => Ok(boolean(!a.truth()?)),
             "toFloat" => Ok(val(Float(float(
                 &a.number().ok_or(RuntimeError::TypeError)?,
             )?))),
@@ -857,9 +868,9 @@ impl<'a> Evaluator<'a> {
                 let b = &args[1];
                 match op {
                     "$" => self.apply(a.clone(), b.clone(), env, depth + 1),
-                    "&&" => Ok(if a.truth() { b } else { a }.clone()),
-                    "||" => Ok(if a.truth() { a } else { b }.clone()),
-                    "-->" => Ok(if a.truth() { b.clone() } else { boolean(true) }),
+                    "&&" => Ok(if a.truth()? { b } else { a }.clone()),
+                    "||" => Ok(if a.truth()? { a } else { b }.clone()),
+                    "-->" => Ok(if a.truth()? { b.clone() } else { boolean(true) }),
                     "==" => Ok(boolean(equal(a, b))),
                     "!=" => Ok(boolean(!equal(a, b))),
                     "<" | "<=" | ">" | ">=" => {
@@ -966,6 +977,9 @@ impl<'a> Evaluator<'a> {
         use RuntimeValue::*;
         // Actual bundled Array ABI, restricted to the exact source snippets.
         if let Some(result) = self.array_native(s, env, depth) {
+            return result;
+        }
+        if let Some(result) = self.ndarray_native(s, env, depth) {
             return result;
         }
         // Native math's actual module handle and four source top-level
