@@ -156,6 +156,12 @@ pub fn run(req: Request) -> Result<Value, String> {
             }
             Err(PreparationError::Binding(_)) => return json!({"error":"AssertionError"}),
         };
+        let theorem_names: Vec<_> = p
+            .definitions
+            .iter()
+            .filter(|d| d.is_theorem)
+            .map(|d| d.name.pretty().to_owned())
+            .collect();
         let mut d = match (DesugarSession {
             source: &mut source,
             constructors: &mut constructors,
@@ -242,6 +248,9 @@ pub fn run(req: Request) -> Result<Value, String> {
                     super::lowering_probe::ConnectedStage::Lower
                 },
                 &filename,
+                &theorem_names,
+                &d.metadata,
+                req.module.as_deref(),
             );
         }
         if req.elaborate {

@@ -1348,3 +1348,49 @@ closed executable. This API assumes theorem completion and correct
 module linking have occurred (the current connected source comparison
 uses theorem-free source with imports inlined). It is not yet a standalone
 file compiler or replacement CLI.
+
+## Theorem completion and the first explicit tactics
+
+Check the original theorem statement during surface preparation and run
+theorem completion after real preconditions, refinement folding (or the
+source hole guard), lowering, binding and mutual-companion population, but
+before the full checked-core stage. Traverse the actual core Rec spine in
+source order, preserving locations, multiplicities and companion metadata.
+A theorem may not depend on an unfinished definition (including transitive
+dependencies and references in its type), contain an unresolved authored
+hole, or contain an unsuccessful tactic script. Use exact Name identities,
+not base-text membership, for dependency and replacement; metadata scripts
+are looked up by hole base text as in the source. Keep the source reference
+traversal's omission of nested tuple and predicate-wrapper fields. Check
+constant theorems under only the preceding context, never their own declared
+proposition; report a later completion failure before an earlier constant
+proof failure, as the source recursive walk does. A main program with an
+unrelated ordinary synthesis hole may be checked, not executed; a library
+may not retain any holes, including an authored `?main`. The current
+connected library-prefix seam tests that guard, not full dependency linking.
+
+Refined hole identification preserves explicit-hole order, skips hole-free
+children, uses actual synthesized application and let types, dependent
+substitution and the same lexical contexts, including reflection for
+completed local definitions, opaque incomplete definitions, companions,
+and type/refinement abstractions. It deliberately omits implicit refinement
+holes, annotations' type fields, and metric judgments (the source lists
+metric holes but does not infer a goal there). Share structural work limits
+across a proof completion, and reject missing judgments rather than inventing
+an expected type or witness.
+
+Explicit `assumption` and `apply?` choose actual concrete variables in
+source order, honor lexical shadowing and the source excluded prelude names,
+and invoke native well-formedness, subtype-VC construction, global Horn/SMT
+entailment, QTT transition and final independent check of the actual
+candidate. The first requires subtype both ways, the second only forward.
+An unknown tactic anywhere in a script rejects; a known but unported tactic
+reached while goals remain is explicitly unsupported; a reached goal-free
+state skips subsequent registered steps. The other five registered tactics,
+general partial-term tactic state and judgment reconstruction, synthesis
+search and model witnesses are not yet ported. Whole-program checking is
+still mandatory, in particular for enclosing linear/erased parameters. No
+successful proof is derived from a declaration, timeout, unsupported solver
+result, or hidden Python execution. Imported induction requires genuine
+dependency loading and linking; the connected pre-link seam is not a
+replacement for that actual compiler path.

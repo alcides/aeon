@@ -2003,3 +2003,77 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   Previous exact checkpoint 29 Rust and Docs workflows succeeded
   (52402900310, 52402900047); independent Python application workflow
   52402900063 failed. No source production Python files changed.
+
+## Checkpoint 31 — theorem completion, refined hole identification and two explicit tactics
+
+- New native `theorem_completion.rs` ports `compilation/proofs.py`,
+  the refined branch of `synthesis/identification.py`, and the actual
+  root-closing `assumption` and `apply?` tactics. The source's exact
+  explicit-hole walk includes decreasing metrics but ignores implicit
+  refinement placeholders, type fields, without treating any base spelling as synthetic:
+  an authored `?main` is a real hole. Native reference collection
+  walks the same direct dataclass and immediate list fields, not nested
+  existential/Horn pairs or LiquidPredicate wrappers. Completed local
+  definitions preserve reflection evidence; incomplete definitions remain
+  opaque. The dependent hole judgments use actual synthesis, term/type/
+  refinement substitutions and full lexical contexts (including companions,
+  erased predicate binders and type-variable scopes); missing judgments
+  fail explicitly. Hole scans and reference walks share a bounded work
+  budget; deep judgment recursion is bounded.
+- Iterate the top-level Rec spine without recursive spine growth,
+  select theorem names with the source export prefix, use the actual
+  metadata script by hole spelling, reject direct/transitive unfinished
+  dependencies in expressions and declared types, and perform exact term
+  replacement. Check constants in reverse spine order after completion of
+  their suffix, with preceding context only, as the source does; a constant
+  cannot use its own proposition. Full check after completion remains
+  authoritative, including actual resource/ownership rejection. The
+  connected seam also applies the source pre-/post-fold library hole
+  guards, including residual ordinary holes alongside completed theorems.
+  No linking or independently checked dependency artifacts claimed.
+- Explicit assumption/forward application consult source concrete vars
+  under lexical shadow, exclude the source prelude helpers/operators,
+  run actual well-formedness + subtyping + full native entailment (both
+  directions only for assumption), test annotated candidate QTT feasibility
+  and validate the term using a fresh actual check and entailment. The
+  script checks all tactic names up front, stops on a closed goal, and
+  returns explicit unsupported for the other five registered tactics if
+  reached. No fabricated witness or source runtime involved. The general
+  partial-term tactic state, constructor/inst/split/by_cases/choose_literal,
+  synthesis and module linking remain subsequent work.
+- **103 focused differential requests** (46 connected source programs,
+  57 direct explicit-hole, refined-judgment and candidate requests) matched
+  independently, including actual source arithmetic have/calc/exact,
+  false constant/function/calc, self-reference and bad termination,
+  complete and incomplete namespaced and prefixed library theorems,
+  direct/transitive and refinement-only unfinished dependencies, actual
+  source assumption/apply? through theorem bodies and within a have,
+  statement holes and later failure ordering, real erased and unused
+  linear parameter rejection after successful candidate selection,
+  and ordinary main holes versus residual library holes. The local
+  polymorphic Nat induction negative controls reach the actual checker
+  or unfinished-goal gate; the two original List induction requests
+  still fail during the pre-link import preparation seam on both sides
+  (not evidence of successful imported induction). Direct cases include
+  explicit/implicit holes, same spelling distinct identities, metrics,
+  typed application/let/rec/type abstraction/refinement judgments and
+  completed local reflection, concrete-variable shadow and exclusions,
+  and exact source candidates on genuinely refined prelude contexts:
+  stronger x rejected by assumption but selected by apply?, matching y
+  selected by assumption. Only actual Python module outcomes form the
+  differential oracle; PATH-absent smoke checks pinned source outcomes.
+- The frozen source theorem syntax, tactic synthesis and tactic QTT
+  suites passed **65 tests**. Native unit tests include exact hole order,
+  candidate shadowing/unsupported tactic rejection, and rejecting a
+  circular constant without self proposition. Python production unchanged.
+- Final verification: **63,699 aggregate requests, zero mismatches**
+  (6m13.303s), all 103 new comparisons included. Native all-target and
+  all-feature build, **167 unit tests**, fmt and Clippy -D warnings passed;
+  all three generated-table checks and four PATH-absent smoke scripts
+  passed (221 connected source requests, including the 46 new ones, and
+  57 direct proof requests). No linked dynamic Z3 or Python library.
+  Source focused pytest 65 passed, all pre-commit hooks passed. Exact
+  prior checkpoint 30 Rust and Docs workflows succeeded
+  (52412022712 and 52412022742); the independent Python application
+  workflow 52412022707 failed (existing dependency drift).
+  Draft migration remains separate; no merge or cutover.

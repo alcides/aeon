@@ -175,6 +175,21 @@ impl<T: Clone> Scope<T> {
         raw.edit(f);
         *self.index.borrow_mut() = None;
     }
+    pub fn snapshot(&self) -> Self {
+        let snapshot = match &self.entries {
+            Entries::Raw(raw) => raw
+                .0
+                .borrow()
+                .iter()
+                .cloned()
+                .collect::<PersistentSequence<_>>(),
+            Entries::Snapshot(list) => list.clone(),
+        };
+        Self {
+            entries: Entries::Snapshot(snapshot),
+            index: RefCell::new(None),
+        }
+    }
     pub fn with_binding(&self, binder: Binder<T>) -> Self {
         let (snapshot, index) = match &self.entries {
             Entries::Raw(raw) => (

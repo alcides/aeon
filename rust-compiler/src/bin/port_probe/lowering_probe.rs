@@ -185,6 +185,7 @@ pub enum ConnectedStage {
     RefinementExec,
     CheckCore { strict: bool },
 }
+#[allow(clippy::too_many_arguments)] // Test-only connected phase boundary.
 pub fn connected(
     ctx: &ElaborationScope,
     term: &STerm,
@@ -193,6 +194,9 @@ pub fn connected(
     registry: &ConstructorRegistry,
     stage: ConnectedStage,
     source_path: &str,
+    theorem_names: &[String],
+    metadata: &aeon_compiler::decorators::Metadata,
+    export_prefix: Option<&str>,
 ) -> Value {
     let mut e = Elaborator::new(fresh);
     let scope = ElabScope::from_surface(ctx, &mut e.graph);
@@ -247,6 +251,13 @@ pub fn connected(
         }
         use aeon_compiler::refinement_exec::{FoldError, Folder, has_user_hole};
         let (folded, status, output, deferred) = match has_user_hole(&term) {
+            Ok(true)
+                if matches!(stage, ConnectedStage::CheckCore { .. })
+                    && export_prefix.is_some()
+                    && theorem_names.is_empty() =>
+            {
+                return json!({"stage":"theorem_completion","error":"RefinementExecutionHoleError","loc":aeon_compiler::location::Location::File{file:source_path.into(),start:aeon_compiler::location::Position::ZERO,end:aeon_compiler::location::Position::ZERO}});
+            }
             Ok(true) => (term.clone(), "skipped_open_hole", String::new(), vec![]),
             Ok(false) => match Folder::new(&term, &[], registry, l.fresh).run() {
                 Ok(r) => (r.term, "folded", r.output, r.deferred),
@@ -280,6 +291,37 @@ pub fn connected(
             };
             let ctx = aeon_compiler::core_typing::TypingContext::from_initialized_scope(bctx);
             let bt = core_bind::populate_mutual_companions(&bt);
+            use aeon_compiler::theorem_completion::{ProofError, complete_theorems};
+            let bt = match complete_theorems(
+                &bt,
+                &ctx,
+                theorem_names,
+                metadata,
+                export_prefix,
+                l.fresh,
+                registry,
+                1000,
+            ) {
+                Ok(bt) => bt,
+                Err(ProofError::Incomplete { name, loc, detail }) => {
+                    return json!({"stage":"theorem_completion","error":"IncompleteTheoremError","message":format!("Theorem '{name}' is incomplete: {detail}"),"loc":loc});
+                }
+                Err(ProofError::Diagnostic(d)) => {
+                    return json!({"stage":"theorem_completion","diagnostic":super::verification_driver_probe::diagnostic(&d)});
+                }
+                Err(e) => {
+                    return json!({"stage":"theorem_completion","error":"Unsupported","reason":format!("{e:?}")});
+                }
+            };
+            let holes = match aeon_compiler::theorem_completion::get_holes(&bt) {
+                Ok(h) => h,
+                Err(e) => {
+                    return json!({"stage":"theorem_completion","error":"Unsupported","reason":format!("{e:?}")});
+                }
+            };
+            if export_prefix.is_some() && !holes.is_empty() {
+                return json!({"stage":"theorem_completion","error":"RefinementExecutionHoleError","loc":aeon_compiler::location::Location::File{file:source_path.into(),start:aeon_compiler::location::Position::ZERO,end:aeon_compiler::location::Position::ZERO}});
+            }
             let report = CheckedCore::check(
                 &ctx,
                 &bt,
@@ -296,6 +338,14 @@ pub fn connected(
             result["accepted"] = json!(report.accepted() && deferred.is_empty());
             result["output"] = json!(output);
             result["deferred"] = json!(deferred);
+            if !theorem_names.is_empty() {
+                result["remaining_holes"] = json!(
+                    holes
+                        .into_iter()
+                        .map(|n| n.pretty().to_owned())
+                        .collect::<Vec<_>>()
+                );
+            }
             return result;
         }
         return json!({"stage":"refinement_execution","status":status,"term":folded,"output":output,"deferred":deferred,"bound_context":encode(&bctx),"bound_core":core_bind::populate_mutual_companions(&bt)});

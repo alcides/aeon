@@ -88,6 +88,9 @@ def connected(
     execute_refinements=False,
     check_core=False,
     strict_decidable=False,
+    theorem_names=None,
+    metadata=None,
+    export_prefix=None,
 ):
     try:
         term, errors = elaborate_collecting_errors(ctx, term, st_top)
@@ -124,6 +127,14 @@ def connected(
         from surface_ast_differential import encode as surface_encode
 
         if sterm_has_user_hole(term):
+            if check_core and export_prefix is not None and not theorem_names:
+                from aeon.utils.location import FileLocation
+
+                return {
+                    "stage": "theorem_completion",
+                    "error": "RefinementExecutionHoleError",
+                    "loc": encode_location(FileLocation(source_path, (0, 0), (0, 0))),
+                }
             folded, status, output = term, "skipped_open_hole", ""
         else:
             report, folded = R.fold(term, [])
@@ -145,8 +156,41 @@ def connected(
             return {"stage": "binding", "result": {"error": "AssertionError"}}
         if check_core:
             import verification_driver_differential as V
+            from aeon.synthesis.identification import get_holes
 
-            return V.checked(bctx, bt, source_path, strict_decidable, output)
+            if theorem_names:
+                from aeon.compilation.proofs import complete_theorems, IncompleteTheoremError
+                from aeon.errors import LinearityError
+                from ownership_differential import diagnostic
+
+                try:
+                    bt = complete_theorems(bt, bctx, theorem_names, metadata, export_prefix)
+                except IncompleteTheoremError as e:
+                    return {
+                        "stage": "theorem_completion",
+                        "error": type(e).__name__,
+                        "message": str(e),
+                        "loc": encode_location(e.position()),
+                    }
+                except AeonError as e:
+                    d = (
+                        {"ownership": diagnostic(e)}
+                        if isinstance(e, LinearityError)
+                        else {"error": type(e).__name__, "loc": encode_location(e.position())}
+                    )
+                    return {"stage": "theorem_completion", "diagnostic": d}
+            if export_prefix is not None and get_holes(bt):
+                from aeon.utils.location import FileLocation
+
+                return {
+                    "stage": "theorem_completion",
+                    "error": "RefinementExecutionHoleError",
+                    "loc": encode_location(FileLocation(source_path, (0, 0), (0, 0))),
+                }
+            result = V.checked(bctx, bt, source_path, strict_decidable, output)
+            if theorem_names:
+                result["remaining_holes"] = [n.name for n in get_holes(bt)]
+            return result
         return {
             "stage": "refinement_execution",
             "status": status,

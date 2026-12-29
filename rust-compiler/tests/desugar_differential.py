@@ -95,6 +95,9 @@ def oracle(r):
                         req.get("execute_refinements", False),
                         req.get("check_core", False),
                         req.get("strict_decidable", False),
+                        {d.name.name for d in p.definitions if d.is_theorem},
+                        d.metadata,
+                        req["module"],
                     )
                 elif req.get("elaborate"):
                     result = elaborate_term_differential.connected(ctx, term, req.get("complete_elaboration", False))

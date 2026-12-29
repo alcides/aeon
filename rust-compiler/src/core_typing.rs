@@ -47,6 +47,12 @@ impl TypingContext {
             trusted_names: Rc::default(),
         }
     }
+    pub fn snapshot(&self) -> Self {
+        Self {
+            scope: self.scope.snapshot(),
+            trusted_names: self.trusted_names.clone(),
+        }
+    }
     pub fn is_trusted(&self, name: &Name) -> bool {
         self.trusted_names.contains(name)
     }
