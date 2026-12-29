@@ -117,6 +117,80 @@ def reference_filter_owner_witness():
     assert executor._engine is not None
 
 
+def reference_elementwise_owner_witness():
+    """Direct plans allocate/reuse through the real reference CPU stage."""
+    from aeon.bindings.ndarray import NDArray, ManagedArray
+    from aeon.llvm.core import Backend
+    from aeon.llvm.cpu.converter import CPULLVMIRGenerator
+    from aeon.llvm.cpu.executor import CPULLVMExecutionEngine
+    from aeon.llvm.cpu.lowerer import CPULLVMLowerer
+    from aeon.llvm.llvm_ast import LLVMInt, LLVMBool, LLVMNDArrayType
+    from aeon.core.parser import parse_term
+    from aeon.llvm.array_plan import build_plans
+    from aeon.llvm.llvm_ast import LLVMFunctionType
+    from aeon.llvm.pipeline import MultiBackendPipeline
+    from aeon.utils.name import Name
+    import llvmlite.binding as llvm
+
+    def compile_plan(backend, body, types, result):
+        # Exercise the actual source planner and CPU execution engine;
+        # avoid importing the repository's non-installed tests package.
+        backend.generator = CPULLVMIRGenerator()
+        node = backend.lowerer.lower(parse_term(body), expected_type=LLVMFunctionType(types, result))
+        node.name = Name("native_plan_witness", 0)
+        definitions, plans = build_plans([node])
+        code = backend.generator.generate_ir(definitions)
+        llvm.parse_assembly(code).verify()
+        pipeline = MultiBackendPipeline()
+        pipeline.backends["cpu"] = backend
+        pipeline.llvm_ir_by_backend["cpu"] = code
+        plan = plans[node.name]
+
+        def invoke(function, arguments, _operation, _destination):
+            return pipeline._invoke_compiled(
+                "cpu", function.name, arguments, function.arg_types, function.type.return_type
+            )
+
+        return lambda *args: plan.run(args, invoke), code, plan
+
+    backend = Backend(CPULLVMExecutionEngine(), CPULLVMIRGenerator(), CPULLVMLowerer())
+    two = LLVMNDArrayType(LLVMInt, 2)
+    boolean = LLVMNDArrayType(LLVMBool, 2)
+    run, _, plan = compile_plan(backend, "fun bias => fun a => NDArray_map a (fun x => x+bias)", [LLVMInt, two], two)
+    assert len(plan.steps) == 1
+    for shape, values in [((2, 3), [1, 2, 3, 4, 5, 6]), ((0, 7), []), ((5, 0), [])]:
+        host = ManagedArray(values.copy())
+        a = NDArray(host, shape)
+        version = a._storage.version
+        result = run(10, a)
+        assert result is a and a._storage.host is host
+        assert list(host) == [v + 10 for v in values]
+        assert a._storage.version - version == int(bool(values))
+    run, _, plan = compile_plan(
+        backend,
+        "fun b => fun a => fun bias => NDArray_zipWith a b (fun x => fun y => (x+bias)-y)",
+        [two, two, LLVMInt],
+        two,
+    )
+    assert len(plan.steps) == 1
+    a = NDArray(ManagedArray([1, 2, 3, 4, 5, 6]), (2, 3))
+    b = NDArray(ManagedArray([3] * 6), (2, 3))
+    assert run(b, a, 11) is a and list(a.data) == [9, 10, 11, 12, 13, 14] and list(b.data) == [3] * 6
+    try:
+        run(NDArray([3] * 6, (3, 2)), a, 0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Mismatched shape accepted")
+    run, _, _ = compile_plan(backend, "fun a => NDArray_map a (fun x => x>2)", [two], boolean)
+    a = NDArray([4, 1, 6, 2, 7, 0], (2, 3))
+    result = run(a)
+    assert result is not a and isinstance(result._storage.host, ManagedArray)
+    assert list(result.data) == [True, False, True, False, True, False]
+    assert list(a.data) == [4, 1, 6, 2, 7, 0]
+    assert backend.executor._engine is not None
+
+
 def main():
     from loguru import logger
 
@@ -147,11 +221,12 @@ def main():
     reference_raw_witness()
     reference_nested_rows_witness()
     reference_filter_owner_witness()
+    reference_elementwise_owner_witness()
     print(
         f"Native LLVM NDArray CPU: {len(requests)} actual checked-source machine comparisons, zero mismatches; LLVM {version}"
     )
     print(
-        "Separate reference raw descriptor ordering, scalar reshape, nested rows and filter owner/version witnesses; native counterparts exercised in Rust tests."
+        "Separate reference raw descriptor ordering, scalar reshape, nested rows, filter and destination-plan owner/version witnesses; native counterparts exercised in Rust tests."
     )
 
 

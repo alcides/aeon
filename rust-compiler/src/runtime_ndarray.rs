@@ -202,6 +202,16 @@ impl NDArray {
         self.0.borrow().clone().ok_or(RuntimeError::NDArrayValue)
     }
 
+    /// ArrayPlan allocates a fresh managed zero-filled destination when
+    /// the element representation changes. Check the bound before allocation.
+    pub(crate) fn machine_destination(shape: Vec<u64>) -> Result<Value> {
+        let (_, count) = shape_info(&shape)?;
+        if count > MAX_ELEMENTS {
+            return Err(RuntimeError::ResourceLimit);
+        }
+        Self::from_host(managed(vec![int(0); count]), shape)
+    }
+
     pub(crate) fn machine_stage(&self) -> Result<(Vec<u64>, Vec<u64>, Vec<Value>)> {
         let state = self.state()?;
         let values = state.storage.read()?;

@@ -191,6 +191,24 @@ def cases():
             "262656\n",
         ),
         (
+            "ndarray-direct-map",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef map_it(1 a:(NDArray Int Rank2))(bias:Int):(NDArray Int Rank2):=NDArray.map a (fun x => x+bias); "
+            "def main(u:Int):Unit:=let 1 a:=to_array (to_1d (map_it (full2 2 3 7) 5)) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "72\n",
+        ),
+        (
+            "ndarray-direct-zip",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef zip_it(1 a:{r:(NDArray Int Rank2)|r.ndim=2 && r.dimension_size 0=2 && r.dimension_size 1=3})"
+            "(1 b:{r:(NDArray Int Rank2)|r.ndim=2 && r.dimension_size 0=2 && r.dimension_size 1=3}):(NDArray Int Rank2):="
+            "NDArray.zipWith a b (fun x => fun y => x-y); "
+            "def main(u:Int):Unit:=let 1 a:=to_array (to_1d (zip_it (full2 2 3 7) (full2 2 3 2))) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "30\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

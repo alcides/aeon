@@ -315,6 +315,7 @@ struct Emitter<'a> {
     safe: bool,
     hints: bool,
     direct_filter: bool,
+    plan: Option<&'a ndarrays::PlanEntry>,
     // Result range proven independently on the all-machine-input plain pass.
     return_bounds: &'a [Option<Range>],
     observed_return: Option<Range>,
@@ -346,6 +347,7 @@ impl<'a> Emitter<'a> {
             safe: true,
             hints: false,
             direct_filter: false,
+            plan: None,
             return_bounds,
             observed_return: None,
         }
@@ -1124,7 +1126,11 @@ impl<'a> Emitter<'a> {
         env: &mut HashMap<Name, Value>,
         depth: &Value,
     ) -> Result<(), String> {
-        let result = self.expr(&def.body, env, 0)?;
+        let result = if let Some(plan) = self.plan {
+            self.nd_elementwise_plan(plan, def, env)?
+        } else {
+            self.expr(&def.body, env, 0)?
+        };
         let result = self.cast(result, def.sig.result)?;
         if let Some(range) = result.range {
             // 'blocked' and 'spent' both return machine zero even if
@@ -1219,11 +1225,32 @@ fn module_ir_with_arrays(
     defs: &[Definition],
     array_ops: &HashMap<Name, arrays::ArrayOp>,
 ) -> Result<String, String> {
+    let plans = defs
+        .iter()
+        .map(|d| ndarrays::PlanEntry::select(d, array_ops))
+        .collect::<Vec<_>>();
+    // Planned functions have a distinct stage ABI. They cannot be
+    // called as ordinary machine targets until normalization/inlining.
     let functions = defs
         .iter()
         .enumerate()
+        .filter(|(i, _)| plans[*i].is_none())
         .map(|(i, d)| (d.name.clone(), i))
         .collect();
+    let stages = defs
+        .iter()
+        .zip(&plans)
+        .map(|(d, p)| match p {
+            Some(p) => p.stage(d),
+            None => d.clone(),
+        })
+        .collect::<Vec<_>>();
+    let defs = stages.as_slice();
+    let emitter = |i: usize, bounds| {
+        let mut e = Emitter::new(&functions, defs, array_ops, bounds);
+        e.plan = plans[i].as_ref();
+        e
+    };
     // Analyze the actual scalar lowering with range hypotheses but
     // without emitting any assumptions. A possibly overflowing source
     // intermediate disables hints for every definition in this module.
@@ -1232,7 +1259,7 @@ fn module_ir_with_arrays(
     // hypotheses during this pass. A return fact is reusable only when
     // every possible machine input (and error-state zero) proves it.
     for (i, d) in defs.iter().enumerate() {
-        let (_, _, actual) = Emitter::new(&functions, defs, array_ops, &[])
+        let (_, _, actual) = emitter(i, &[])
             .function(i, d, Mode::Plain)
             .map_err(|e| format!("{}: {e}", d.name.pretty()))?;
         return_bounds.push(
@@ -1242,7 +1269,7 @@ fn module_ir_with_arrays(
     }
     let mut safe = true;
     for (i, d) in defs.iter().enumerate() {
-        let (_, definition_safe, _) = Emitter::new(&functions, defs, array_ops, &return_bounds)
+        let (_, definition_safe, _) = emitter(i, &return_bounds)
             .function(i, d, Mode::Analyze)
             .map_err(|e| format!("{}: {e}", d.name.pretty()))?;
         safe &= definition_safe;
@@ -1252,7 +1279,7 @@ fn module_ir_with_arrays(
             "; aeon-native scalar LLVM CPU module\ndeclare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)\n",
         );
         for (i, d) in defs.iter().enumerate() {
-            let (ir, _, _) = Emitter::new(&functions, defs, array_ops, &return_bounds)
+            let (ir, _, _) = emitter(i, &return_bounds)
                 .function(i, d, mode)
                 .map_err(|e| format!("{}: {e}", d.name.pretty()))?;
             code.push_str(&ir);
@@ -1321,6 +1348,7 @@ pub struct CpuProgram {
     engine: engine::Engine,
     signatures: Vec<Signature>,
     filters: Vec<Option<arrays::FilterEntry>>,
+    plans: Vec<Option<ndarrays::PlanEntry>>,
     names: Vec<Name>,
     ir: String,
 }
@@ -1332,7 +1360,18 @@ impl CpuProgram {
         let defs = definitions(core, targets)?;
         let ops = arrays::linked_ops(core);
         let ir = module_ir_with_arrays(&defs, &ops)?;
-        let arities = defs.iter().map(|d| d.sig.slot_count()).collect::<Vec<_>>();
+        let plans = defs
+            .iter()
+            .map(|d| ndarrays::PlanEntry::select(d, &ops))
+            .collect::<Vec<_>>();
+        let arities = defs
+            .iter()
+            .zip(&plans)
+            .map(|(d, p)| {
+                p.as_ref()
+                    .map_or_else(|| d.sig.slot_count(), |p| p.signature(&d.sig).slot_count())
+            })
+            .collect::<Vec<_>>();
         let engine = engine::Engine::compile(&ir, &arities)?;
         Ok(Self {
             engine,
@@ -1341,6 +1380,7 @@ impl CpuProgram {
                 .iter()
                 .map(|d| arrays::FilterEntry::select(d, &ops))
                 .collect(),
+            plans,
             names: defs.into_iter().map(|d| d.name).collect(),
             ir,
         })
@@ -1388,6 +1428,16 @@ impl CpuProgram {
         }
         let filter = entry.map(|entry| &entry.launch);
         let requested = filter.map(|f| f.requested(args)).transpose()?;
+        let plan = self.plans[index].as_ref();
+        let staged_sig;
+        let staged_args;
+        let (sig, args) = if let Some(plan) = plan {
+            staged_args = plan.arguments(sig, args)?;
+            staged_sig = plan.signature(sig);
+            (&staged_sig, staged_args.as_slice())
+        } else {
+            (sig, args)
+        };
         let mut buffers = vec![];
         let mut descriptors = vec![];
         let mut slots = Vec::with_capacity(sig.slot_count());
@@ -1421,7 +1471,27 @@ impl CpuProgram {
         {
             return filter.finish(output, requested, sig, args, &buffers, &mut descriptors);
         }
-        if status == 0 || matches!(status, 5 | 6) {
+        if plan.is_some() && status == 0 {
+            let Scalar::NDArray(element, rank) = sig.result else {
+                return Err(RuntimeError::NDArrayValue);
+            };
+            // Only the exact separately staged output descriptor is valid,
+            // even when it shares the logical owner of the input.
+            if !descriptors
+                .last()
+                .is_some_and(|d| d.matches(result, element))
+            {
+                return Err(RuntimeError::NDArrayValue);
+            }
+            for d in &mut descriptors {
+                d.writeback()?;
+            }
+            return descriptors
+                .pop()
+                .ok_or(RuntimeError::NDArrayValue)?
+                .finish(rank);
+        }
+        if status == 0 || (plan.is_none() && matches!(status, 5 | 6)) {
             arrays::writeback_managed(sig, args, &buffers)?;
             for descriptor in &mut descriptors {
                 descriptor.writeback()?;

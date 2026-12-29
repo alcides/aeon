@@ -70,6 +70,7 @@ def corpus():
 
     yield from row_corpus()
     yield from collective_corpus()
+    yield from elementwise_corpus()
 
 
 def row_corpus():
@@ -145,4 +146,43 @@ def collective_corpus():
     yield request(
         pre
         + "@llvm\ndef select(1 m:(NDArray Int Rank2)):(NDArray Int Rank1):=NDArray.filter m (fun x => x%2=0); @llvm\ndef fold(borrow m:(NDArray Int Rank1)):Int:=NDArray.reduce m (fun a => fun x => a+x) 5; def main(u:Int):Int:=let 1 m:=select (from_1d2 (from_array #[1,2,3,4,5,6]) 2 3) in let n:=fold m in let _:=discard m in n;"
+    )
+
+
+def elementwise_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for rank, dims in [(1, (4,)), (2, (2, 3)), (3, (2, 1, 3)), (1, (0,)), (2, (5, 0)), (3, (0, 7, 2))]:
+        ty = f"(NDArray Int Rank{rank})"
+        shape = " ".join(map(str, dims))
+        facts = " && ".join([f"r.ndim={rank}", *(f"r.dimension_size {axis}={n}" for axis, n in enumerate(dims))])
+        create = f"(full{rank} {shape} 7)"
+        other = f"(full{rank} {shape} 2)"
+        yield request(
+            pre
+            + f"@llvm\ndef map_it(1 a:{ty})(bias:Int):{ty}:=NDArray.map a (fun x => if x>bias then x-bias else x+bias); def main(u:Int):(Array Int):=to_array (to_1d (map_it {create} 3));"
+        )
+        yield request(
+            pre
+            + f"@llvm\ndef zip_it(1 b:{{r:{ty}|{facts}}})(1 a:{{r:{ty}|{facts}}})(bias:Int):{ty}:=NDArray.zipWith a b (fun x => fun y => (x+bias)-y); def main(u:Int):(Array Int):=to_array (to_1d (zip_it {other} {create} 11));"
+        )
+    for typ, value, expr in [("Float", "0.25", "x+x"), ("Bool", "true", "!x")]:
+        yield request(
+            pre
+            + f"@llvm\ndef map_it(1 a:(NDArray {typ} Rank2)):(NDArray {typ} Rank2):=NDArray.map a (fun x => {expr}); def main(u:Int):(Array {typ}):=to_array (to_1d (map_it (full2 2 3 {value})));"
+        )
+    yield request(
+        pre
+        + "@llvm\ndef map_it(1 a:(NDArray Int Rank2)):(NDArray Bool Rank2):=NDArray.map a (fun x => x>2); def main(u:Int):(Array Bool):=to_array (to_1d (map_it (from_1d2 (from_array #[4,1,6,2,7,0]) 2 3)));"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef zip_it(1 a:{r:(NDArray Int Rank2)|r.ndim=2 && r.dimension_size 0=2 && r.dimension_size 1=3})(1 b:{r:(NDArray Int Rank2)|r.ndim=2 && r.dimension_size 0=2 && r.dimension_size 1=3}):(NDArray Bool Rank2):=NDArray.zipWith a b (fun x => fun y => x>y); def main(u:Int):(Array Bool):=to_array (to_1d (zip_it (from_1d2 (from_array #[4,1,6,2,7,0]) 2 3) (full2 2 3 3)));"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef twice(x:Int):Int:=x+x; @llvm\ndef map_it(1 a:(NDArray Int Rank1)):(NDArray Int Rank1):=NDArray.map a twice; def main(u:Int):(Array Int):=to_array (map_it (from_array #[4,1,6,2]));"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef minus(x:Int)(y:Int):Int:=x-y; @llvm\ndef zip_it(1 a:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4})(1 b:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4}):(NDArray Int Rank1):=NDArray.zipWith a b minus; def main(u:Int):(Array Int):=to_array (zip_it (from_array #[4,1,6,2]) (full1 4 3));"
     )

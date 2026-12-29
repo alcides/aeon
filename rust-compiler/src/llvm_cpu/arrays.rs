@@ -1167,7 +1167,18 @@ mod tests {
     }
     fn machine(defs: Vec<Definition>, ops: &HashMap<Name, ArrayOp>) -> Option<CpuProgram> {
         let ir = module_ir_with_arrays(&defs, ops).unwrap();
-        let sizes = defs.iter().map(|d| d.sig.slot_count()).collect::<Vec<_>>();
+        let plans = defs
+            .iter()
+            .map(|d| ndarrays::PlanEntry::select(d, ops))
+            .collect::<Vec<_>>();
+        let sizes = defs
+            .iter()
+            .zip(&plans)
+            .map(|(d, p)| {
+                p.as_ref()
+                    .map_or_else(|| d.sig.slot_count(), |p| p.signature(&d.sig).slot_count())
+            })
+            .collect::<Vec<_>>();
         let engine = match engine::Engine::compile(&ir, &sizes) {
             Ok(jit) => jit,
             Err(e)
@@ -1183,6 +1194,7 @@ mod tests {
             engine,
             signatures: defs.iter().map(|d| d.sig.clone()).collect(),
             filters: defs.iter().map(|d| FilterEntry::select(d, ops)).collect(),
+            plans,
             names: defs.into_iter().map(|d| d.name).collect(),
             ir,
         })
@@ -1774,6 +1786,294 @@ mod tests {
                 to_slots(&expected)
             );
         }
+    }
+
+    #[test]
+    fn actual_ndarray_elementwise_plan_identity_and_shape_guard() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::{ManagedArray, NDArray};
+        let a = Name::new("a", 1);
+        let b = Name::new("b", 2);
+        let x = Name::new("x", 3);
+        let y = Name::new("y", 4);
+        let bias = Name::new("bias", 5);
+        let map = Name::new("NDArray_map", 6);
+        let zip = Name::new("NDArray_zipWith", 7);
+        let ops = HashMap::from([
+            (map.clone(), ArrayOp::ND(Op::Map)),
+            (zip.clone(), ArrayOp::ND(Op::ZipWith)),
+        ]);
+        let two = Scalar::NDArray(Element::Int, 2);
+        let sum = |x: &Name, y: &Name| app(&Name::new("+", 0), vec![var(x), var(y)]);
+        let Some(program) = machine(
+            vec![
+                def(
+                    "map_it",
+                    10,
+                    vec![bias.clone(), a.clone()],
+                    vec![Scalar::I32, two],
+                    two,
+                    app(&map, vec![var(&a), lambda(&x, sum(&x, &bias))]),
+                ),
+                // Public argument order is reversed relative to the stage's
+                // source/other order; the destination still reuses source a.
+                def(
+                    "zip_it",
+                    11,
+                    vec![b.clone(), a.clone(), bias.clone()],
+                    vec![two, two, Scalar::I32],
+                    two,
+                    app(
+                        &zip,
+                        vec![
+                            var(&a),
+                            var(&b),
+                            lambda(
+                                &x,
+                                lambda(&y, app(&Name::new("-", 0), vec![sum(&x, &bias), var(&y)])),
+                            ),
+                        ],
+                    ),
+                ),
+            ],
+            &ops,
+        ) else {
+            return;
+        };
+        for shape in [vec![2, 3], vec![0, 7], vec![5, 0]] {
+            let input = if shape.contains(&0) {
+                vec![]
+            } else {
+                vec![1, 2, 3, 4, 5, 6]
+            };
+            let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                input.iter().map(|&v| host_int(v)).collect(),
+            )));
+            let first = NDArray::from_host(host.clone(), shape.clone()).unwrap();
+            let RuntimeValue::NDArray(nd) = &*first else {
+                panic!()
+            };
+            let RuntimeValue::ManagedArray(managed) = &*host else {
+                panic!()
+            };
+            let version = managed.version();
+            let result = program.invoke(0, &[host_int(10), first.clone()]).unwrap();
+            assert!(Rc::ptr_eq(&result, &first));
+            assert_eq!(
+                values(&host),
+                input.iter().map(|v| v + 10).collect::<Vec<_>>()
+            );
+            assert_eq!(managed.version(), version + u64::from(!input.is_empty()));
+            let other_host = array(&vec![3; input.len()]);
+            let other = NDArray::from_host(other_host.clone(), shape.clone()).unwrap();
+            let result = program
+                .invoke(1, &[other, first.clone(), host_int(4)])
+                .unwrap();
+            assert!(Rc::ptr_eq(&result, &first));
+            assert_eq!(
+                values(&host),
+                input.iter().map(|v| v + 11).collect::<Vec<_>>()
+            );
+            assert_eq!(values(&other_host), vec![3; input.len()]);
+            assert_eq!(nd.machine_shape().unwrap(), shape);
+        }
+        let a = NDArray::from_host(array(&[1; 6]), vec![2, 3]).unwrap();
+        let b = NDArray::from_host(array(&[2; 6]), vec![3, 2]).unwrap();
+        let before = program.calls();
+        assert_eq!(
+            program.invoke(1, &[b, a, host_int(0)]).unwrap_err(),
+            RuntimeError::NDArrayValue
+        );
+        assert_eq!(program.calls(), before);
+    }
+
+    #[test]
+    fn actual_ndarray_elementwise_plan_type_change_and_named_callbacks() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("a", 1);
+        let b = Name::new("b", 2);
+        let x = Name::new("x", 3);
+        let y = Name::new("y", 4);
+        let map = Name::new("NDArray_map", 5);
+        let zip = Name::new("NDArray_zipWith", 6);
+        let ops = HashMap::from([
+            (map.clone(), ArrayOp::ND(Op::Map)),
+            (zip.clone(), ArrayOp::ND(Op::ZipWith)),
+        ]);
+        let input = Scalar::NDArray(Element::Int, 1);
+        let out = Scalar::NDArray(Element::Bool, 1);
+        let helper = def(
+            "positive",
+            7,
+            vec![x.clone()],
+            vec![Scalar::I32],
+            Scalar::Bool,
+            app(&Name::new(">", 0), vec![var(&x), int(2)]),
+        );
+        let Some(program) = machine(
+            vec![
+                helper.clone(),
+                def(
+                    "map_it",
+                    8,
+                    vec![a.clone()],
+                    vec![input],
+                    out,
+                    app(&map, vec![var(&a), var(&helper.name)]),
+                ),
+                def(
+                    "zip_it",
+                    9,
+                    vec![a.clone(), b.clone()],
+                    vec![input, input],
+                    out,
+                    app(
+                        &zip,
+                        vec![
+                            var(&a),
+                            var(&b),
+                            lambda(
+                                &x,
+                                lambda(&y, app(&Name::new(">", 0), vec![var(&x), var(&y)])),
+                            ),
+                        ],
+                    ),
+                ),
+            ],
+            &ops,
+        ) else {
+            return;
+        };
+        let host = array(&[4, 1, 6, 2]);
+        let first = NDArray::from_host(host.clone(), vec![4]).unwrap();
+        let other = NDArray::from_host(array(&[3, 3, 3, 3]), vec![4]).unwrap();
+        for (index, args) in [(1, vec![first.clone()]), (2, vec![first.clone(), other])] {
+            let result = program.invoke(index, &args).unwrap();
+            assert!(!Rc::ptr_eq(&first, &result));
+            let RuntimeValue::NDArray(nd) = &*result else {
+                panic!()
+            };
+            assert!(nd.is_managed());
+            assert_eq!(nd.machine_shape().unwrap(), vec![4]);
+            let (_, _, cells) = nd.machine_stage().unwrap();
+            assert_eq!(
+                cells
+                    .iter()
+                    .map(|v| slot(v, Scalar::Bool).unwrap())
+                    .collect::<Vec<_>>(),
+                vec![1, 0, 1, 0]
+            );
+            assert_eq!(values(&host), vec![4, 1, 6, 2]);
+        }
+    }
+
+    #[test]
+    fn actual_ndarray_elementwise_plan_all_widths_and_mixed_zip() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("a", 1);
+        let b = Name::new("b", 2);
+        let x = Name::new("x", 3);
+        let y = Name::new("y", 4);
+        let map = Name::new("NDArray_map", 5);
+        let zip = Name::new("NDArray_zipWith", 6);
+        let ops = HashMap::from([
+            (map.clone(), ArrayOp::ND(Op::Map)),
+            (zip.clone(), ArrayOp::ND(Op::ZipWith)),
+        ]);
+        let int_ty = Scalar::NDArray(Element::Int, 3);
+        for (element, scalar, value) in [
+            (Element::Int, Scalar::I32, host_int(42)),
+            (Element::Long, Scalar::I64, host_int(1 << 40)),
+            (
+                Element::Float,
+                Scalar::F32,
+                Rc::new(RuntimeValue::Float(1.25)),
+            ),
+            (
+                Element::Double,
+                Scalar::F64,
+                Rc::new(RuntimeValue::Float(1e100)),
+            ),
+            (
+                Element::Bool,
+                Scalar::Bool,
+                Rc::new(RuntimeValue::Bool(true)),
+            ),
+        ] {
+            let ty = Scalar::NDArray(element, 3);
+            let Some(program) = machine(
+                vec![
+                    def(
+                        "map_it",
+                        10,
+                        vec![a.clone()],
+                        vec![ty],
+                        ty,
+                        app(&map, vec![var(&a), lambda(&x, var(&x))]),
+                    ),
+                    def(
+                        "zip_it",
+                        11,
+                        vec![a.clone(), b.clone()],
+                        vec![int_ty, ty],
+                        ty,
+                        app(
+                            &zip,
+                            vec![var(&a), var(&b), lambda(&x, lambda(&y, var(&y)))],
+                        ),
+                    ),
+                ],
+                &ops,
+            ) else {
+                return;
+            };
+            let storage = Rc::new(RuntimeValue::Array(RefCell::new(vec![value.clone(); 4])));
+            let original = NDArray::from_host(storage, vec![2, 1, 2]).unwrap();
+            let result = program.invoke(0, std::slice::from_ref(&original)).unwrap();
+            assert!(Rc::ptr_eq(&original, &result));
+            let first = NDArray::from_host(array(&[0; 4]), vec![2, 1, 2]).unwrap();
+            let result = program
+                .invoke(1, &[first.clone(), original.clone()])
+                .unwrap();
+            assert_eq!(Rc::ptr_eq(&first, &result), element == Element::Int);
+            let RuntimeValue::NDArray(nd) = &*result else {
+                panic!()
+            };
+            let (_, _, data) = nd.machine_stage().unwrap();
+            assert!(
+                data.iter()
+                    .all(|v| slot(v, scalar).unwrap() == slot(&value, scalar).unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn planned_calls_without_normalization_are_rejected() {
+        use super::ndarrays::{Element, Op};
+        let a = Name::new("a", 1);
+        let x = Name::new("x", 2);
+        let map = Name::new("NDArray_map", 3);
+        let ops = HashMap::from([(map.clone(), ArrayOp::ND(Op::Map))]);
+        let ty = Scalar::NDArray(Element::Int, 1);
+        let planned = def(
+            "map_it",
+            4,
+            vec![a.clone()],
+            vec![ty],
+            ty,
+            app(&map, vec![var(&a), lambda(&x, var(&x))]),
+        );
+        let caller = def(
+            "caller",
+            5,
+            vec![a.clone()],
+            vec![ty],
+            ty,
+            app(&planned.name, vec![var(&a)]),
+        );
+        assert!(module_ir_with_arrays(&[planned, caller], &ops).is_err());
     }
 
     #[test]

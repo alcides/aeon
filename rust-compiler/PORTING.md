@@ -3353,3 +3353,84 @@ CPU reduction/filter examples), contract1, unsupported3, resource3,
 library3. All-target/all-feature build, fmt, Clippy -D warnings,
 three generator checks and precommit pass. LLVM 19.1.7 vs source
 22.1.0; no linked Python runtime.
+
+### Checkpoint 49: direct CPU destination-buffer map and zipWith plans
+
+- **Source seam:** `aeon/llvm/array_plan.py` extracts a single
+  collective stage even for direct map and zipWith. Match only exact
+  linked native `arr.map(f)` / `arr.zipWith(other, f)` bodies, with their
+  optional static Copy evidence. Require source/other parameters of
+  concrete rank and an inline scalar callback or exactly selected
+  scalar helper. Capture only scalar lexical variables used by the
+  callback, in first occurrence order; reject owned captures.
+- **Distinct stage ABI:** the public selected target keeps its checked
+  original argument signature. The actual LLVM stage receives source,
+  optional other, used scalar captures, and a separate destination
+  descriptor. The source and other are ordered by the operation, not
+  public parameter order. Ordinary selected machine calls to planned
+  targets are rejected until general normalization/inlining exists.
+- **Machine execution:** verify matching ranks and shapes before any
+  element access and use validated destination count and relative
+  descriptor offsets. Stage each input with its actual element
+  representation, invoke a concrete scalar callback, and store the
+  result using the declared output representation including i8 Bool.
+  The guarded write latch is independent of callback CFG; a shared
+  first error prevents later stores, and fuel bounds per-element work.
+  All computation occurs in actual LLVM CPU code.
+- **Host ownership:** verify zip shape equality before launch. The
+  same-type destination is the exact original first source owner;
+  a changed output element type receives a fresh managed zero-filled
+  NDArray of the same shape. Check the allocation bound first. CPU
+  staging allocates separate aligned input/output buffers even for the
+  same logical owner, as in the reference. Require the exact returned
+  destination address and element type before writeback. Write back
+  in stage argument order with destination last and preserve logical
+  owner, storage, shape, and managed version semantics. No publication
+  of partially computed output after a failed raw callback is claimed.
+- **Tests:** checked surface map/zip cases use concrete rank/shape
+  information and test ranks 1–3, zero axes, capture and branch
+  control flow, Bool and Float, changed output type and named helpers.
+  Raw native tests additionally cover all five widths, mixed-element
+  zip, original/fresh owner identity, managed version increments,
+  reversed public argument order and mismatched shapes before any
+  engine launch; ordinary machine calls to planned functions fail.
+  Independent reference CPU stage witnesses verify actual plan
+  count, identity, shapes, version and changed element type. Keep
+  source operator precedence as observed: write `(x+bias)-y` when
+  that is the intended association; do not silently fix the parser.
+- **Remaining:** direct scan/exclusive scan and axis reduction,
+  nested collective normalization, fusion and general branch/stage
+  scheduling, Unit/discard, runtime ghost rank/extent operations,
+  host-device coherence/GPU, broader providers, native synthesis,
+  full public CLI/LSP/packaging. Python remains authoritative.
+  No merge or cutover.
+
+Prior exact CI: checkpoint 48 Docs 52572283407 passed. Rust job
+162667229969 (run 52572283399) completed build, tests, Clippy, all
+standalone smoke steps and installed CLI checks; the remaining
+full differential step was cancelled at the job's 30-minute limit
+(17:13:41–17:43:55 UTC, differential step started 17:36:08).
+Extend only the migration job's overall budget to 60 minutes,
+leaving the full corpus, case expectations, transport batch size
+and per-request timeout unchanged.
+Python application run 52572283536 full-suite job 162667232592:
+32 failed, 7,550 passed, 303 skipped (31 pre-existing cvc5 API
+incompatibilities, one sklearn-removed classifier). Optional RL_MCTS
+job 162667232678 reports one cvc5 failure and 42 passed.
+No production Python files changed.
+
+Final validation: **66,704 independent requests, zero mismatches**
+(66,686 prior corpus plus 18 new actual checked-source machine
+comparisons). The PATH-absent 107-case NDArray smoke passed
+including its independent raw destination-plan witness. An initial
+smoke run's raw witness import of the non-installed repository tests
+package was corrected to exercise the reference planner/CPU engine
+directly; the entire smoke was re-run and passed. 236 Rust tests
+passed with LLVM required; 43 focused original Python CPU pipeline
+tests passed (54 deselected, six warnings), including original
+reference operations not yet ported. Installed CLI 39 exact
+comparisons and 39 native-only successes, one contract, three each
+unsupported/resource/library guard controls. All-target/all-feature
+build, formatting, Clippy -D warnings, three generator checks and
+precommit passed. Actual LLVM 19.1.7 vs source 22.1.0; no linked
+Python runtime.

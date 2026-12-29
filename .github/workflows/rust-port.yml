@@ -24,7 +24,9 @@ permissions:
 jobs:
   native-and-differential:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Expanded parity corpus plus standalone smokes exceeded the old job
+    # budget. Keep every comparison and per-request timeout unchanged.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4

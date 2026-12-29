@@ -2552,3 +2552,52 @@ in a 256-request batch; the full corpus then passed in 64-request
 batches with the identical time ceiling and unchanged parity
 expectations. All-target/all-feature build, formatting,
 Clippy -D warnings, three generator checks and precommit pass.
+
+### Checkpoint 49: direct destination-buffer ArrayPlan map and zipWith
+
+The actual linked intrinsic identities select a single direct host
+ArrayPlan stage, not a generic interpreter evaluation. Public argument
+arity remains unchanged; the stage uses source and optional other in
+operation order, followed by used scalar captures and the distinct
+destination descriptor. Lexical capture traversal preserves exact
+binder identity; owned captures are unsupported. Selected helper
+calls require the concrete scalar argument and result signature.
+Ordinary internal calls to planned targets are explicitly unsupported
+until normalization/inlining exists.
+
+The host rejects zip shape mismatch before machine invocation, and
+reuses the exact first owner for identical element type or allocates
+a fresh bounded managed zero-filled destination for changed element
+type. Separate aligned CPU staging for input(s) and destination
+preserves the source writeback order and identity/version behavior.
+The machine uses descriptor-relative offsets, rank/shape checks,
+the destination extent, guarded callback CFG and per-element fuel.
+All five raw widths and mixed type zip are supported. The specific
+destination descriptor address and element representation must
+match before host publication. The destination is written back last;
+partially completed outputs after a failed raw callback are not
+promised. No Python runtime or generic host evaluation fallback.
+
+Raw tests characterize original/fresh owners, both nonempty and
+zero-sized shapes, managed storage versions, input order independent
+of public parameter order, mixed widths and pre-launch shape guard.
+Checked surface comparisons include actual CPU launches, source
+precedence, scalar captures and named callbacks, and Bool output
+from Int inputs. The source raw stage witness runs the reference
+pipeline with a real LLVM engine. General collective pipelines,
+scan/reduce_axis, fusion, GPU and broader runtime/public product
+coverage are explicitly not yet migrated.
+
+Final validation: **66,704 independent requests, zero mismatches**
+(66,686 prior full re-run plus 18 checked-source actual CPU
+comparisons), 236 Rust tests with LLVM required, 43 focused source
+CPU pipeline tests (six warnings), 107 total PATH-absent checked
+NDArray machine comparisons and separate reference raw ownership
+witnesses. Installed CLI 39 exact comparisons and 39 native-only
+successes, one contract and three each unsupported/resource/library
+controls. All-target/all-feature build, formatting, Clippy -D
+warnings, three generator checks and precommit pass. Prior exact
+migration CI passed build/test/Clippy and standalone smokes but
+the final differential step was cancelled at the 30-minute job
+limit; increase overall budget to 60 minutes without reducing
+the corpus, case expectations, or per-request limits.

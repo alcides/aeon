@@ -58,6 +58,8 @@ pub(super) enum Op {
     Dimension,
     Fill,
     MapRows,
+    Map,
+    ZipWith,
     Reduce,
     Filter,
     Reshape(u8),
@@ -105,6 +107,12 @@ pub(super) fn pattern(name: &str) -> Option<(Op, &'static str, &'static [&'stati
             &["_evidence", "arr", "f", "z"],
         ),
         "NDArray_filter" => (Op::Filter, "arr.filter(f)", &["_evidence", "arr", "f"]),
+        "NDArray_map" => (Op::Map, "arr.map(f)", &["_evidence", "arr", "f"]),
+        "NDArray_zipWith" => (
+            Op::ZipWith,
+            "arr.zipWith(other, f)",
+            &["_evidence", "_evidence", "arr", "other", "f"],
+        ),
         "NDArray_map_rows" => (Op::MapRows, "arr.map_rows(f)", &["_evidence", "arr", "f"]),
         "NDArray_fill" => (Op::Fill, "arr.fill(value)", &["arr", "value"]),
         "NDArray_to_1d" => (Op::Reshape(1), "arr.to_1d()", &["arr"]),
@@ -120,6 +128,188 @@ pub(super) fn pattern(name: &str) -> Option<(Op, &'static str, &'static [&'stati
         ),
         _ => return None,
     })
+}
+
+/// Direct ArrayPlan elementwise stage. Only exact linked applications
+/// are admitted here. The ordinary checked signature and the machine
+/// stage signature are deliberately separate.
+#[derive(Clone, Debug)]
+pub(super) struct PlanEntry {
+    indices: Vec<usize>,
+    input_count: usize,
+    callback: Term,
+}
+impl PlanEntry {
+    pub(super) fn select(def: &Definition, ops: &HashMap<Name, arrays::ArrayOp>) -> Option<Self> {
+        let mut term = peel(&def.body).ok()?;
+        let mut args = vec![];
+        while let TermNode::Application { fun, arg } = &*term.node {
+            args.push(arg);
+            if args.len() > 5 {
+                return None;
+            }
+            term = peel(fun).ok()?;
+        }
+        let TermNode::Var { name } = &*term.node else {
+            return None;
+        };
+        let count = match ops.get(name)? {
+            arrays::ArrayOp::ND(Op::Map) => 1,
+            arrays::ArrayOp::ND(Op::ZipWith) => 2,
+            _ => return None,
+        };
+        args.reverse();
+        if args.len() == 2 * count + 1 {
+            if !args[..count]
+                .iter()
+                .all(|t| matches!(peel(t).ok().map(|t| &*t.node), Some(TermNode::Var { .. })))
+            {
+                return None;
+            }
+            args.drain(..count);
+        }
+        if args.len() != count + 1 {
+            return None;
+        }
+        let Scalar::NDArray(_, rank) = def.sig.result else {
+            return None;
+        };
+        let mut indices = vec![];
+        for arg in &args[..count] {
+            let TermNode::Var { name } = &*peel(arg).ok()?.node else {
+                return None;
+            };
+            let index = def.params.iter().position(|p| p == name)?;
+            if !matches!(def.sig.args[index], Scalar::NDArray(_, r) if r == rank) {
+                return None;
+            }
+            // Source variable traversal deduplicates the same input.
+            // Checked linear code cannot pass the same owner twice.
+            if indices.contains(&index) {
+                return None;
+            }
+            indices.push(index);
+        }
+        let callback = args[count].clone();
+        // Scalar captures follow the inputs. The source lowerer does not
+        // allow a callback to capture an owned NDArray.
+        fn collect(
+            t: &Term,
+            def: &Definition,
+            bound: &mut Vec<Name>,
+            out: &mut Vec<usize>,
+            depth: usize,
+        ) -> Option<()> {
+            if depth > MAX_DEPTH {
+                return None;
+            }
+            match &*peel(t).ok()?.node {
+                TermNode::Var { name } if !bound.contains(name) => {
+                    if let Some(i) = def.params.iter().position(|p| p == name) {
+                        if !matches!(
+                            def.sig.args[i],
+                            Scalar::I32 | Scalar::I64 | Scalar::F32 | Scalar::F64 | Scalar::Bool
+                        ) {
+                            return None;
+                        }
+                        if !out.contains(&i) {
+                            out.push(i);
+                        }
+                    }
+                }
+                TermNode::Application { fun, arg } => {
+                    collect(fun, def, bound, out, depth + 1)?;
+                    collect(arg, def, bound, out, depth + 1)?;
+                }
+                TermNode::Abstraction { var_name, body } => {
+                    bound.push(var_name.clone());
+                    collect(body, def, bound, out, depth + 1)?;
+                    bound.pop();
+                }
+                TermNode::Let {
+                    var_name,
+                    var_value,
+                    body,
+                    ..
+                } => {
+                    collect(var_value, def, bound, out, depth + 1)?;
+                    bound.push(var_name.clone());
+                    collect(body, def, bound, out, depth + 1)?;
+                    bound.pop();
+                }
+                TermNode::If {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    collect(cond, def, bound, out, depth + 1)?;
+                    collect(then, def, bound, out, depth + 1)?;
+                    collect(otherwise, def, bound, out, depth + 1)?;
+                }
+                TermNode::Literal { .. } | TermNode::Var { .. } => (),
+                _ => return None,
+            }
+            Some(())
+        }
+        collect(&callback, def, &mut vec![], &mut indices, 0)?;
+        Some(Self {
+            indices,
+            input_count: count,
+            callback,
+        })
+    }
+    pub(super) fn signature(&self, sig: &Signature) -> Signature {
+        let mut args = self
+            .indices
+            .iter()
+            .map(|&i| sig.args[i])
+            .collect::<Vec<_>>();
+        args.push(sig.result);
+        Signature {
+            args,
+            result: sig.result,
+        }
+    }
+    pub(super) fn stage(&self, def: &Definition) -> Definition {
+        let mut stage = def.clone();
+        stage.sig = self.signature(&def.sig);
+        stage.params = self
+            .indices
+            .iter()
+            .map(|&i| def.params[i].clone())
+            .collect();
+        stage
+    }
+    pub(super) fn arguments(
+        &self,
+        sig: &Signature,
+        args: &[Rc<RuntimeValue>],
+    ) -> Result<Vec<Rc<RuntimeValue>>, RuntimeError> {
+        let mut values = self
+            .indices
+            .iter()
+            .map(|&i| args[i].clone())
+            .collect::<Vec<_>>();
+        let RuntimeValue::NDArray(source) = &*values[0] else {
+            return Err(RuntimeError::NDArrayValue);
+        };
+        let shape = source.machine_shape()?;
+        if self.input_count == 2 {
+            let RuntimeValue::NDArray(other) = &*values[1] else {
+                return Err(RuntimeError::NDArrayValue);
+            };
+            if other.machine_shape()? != shape {
+                return Err(RuntimeError::NDArrayValue);
+            }
+        }
+        let destination = if sig.args[self.indices[0]] == sig.result {
+            values[0].clone()
+        } else {
+            NDArray::machine_destination(shape)?
+        };
+        values.push(destination);
+        Ok(values)
+    }
 }
 
 #[repr(C)]
@@ -501,6 +691,126 @@ impl Emitter<'_> {
         Ok(a.clone())
     }
 
+    pub(super) fn nd_elementwise_plan(
+        &mut self,
+        plan: &PlanEntry,
+        def: &Definition,
+        env: &HashMap<Name, Value>,
+    ) -> Result<Value, String> {
+        let Scalar::NDArray(output, rank) = def.sig.result else {
+            return Err("LLVM plan output type".into());
+        };
+        let dst = Value::new(def.sig.result, format!("%arg{}", def.params.len()));
+        let inputs = def.params[..plan.input_count]
+            .iter()
+            .map(|n| env[n].clone())
+            .collect::<Vec<_>>();
+        let zero = Value::new(Scalar::I64, "0");
+        let one = Value::new(Scalar::I64, "1");
+        // Host stages only validated live descriptors; additionally
+        // verify rank and matching extents before accessing any cells.
+        let mut valid = Value::new(Scalar::Bool, "true");
+        for a in inputs.iter().chain(std::iter::once(&dst)) {
+            let nonnull = self.reg(Scalar::Bool, format!("icmp ne ptr {}, null", a.text));
+            valid = self.op("and", &valid, &nonnull, Scalar::Bool);
+        }
+        let check = self.label_name();
+        let active = self.label_name();
+        let invalid = self.label_name();
+        let failed = self.label_name();
+        let exit = self.label_name();
+        self.cond(&valid, &check, &invalid);
+        self.start(&check);
+        let mut valid = Value::new(Scalar::Bool, "true");
+        let rank_value = Value::new(Scalar::I64, rank.to_string());
+        for a in inputs.iter().chain(std::iter::once(&dst)) {
+            let actual_rank = self.nd_load(a, 2, None);
+            let same = self.op("icmp eq", &actual_rank, &rank_value, Scalar::Bool);
+            valid = self.op("and", &valid, &same, Scalar::Bool);
+            for axis in 0..rank {
+                let axis = Value::new(Scalar::I64, axis.to_string());
+                let size = self.nd_load(a, 3, Some(&axis));
+                let expected = self.nd_load(&dst, 3, Some(&axis));
+                let same = self.op("icmp eq", &size, &expected, Scalar::Bool);
+                valid = self.op("and", &valid, &same, Scalar::Bool);
+            }
+        }
+        self.cond(&valid, &active, &invalid);
+        self.start(&invalid);
+        self.line("store i64 6, ptr %state, align 8");
+        self.branch(&failed);
+        self.start(&active);
+        let count = self.nd_count(&dst, rank);
+        let dst_offset = self.nd_load(&dst, 1, None);
+        let offsets = inputs
+            .iter()
+            .map(|a| self.nd_load(a, 1, None))
+            .collect::<Vec<_>>();
+        let fuel_ptr = self.reg(Scalar::Ptr, "getelementptr i64, ptr %state, i64 1");
+        let test = self.label_name();
+        let fuel_check = self.label_name();
+        let spent = self.label_name();
+        let body = self.label_name();
+        let write = self.label_name();
+        let done = self.label_name();
+        self.branch(&test);
+        self.start(&test);
+        let next = format!("%plan_next{}", self.next);
+        let idx = self.reg(
+            Scalar::I64,
+            format!("phi i64 [0, %{active}], [{next}, %{write}]"),
+        );
+        let within = self.op("icmp ult", &idx, &count, Scalar::Bool);
+        self.cond(&within, &fuel_check, &done);
+        self.start(&fuel_check);
+        let fuel = self.reg(
+            Scalar::I64,
+            format!("load i64, ptr {}, align 8", fuel_ptr.text),
+        );
+        let has = self.op("icmp ne", &fuel, &zero, Scalar::Bool);
+        self.cond(&has, &body, &spent);
+        self.start(&spent);
+        self.line("store i64 3, ptr %state, align 8");
+        self.branch(&failed);
+        self.start(&body);
+        let remaining = self.op("sub", &fuel, &one, Scalar::I64);
+        self.line(format!(
+            "store {}, ptr {}, align 8",
+            remaining.typed(),
+            fuel_ptr.text
+        ));
+        let mut values = vec![];
+        for (a, offset) in inputs.iter().zip(&offsets) {
+            let Scalar::NDArray(element, _) = a.logical else {
+                return Err("LLVM plan input type".into());
+            };
+            let pos = self.op("add", offset, &idx, Scalar::I64);
+            let ptr = self.nd_element_ptr(a, element, &pos);
+            values.push(self.nd_read(&ptr, element));
+        }
+        let mut captures = env.clone();
+        captures.retain(|_, v| !matches!(v.logical, Scalar::NDArray(..)));
+        let v = self.nd_callback(&plan.callback, &values, output.scalar(), &captures, 0)?;
+        let state = self.reg(Scalar::I64, "load i64, ptr %state, align 8");
+        let clean = self.op("icmp eq", &state, &zero, Scalar::Bool);
+        self.cond(&clean, &write, &failed);
+        self.start(&write);
+        let pos = self.op("add", &dst_offset, &idx, Scalar::I64);
+        let ptr = self.nd_element_ptr(&dst, output, &pos);
+        self.nd_write(&ptr, output, &v);
+        self.line(format!("{next} = add i64 {}, 1", idx.text));
+        self.branch(&test);
+        self.start(&done);
+        self.branch(&exit);
+        self.start(&failed);
+        self.branch(&exit);
+        self.start(exit);
+        Ok(self.reg(
+            def.sig.result,
+            format!("phi ptr [{}, %{done}], [null, %{failed}]", dst.text),
+        ))
+    }
+
     /// Scalar callback ABI is shared by the two sequential collectives.
     /// Inline lambda bodies retain their lexical environment, as in the
     /// source callback visitor. A named callback is a selected machine
@@ -724,6 +1034,9 @@ impl Emitter<'_> {
         env: &mut HashMap<Name, Value>,
         depth: usize,
     ) -> Result<Value, String> {
+        if matches!(op, Op::Map | Op::ZipWith) {
+            return Err("LLVM NDArray map/zipWith requires a selected ArrayPlan stage".into());
+        }
         let raw = if matches!(op, Op::MapRows | Op::Reduce | Op::Filter) {
             let arity = if matches!(op, Op::Reduce) { 3 } else { 2 };
             if raw.len() == arity + 1 {
@@ -812,6 +1125,9 @@ impl Emitter<'_> {
         self.branch(&join);
         self.start(active);
         let value = match op {
+            Op::Map | Op::ZipWith => {
+                return Err("LLVM NDArray map/zipWith requires a selected ArrayPlan stage".into());
+            }
             Op::Count => {
                 let count = self.nd_count(&a, rank);
                 self.cast(count, Scalar::I32)?
