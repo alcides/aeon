@@ -35,6 +35,7 @@ pub mod surface_equality;
 pub mod name_resolution;
 
 pub mod compilation;
+pub mod compilation_artifact;
 pub mod module_interface;
 pub mod module_link;
 pub mod module_resolution;

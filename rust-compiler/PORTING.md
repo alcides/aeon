@@ -2360,3 +2360,99 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   (52436767658 and 52436767659); independent Python application
   52436767633 failed separately. No production Python changes, merger
   or default cutover.
+
+### 35. Native source-unit artifact persistence
+
+- Ported the source `compilation/serialize.py` / compilation-session
+  behavior to `compilation_artifact.rs`, with an explicitly different
+  **authenticated typed native** format (`.aen`, format 2), independent
+  of and never reading/writing Python's pickled AEC v14. Unix-only
+  opt-in `aeon-native --check --cache-dir DIR --cache-stats` (or
+  library `ArtifactStore`); no implicit project-side lookup/writes.
+- The cache serializes the real bound core, source spans/IDs, exact
+  ordered scope and reconstructed shared binder/name cells, actual sugar
+  and core exports, declarations, registries and metadata, dependency
+  paths/source digests/order and local output. No proof results/trusted
+  names or checked-body field. Exact compiler/build/solver identity,
+  canonical path/module/source hash, options and allocation/constructor
+  state are required; advance the real fresh counter to the saved end.
+  Build identity hashes the native implementation and tables, Cargo
+  lock/manifest, build script and toolchain/target/config, and includes
+  the actual linked solver version at runtime, avoiding hashing the
+  whole debug executable for every check.
+- Genuine cold-to-warm reuse skips parsing for ordinary leaf units;
+  dependent ordinary units always parse source and run actual import
+  resolution/compilation first. Match the exact current ordered
+  dependency dictionary, including source identities and bounded
+  structural fingerprints of complete current bound units, and the
+  post-dependency allocation and registry state. A hit therefore skips
+  importer elaboration/lowering, not source dependency validation.
+  Direct/transitive changes, retyping, deletion and path resolution
+  change invalidate actual cached inputs. Cold and warm native paths
+  still use actual main/theorem body checking. Ordinary modules with
+  theorem/decorator in their graph, main units, overlays, in-memory
+  source, package-only imports and no-cache requests do not persist.
+  Unsupported/deep/unserializable data recompiles source.
+- Explicit local trust store: current-user-owned directory and files
+  with no group/other access, held directory descriptor, no-follow
+  regular file opens with bounded reads, locally generated random key,
+  HMAC-SHA256 over magic/slot/payload before decoding. Private exclusive
+  temp files, atomic publication/replacement and file sync. Corruption,
+  unauthenticated/other-store/other-slot objects, incompatible build,
+  version, invalid wire/allocator/dependency inputs all become misses.
+  Authenticated data is not a proof: the restored ordinary body remains
+  unchecked. The local key is not protection against arbitrary
+  same-user code that already controls the chosen store; no untrusted
+  artifact import. One stable slot per path/module/format; no whole
+  store deletion/retention policy or non-Unix implementation yet.
+- Added real cold/warm file compilation differential corpus: exact
+  bound scalar/refined/polymorphic definitions, private/explicit
+  exports, inductive declarations/measure aliases, dotted names,
+  actual linked main and library runtime values, reexports, invalid
+  provider check, real three-deep dependency chain and diamond, actual
+  List standard-library path. All requests require actual native disk
+  hits and exact cold/warm observable output before comparing to the
+  independent source compiler.
+- Unit regression tests cover full scope graph aliasing across all
+  binder variants, fresh count and AST/interface equality; explicit
+  disabled/overlay modes; transitive runtime value 42 -> 43 with
+  actual cache invalidation; source resolution change; cached unchecked
+  bad provider cannot prove a false theorem; authenticated malformed
+  version/build/shape/allocator data and oversized file miss.
+  Installed CLI test uses real separate native OS processes with
+  Python absent from PATH, a private store, actual dependency graph
+  changes, invalid provider and excluded decorator/theorem cases,
+  truncation, tampering, cross-store/slot and symlink protection,
+  concurrent setup, non-private initialization failure and actual
+  independent Python source comparisons.
+- Next: actual core decorator execution and diagnostic rendering,
+  cross-unit output, native runtime contracts and provider interop,
+  LLVM/GPU, general native synthesis worklist/search orchestration and
+  validation, full product CLI/LSP/packaging. Native artifact storage
+  remains opt-in and not an artifact interchange format or cutover.
+- Final verification: **64,123 aggregate differential requests, zero
+  mismatches** (6m49.076s), including **15 new actual cold/warm native
+  artifact comparisons** with real cache hits and independent source
+  execution. All-target/all-feature build, **186 Rust tests**, fmt and
+  Clippy -D warnings passed. All seven existing PATH-absent smoke
+  scripts passed (242 connected and 350 direct requests, 67 actual
+  compiler and 21 raw linker requests, plus the separate unsafe
+  provider gate). All three native grammar/Unicode generation checks
+  passed. The installed native cache test passed **44 real process
+  invocations, 12 independent source comparisons**, zero mismatches;
+  existing installed --check test passed 25 invocations/18 stream
+  comparisons (17 exact; one installed search path normalized),
+  zero mismatches. Neither binary dynamically links Python or Z3.
+  Frozen Python focused compilation/cache/link/import/theorem plus
+  core decorator reference tests **76 passed** (six warnings,
+  20.91s); core decorators remain the next native action, not a
+  claimed port. Linux process and filesystem tests passed; the Unix
+  implementation has not been run on macOS and is explicitly
+  unavailable on non-Unix. All precommit hooks passed. Git ignore
+  guards cover the native artifact extension and local key; this is
+  not a substitute for a private trusted directory. Prior exact
+  checkpoint 34 CI Rust 52447621022 and Docs 52447620847 succeeded;
+  Python application 52447620844 failed separately (full suite 32
+  failed, 7,551 passed, 302 skipped, and optional RL_MCTS cvc5 failure),
+  consistent with the previously diagnosed fresh dependency API drift.
+  No production Python changes, merger or default cutover.

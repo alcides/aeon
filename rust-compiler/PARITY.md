@@ -1636,3 +1636,100 @@ checkout. Cross-unit compile-time output accumulation, core decorators,
 deterministic solver resource limits, runtime/codegen, synthesis
 backends, artifact persistence and the rest of the public interface
 remain unfinished. This is not a full native compiler cutover.
+
+## Stage 35: validated native library artifacts
+
+The staged check-only executable has an **opt-in** persistent native
+cache. For example, on Unix, choose a new directory in a trusted
+user-controlled location (the parent must already exist):
+
+```sh
+aeon-native --check --cache-dir "$HOME/.aeon-native-cache" --cache-stats Main.ae
+```
+
+This is a new native format, not a reader/writer of Python's version-14
+pickled `.aec` sidecar. Native compilation does not inspect or change
+Python sidecars. Without an explicit store, the native compiler still
+uses its compilation-local source/module cache only and writes no
+artifacts. The library API accepts an explicitly opened
+`ArtifactStore`; `CompilationSession::artifact_stats` exposes actual
+disk hits, misses and writes. The optional CLI stats line is emitted on
+stderr separately from compiler diagnostics. The cache's absence,
+corruption or unavailability is a miss, never evidence of proof success.
+On a platform without the Unix implementation, explicit opt-in reports
+the cache unavailable and the compiler uses actual source.
+
+The cache stores versioned typed native data: the actual complete
+ordinary library core, source locations and binding IDs, context entry
+order, mutable shared-name/binder alias graph, exports (including
+captured sugar types), type/class/instance/inductive declarations,
+constructor and class registries, metadata, local output, and ordered
+direct/transitive dependency sources. Immutable `Name` values retain
+their text and arbitrary-precision IDs; allocation addresses are not
+portable. A restored scope uses fresh containers and reconstructs its
+shared mutable identities explicitly; no trusted-name set, proof result,
+or checked-body flag is serialized. Restored ordinary libraries are
+**unchecked bodies**, exactly like the cold library stage. They cannot
+make an invalid provider prove a theorem; actual linked provider bodies
+are still checked by the main/theorem verification path.
+
+Cache reuse requires an exact SHA-256 source digest (universal newlines
+as in the Python reader), canonical source path, explicit module
+identity, relevant compilation options, exact incoming fresh-counter
+state and constructor registry, format revision, native build
+fingerprint, and actual linked Z3 version. The build fingerprint includes
+the native source tree and generated grammar tables, build script,
+Cargo.toml/Cargo.lock, Rust compiler version and target/profile/features/
+code-generation configuration. On a hit the allocation interval is
+advanced to its actual stored end; old IDs cannot be silently reallocated.
+A leaf library can skip parsing and subsequent compiler phases. An
+importing ordinary library still parses actual current source and
+compiles/resolves the real dependency graph (recursively eligible for
+artifact reuse). Only then can it skip elaboration/lowering: the source
+dependency dictionary order, all current canonical dependency paths and
+hashes, full bound dependency unit fingerprints, incoming allocation
+and constructor state must match. This preserves current dependency
+errors and reacts to a direct or transitive edit, deletion, resolution
+change or changed bound interface/registry. In contrast, Python's source
+disk-cache path can skip the importer parse entirely.
+
+The cache is conservative: main programs, theorem bodies, decorators
+(which may read files) and ordinary libraries whose current graph
+contains these are not restored from artifacts. Editor overlays,
+in-memory source compilation, package-only imports, and explicit
+no-cache compilation cannot read or write this disk store. Larger or
+deeper payloads that exceed the bounded format/decode checks also fall
+back to source. Future effectful compile-time providers must either add
+their real external inputs to the validity contract or disable
+persistence for the affected graph. No general persistent solver/proof
+cache or runtime result cache is claimed.
+
+**Trust boundary.** Only designate a private local cache directory you
+control. Do not select one supplied by an untrusted repository or copy
+its authentication key. The Unix store requires current-user ownership
+and no group/other access; it holds the verified directory descriptor,
+uses relative no-follow opens with private regular files and bounded
+reads, and creates a 32-byte random local key only in the designated
+directory. HMAC-SHA256 covers the format magic, exact internal cache
+slot and payload; verify before any AST decode. A plain source checksum
+is not sufficient authentication. Concurrent initialization uses
+exclusive temporary files and an atomic no-overwrite key publication;
+data writes use private exclusive temporary files and atomic replacement
+with file sync, preventing partial or symlink-target writes. Payloads
+are bounded to 16 MiB and the decoder's depth limit remains enabled.
+A slot is stable per canonical path/module/format instead of producing
+a file for every source edit or build. This is local compiler-owned
+cache storage, **not an artifact interchange format** or protection
+against arbitrary code already running as the same user with access to
+the key. Whole-store cleanup/retention policy and a non-Unix private
+storage implementation remain follow-ups.
+
+The repository ignores `.aen` and `local-authentication.key` to avoid
+accidentally putting local cache data in Git; the selected directory
+should nevertheless stay private and outside shared repositories.
+This checkpoint was verified on Linux: 15 actual warm artifact
+differential requests (included in 64,123 total, zero mismatches), 44
+real installed native cache process invocations (12 independently
+compared with the original source CLI), and source/graph invalidation,
+wire roundtrip and authentication safety tests. macOS filesystem
+behavior has not been run in this checkpoint.

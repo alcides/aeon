@@ -2,6 +2,7 @@
 //! Deliberately separate until all modes and diagnostics have parity.
 use aeon_compiler::{
     compilation::{CompilationSession, CompileOptions, CompileOutcome, CompileProblem, Issue},
+    compilation_artifact::ArtifactStore,
     location::Location,
     module_resolution::{CompilationOptions, SourceSession, split_aeonpath},
     refinement_warnings::Warning,
@@ -14,16 +15,21 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "Usage: aeon-native --check [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Only the check-only entry point is implemented.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n";
+const HELP: &str = "Usage: aeon-native --check [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Only the check-only entry point is implemented.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
 struct Args {
     path: PathBuf,
     no_main: bool,
     strict: bool,
+    cache_dir: Option<PathBuf>,
+    cache_stats: bool,
 }
 fn args() -> Result<Option<Args>, String> {
     let mut path = None;
     let (mut check, mut no_main, mut strict, mut positional) = (false, false, false, false);
-    for a in std::env::args_os().skip(1) {
+    let mut args = std::env::args_os().skip(1);
+    let mut cache_dir = None;
+    let mut cache_stats = false;
+    while let Some(a) = args.next() {
         if !positional {
             match a.to_str() {
                 Some("--help" | "-h") => {
@@ -49,6 +55,25 @@ fn args() -> Result<Option<Args>, String> {
                     strict = true;
                     continue;
                 }
+                Some("--cache-dir") => {
+                    let directory = args.next().ok_or("Missing cache directory")?;
+                    if directory.is_empty()
+                        || directory.to_str().is_some_and(|s| s.starts_with('-'))
+                    {
+                        return Err(
+                            "Missing cache directory (use ./ for a directory beginning with '-')"
+                                .into(),
+                        );
+                    }
+                    if cache_dir.replace(PathBuf::from(directory)).is_some() {
+                        return Err("Specify --cache-dir only once".into());
+                    }
+                    continue;
+                }
+                Some("--cache-stats") => {
+                    cache_stats = true;
+                    continue;
+                }
                 Some("--") => {
                     positional = true;
                     continue;
@@ -70,6 +95,8 @@ fn args() -> Result<Option<Args>, String> {
         path: path.ok_or("Missing source file")?,
         no_main,
         strict,
+        cache_dir,
+        cache_stats,
     }))
 }
 fn libraries() -> Option<PathBuf> {
@@ -323,7 +350,13 @@ fn run() -> u8 {
         paths,
         CompilationOptions::default(),
     ));
-    report(
+    if let Some(dir) = options.cache_dir {
+        match ArtifactStore::open(&dir) {
+            Ok(store) => compiler.attach_artifact_store(store),
+            Err(e) => eprintln!("Native artifact cache unavailable; compiling source: {e}"),
+        }
+    }
+    let status = report(
         compiler.compile_file(
             Path::new(&options.path),
             CompileOptions {
@@ -334,7 +367,18 @@ fn run() -> u8 {
             },
         ),
         options.strict,
-    )
+    );
+    if options.cache_stats {
+        if let Some(s) = compiler.artifact_stats() {
+            eprintln!(
+                "Native artifact cache: hits={} misses={} writes={}",
+                s.hits, s.misses, s.writes
+            );
+        } else {
+            eprintln!("Native artifact cache: disabled");
+        }
+    }
+    status
 }
 fn main() -> ExitCode {
     // Large actual import spines need a bounded deliberate stack. No Python

@@ -293,6 +293,7 @@ def main():
         literal_models_differential.corpus(),
         literal_models_differential.connected_corpus(),
         compilation_differential.corpus(),
+        compilation_differential.artifact_corpus(),
         compilation_differential.link_corpus(),
         smt_prepare_differential.connected_set_corpus(),
         smt_prepare_differential.connected_datatype_corpus(),

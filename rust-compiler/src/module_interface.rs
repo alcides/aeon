@@ -10,10 +10,10 @@ use crate::{
     name_resolution::{QualifiedScope, UnqualifiedScope, bare_name, is_native_import},
     surface_ast::{Definition, InductiveDecl, STerm, STermNode, SType},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModuleExport {
     pub bare_name: String,
     pub internal_name: Name,

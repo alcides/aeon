@@ -65,6 +65,15 @@ impl FreshCounter {
     pub fn count(&self) -> &BigInt {
         &self.0
     }
+    /// Restore the end of an authenticated compiler allocation interval.
+    /// A cache hit must never roll back the compilation-local allocator.
+    pub(crate) fn advance_to(&mut self, end: &BigInt) -> bool {
+        if end < &self.0 {
+            return false;
+        }
+        self.0 = end.clone();
+        true
+    }
     pub fn fresh(&mut self) -> BigInt {
         self.0 += 1;
         self.0.clone()

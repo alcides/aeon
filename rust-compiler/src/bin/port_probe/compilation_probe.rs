@@ -1,6 +1,7 @@
 use aeon_compiler::{
     ast::{Term, TermNode},
     compilation::{CompilationSession, CompileOptions, CompileOutcome, CompileProblem},
+    compilation_artifact::ArtifactStore,
     module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
 };
 use serde::Deserialize;
@@ -25,6 +26,10 @@ pub struct Request {
     overrides: Vec<Vec<(PathBuf, String)>>,
     #[serde(default)]
     exact: bool,
+    #[serde(default)]
+    artifact_dir: Option<PathBuf>,
+    #[serde(default)]
+    minimum_artifact_hits: usize,
 }
 fn spine(term: &Term, exact: bool) -> Vec<Value> {
     let mut names = vec![];
@@ -95,13 +100,16 @@ fn summarize(r: CompileOutcome, s: &CompilationSession, req: &Request) -> Value 
         "runtime":if req.evaluate{super::runtime_probe::connected(&linked.core,&u.registry)}else{Value::Null}
     })
 }
-pub fn run(req: Request) -> Value {
-    let mut s = CompilationSession::new(SourceSession::new(
+fn session(req: &Request) -> CompilationSession {
+    CompilationSession::new(SourceSession::new(
         req.cwd.clone(),
         package_libraries_dir(&req.package),
         vec![],
         CompilationOptions::default(),
-    ));
+    ))
+}
+pub fn run(req: Request) -> Value {
+    let mut s = session(&req);
     let options = CompileOptions {
         is_main: !req.library,
         module_path: req.module_path.clone(),
@@ -109,6 +117,33 @@ pub fn run(req: Request) -> Value {
         strict_decidable: req.strict,
         ..CompileOptions::default()
     };
+    if let Some(dir) = &req.artifact_dir {
+        if !req.overrides.is_empty() {
+            return json!({"artifact_error": "replay and overlays are separate tests"});
+        }
+        match ArtifactStore::open(dir) {
+            Ok(store) => s.attach_artifact_store(store),
+            Err(e) => return json!({"artifact_error": e.to_string()}),
+        }
+        let cold = summarize(s.compile_file(&req.path, options.clone()), &s, &req);
+        // A fresh compilation session, no in-memory modules or allocator
+        // state retained. Only the authenticated disk artifacts may be reused.
+        let mut warm = session(&req);
+        match ArtifactStore::open(dir) {
+            Ok(store) => warm.attach_artifact_store(store),
+            Err(e) => return json!({"artifact_error": e.to_string()}),
+        }
+        let actual = summarize(warm.compile_file(&req.path, options.clone()), &warm, &req);
+        let cold_stats = s.artifact_stats().unwrap();
+        let warm_stats = warm.artifact_stats().unwrap();
+        if cold != actual
+            || warm_stats.hits < req.minimum_artifact_hits
+            || cold_stats.writes < req.minimum_artifact_hits
+        {
+            return json!({"artifact_error":"cold/warm parity or actual hit requirement failed","cold":cold,"warm":actual,"cold_stats":format!("{cold_stats:?}"),"warm_stats":format!("{warm_stats:?}")});
+        }
+        return actual;
+    }
     let first = s.compile_file(&req.path, options.clone());
     if req.overrides.is_empty() {
         return summarize(first, &s, &req);

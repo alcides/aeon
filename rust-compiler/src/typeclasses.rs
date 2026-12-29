@@ -10,12 +10,12 @@ use crate::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClassInfo {
     pub parameters: KindBinders,
     pub supers: TypeBinders,
 }
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InstanceInfo {
     pub dict_name: Name,
     pub foralls: Vec<Name>,
@@ -23,7 +23,7 @@ pub struct InstanceInfo {
     pub type_args: Vec<SType>,
     pub constraints: Vec<SType>,
 }
-#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Registry {
     pub classes: BTreeMap<String, ClassInfo>,
     pub instances: BTreeMap<String, Vec<InstanceInfo>>,

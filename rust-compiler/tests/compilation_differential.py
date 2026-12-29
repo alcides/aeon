@@ -251,6 +251,94 @@ def corpus():
         yield request({}, path=str(REPO / f"examples/probabilistic/{name}.ae"), main_hole=False)
 
 
+def artifact_corpus():
+    """Real on-disk warm unit replays, with exact source/native comparison.
+
+    The native probe first compiles cold, creates a new compiler session,
+    requires a real hit and compares the full result with the cold output.
+    The separate source oracle still runs the original source compiler.
+    """
+    fixtures = [
+        request({"Lib.ae": "def value:Int:=7;"}, path="Lib.ae", library=True, exact=True),
+        request({"Lib.ae": "def inc(n:Int):{r:Int | r=n+1}:=n+1;"}, path="Lib.ae", library=True, exact=True),
+        request({"Lib.ae": "def identity(x:a):a:=x;"}, path="Lib.ae", library=True),
+        request({"Lib.ae": "private def secret:Int:=7; def public:Int:=secret;"}, path="Lib.ae", library=True),
+        request({"Lib.ae": "def shown:Int:=1; def hidden:Int:=2; export (shown);"}, path="Lib.ae", library=True),
+        request({"Lib.ae": "inductive Public | mk_public:Public export (mk_public);"}, path="Lib.ae", library=True),
+        request(
+            {"Lib.ae": "inductive Counter | zero:Counter + size(value:Counter):Int export (size);"},
+            path="Lib.ae",
+            library=True,
+        ),
+        request(
+            {"Pkg/Counter.ae": "def inc(n:Int):Int:=n+1;"},
+            path="Pkg/Counter.ae",
+            library=True,
+            module_path="Pkg.Counter",
+            exact=True,
+        ),
+        request(
+            {
+                "Counter.ae": "def inc(n:Int):Int:=n+1;",
+                "Main.ae": "import Counter; def main(u:Int):Int:=Counter.inc 41;",
+            },
+            evaluate=True,
+            exact=True,
+        ),
+        request(
+            {"A.ae": "def value:Int:=41;", "B.ae": "import A; def value:Int:=A.value+1;"},
+            path="B.ae",
+            library=True,
+            evaluate=True,
+        ),
+        request(
+            {
+                "A.ae": "def value:Int:=41;",
+                "B.ae": "import A; export A (value);",
+                "Main.ae": "import B; def main(u:Int):Int:=B.value+1;",
+            },
+            evaluate=True,
+        ),
+        request({"A.ae": "def bad:{v:Int | v>0}:=0;", "Main.ae": "import A; def main(u:Int):Int:=A.bad;"}),
+    ]
+    fixtures = [(fixture, 2 if i in (9, 10) else 1) for i, fixture in enumerate(fixtures)]
+    fixtures.extend(
+        [
+            (
+                request(
+                    {
+                        "A.ae": "def value:Int:=40;",
+                        "B.ae": "import A; def value:Int:=A.value+1;",
+                        "C.ae": "import B; def value:Int:=B.value+1;",
+                    },
+                    path="C.ae",
+                    library=True,
+                    evaluate=True,
+                ),
+                3,
+            ),
+            (
+                request(
+                    {
+                        "Shared.ae": "def twice(x:Int):Int:=x+x;",
+                        "Left.ae": "import Shared; def lhs:Int:=Shared.twice 10;",
+                        "Right.ae": "import Shared; def rhs:Int:=Shared.twice 11;",
+                        "Main.ae": "import Left; import Right; def main(u:Int):Int:=Left.lhs+Right.rhs;",
+                    },
+                    evaluate=True,
+                ),
+                3,
+            ),
+            (request({"Main.ae": "import List; def main(u:Int):Int:=List.length [1,2,3];"}, evaluate=True), 1),
+        ]
+    )
+    for fixture, minimum_hits in fixtures:
+        q = fixture["request"]
+        q["artifact_dir"] = str(Path(q["cwd"]) / "private-native-cache")
+        q["minimum_artifact_hits"] = minimum_hits
+        yield fixture
+
+
 def spine(t, exact=False):
     from aeon.core.terms import Rec
 

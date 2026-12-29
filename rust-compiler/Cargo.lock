@@ -6,6 +6,9 @@ version = 4
 name = "aeon-compiler"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.4",
+ "hmac",
+ "libc",
  "num-bigint",
  "rustpython-parser",
  "serde",

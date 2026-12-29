@@ -2,10 +2,10 @@
 //! insertion order because a match pattern can select the first constructor
 //! qualifier matching an explicit open.
 use crate::{location::Location, name::Name, surface_ast::*};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::Arc};
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Scope<K>(Vec<(K, Name)>);
 impl<K> Default for Scope<K> {

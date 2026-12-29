@@ -1,8 +1,9 @@
 //! Native source compilation. This is a compilation entry point, not a
 //! metadata-only probe. Disk artifacts and execution remain separate stages.
 use crate::{
-    ast::{Term, Type, TypeNode, default_location},
+    ast::{DecimalInt, Term, Type, TypeNode, default_location},
     bindings::BinderData,
+    compilation_artifact::{ArtifactKey, ArtifactStore, CacheStats, Candidate, DependencyInput},
     core_bind::{bind_ids, populate_mutual_companions},
     core_typing::TypingContext,
     decorators::{DecoratorError, Metadata},
@@ -32,7 +33,7 @@ use crate::{
     typeclasses::Registry,
     verification_driver::{CheckOptions, CheckedCore, Diagnostic, check_type_errors},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -248,7 +249,7 @@ pub fn elaborate(
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SourceIdentity {
     pub path: PathBuf,
     pub hash: String,
@@ -278,6 +279,8 @@ pub struct CompiledUnit {
     pub body_checked: bool,
     pub remaining_holes: Vec<Name>,
     pub deferred: Vec<String>,
+    /// Set only by real source compilation (or a validated native artifact).
+    pub(crate) artifact_eligible: bool,
     pub output: String,
 }
 impl CompiledUnit {
@@ -398,6 +401,32 @@ impl Default for CompileOptions {
         }
     }
 }
+/// One logical disk lookup, optionally tried twice against a leaf-before-
+/// parse key and a non-leaf-after-real-dependencies key. No source stage
+/// can be skipped on an authenticated candidate until the appropriate
+/// current inputs match.
+struct ArtifactAttempt {
+    key: Option<ArtifactKey>,
+    candidate: Option<Candidate>,
+    hit: bool,
+}
+impl ArtifactAttempt {
+    fn restore(
+        &mut self,
+        fresh: &mut FreshCounter,
+    ) -> Option<crate::compilation_artifact::Restored> {
+        let key = self.key.as_ref()?;
+        if !self.candidate.as_ref()?.matches(key) {
+            return None;
+        }
+        let restored = self.candidate.take()?.restore(key)?;
+        if !fresh.advance_to(&restored.fresh_after.0) {
+            return None;
+        }
+        self.hit = true;
+        Some(restored)
+    }
+}
 pub struct CompilationSession {
     pub source: SourceSession,
     fresh: FreshCounter,
@@ -406,6 +435,8 @@ pub struct CompilationSession {
     modules: HashMap<String, Rc<CompiledUnit>>,
     active: HashSet<PathBuf>,
     work: usize,
+    artifacts: Option<ArtifactStore>,
+    persist_this_request: bool,
 }
 impl CompilationSession {
     pub fn new(source: SourceSession) -> Self {
@@ -417,7 +448,17 @@ impl CompilationSession {
             modules: HashMap::new(),
             active: HashSet::new(),
             work: 0,
+            artifacts: None,
+            persist_this_request: false,
         }
+    }
+    /// Use explicitly designated, private and trusted local native cache
+    /// storage. The default compiler never reads or writes disk artifacts.
+    pub fn attach_artifact_store(&mut self, store: ArtifactStore) {
+        self.artifacts = Some(store);
+    }
+    pub fn artifact_stats(&self) -> Option<CacheStats> {
+        self.artifacts.as_ref().map(ArtifactStore::stats)
     }
     pub fn clear_units(&mut self) {
         self.modules.clear();
@@ -426,7 +467,11 @@ impl CompilationSession {
     pub fn cached_module(&self, name: &str) -> Option<&CompiledUnit> {
         self.modules.get(name).map(Rc::as_ref)
     }
-    fn begin(&mut self, options: &CompileOptions) {
+    fn begin(&mut self, options: &CompileOptions, from_file: bool) {
+        self.persist_this_request = from_file
+            && options.use_cache
+            && !self.source.options.package_only_imports
+            && self.source.source_overrides.is_empty();
         self.source.clear_import_cache();
         self.active.clear();
         self.work = 0;
@@ -437,7 +482,7 @@ impl CompilationSession {
         }
     }
     pub fn compile_file(&mut self, path: &Path, options: CompileOptions) -> CompileOutcome {
-        self.begin(&options);
+        self.begin(&options, true);
         let path = match canonical_source_path(&self.source.cwd, path, false) {
             Ok(p) => p,
             Err(e) => return CompileOutcome::issue(Issue::unsupported("source", e)),
@@ -456,7 +501,7 @@ impl CompilationSession {
         filename: &str,
         options: CompileOptions,
     ) -> CompileOutcome {
-        self.begin(&options);
+        self.begin(&options, false);
         let path = if filename == "<stdin>" {
             PathBuf::from(filename)
         } else {
@@ -576,11 +621,76 @@ impl CompilationSession {
             self.restore_registry(&u);
             return CompileOutcome::unit(u);
         }
+        let artifact_key = if self.persist_this_request
+            && self.artifacts.is_some()
+            && !options.is_main
+            && options.use_cache
+            && path != Path::new("<stdin>")
+        {
+            Some(ArtifactKey {
+                source: SourceIdentity {
+                    path: path.to_path_buf(),
+                    hash: digest.clone(),
+                },
+                module: module.into(),
+                fresh_before: DecimalInt(self.fresh.count().clone()),
+                constructors_before: self.constructors.clone(),
+                dependencies: vec![],
+                main_hole: options.is_main_hole.unwrap_or(false),
+                timeout_ms: options.timeout_ms,
+                session_smt_timeout_ms: self.source.options.smt_timeout_ms,
+                session_smt_rlimit: self.source.options.smt_rlimit,
+                session_cache_limit: self.source.options.cache_limit,
+            })
+        } else {
+            None
+        };
+        let attempted = artifact_key.is_some();
+        let candidate = artifact_key
+            .as_ref()
+            .and_then(|key| self.artifacts.as_ref()?.candidate(key));
+        let mut attempt = ArtifactAttempt {
+            key: artifact_key,
+            candidate,
+            hit: false,
+        };
+        if let Some(restored) = attempt.restore(&mut self.fresh) {
+            // A leaf hit may skip parsing. Non-leaf candidates have a
+            // different key and are not reusable until real imports run.
+            self.constructors = restored.unit.registry.clone();
+            self.classes = restored.classes;
+            let unit = Rc::new(restored.unit);
+            self.modules.insert(module.into(), unit.clone());
+            self.artifacts
+                .as_mut()
+                .expect("active store")
+                .record_lookup(true);
+            return CompileOutcome::unit(unit);
+        }
+        let identity = SourceIdentity {
+            path: path.to_path_buf(),
+            hash: digest,
+        };
         self.active.insert(path.to_path_buf());
-        let res = self.compile_uncached(text, path, module, &digest, options, depth);
+        let res = self.compile_uncached(text, &identity, module, options, depth, &mut attempt);
         self.active.remove(path);
+        if attempted && let Some(store) = &mut self.artifacts {
+            store.record_lookup(attempt.hit);
+        }
         if res.accepted() && !options.is_main && path != Path::new("<stdin>") {
             let u = res.unit.as_ref().expect("accepted unit");
+            if u.artifact_eligible
+                && !attempt.hit
+                && let Some(key) = attempt.key
+                && let Some(store) = &mut self.artifacts
+            {
+                store.write(
+                    key,
+                    u,
+                    DecimalInt(self.fresh.count().clone()),
+                    &self.classes,
+                );
+            }
             self.modules.insert(module.into(), u.clone());
         }
         res
@@ -685,13 +795,13 @@ impl CompilationSession {
     fn compile_uncached(
         &mut self,
         text: &str,
-        path: &Path,
+        identity: &SourceIdentity,
         module: &str,
-        digest: &str,
         options: &CompileOptions,
         depth: usize,
+        artifact: &mut ArtifactAttempt,
     ) -> CompileOutcome {
-        let Some(filename) = path.to_str() else {
+        let Some(filename) = identity.path.to_str() else {
             return CompileOutcome::issue(Issue::new(
                 "source",
                 "IOError",
@@ -704,6 +814,19 @@ impl CompilationSession {
             Ok(p) => p,
             Err(e) => return CompileOutcome::issue(syntax_issue(e, text, filename)),
         };
+        // Decorators may read external files, and theorems must run their
+        // proof checks. Ordinary units with these anywhere in their graph
+        // are conservatively excluded from persistence.
+        let own_artifact_eligible = !options.is_main
+            && raw
+                .definitions
+                .iter()
+                .chain(
+                    raw.inductive_decls
+                        .iter()
+                        .flat_map(|decl| decl.constructors.iter().chain(decl.measures.iter())),
+                )
+                .all(|d| d.decorators.is_empty() && !d.is_theorem);
         let class_decls = raw.class_decls.clone();
         let instance_decls = raw.instance_decls.clone();
         let dependencies: Vec<_> = file_imports(&raw)
@@ -714,6 +837,34 @@ impl CompilationSession {
             Ok(u) => u,
             Err(e) => return e,
         };
+        let artifact_eligible =
+            own_artifact_eligible && units.iter().all(|(_, u)| u.artifact_eligible);
+        if !artifact_eligible {
+            artifact.key = None;
+        } else if !units.is_empty()
+            && let Some(key) = &mut artifact.key
+        {
+            // A dependent artifact can only skip elaboration/lowering after
+            // obtaining the actual current imports, in their source order.
+            // Recompute the complete bound unit fingerprints as well as
+            // paths and hashes; same source spelling is insufficient.
+            let inputs = units
+                .iter()
+                .map(|(name, unit)| DependencyInput::from_unit(name, unit))
+                .collect::<Option<Vec<_>>>();
+            if let Some(inputs) = inputs {
+                key.dependencies = inputs;
+                key.fresh_before = DecimalInt(self.fresh.count().clone());
+                key.constructors_before = self.constructors.clone();
+                if let Some(restored) = artifact.restore(&mut self.fresh) {
+                    self.constructors = restored.unit.registry.clone();
+                    self.classes = restored.classes;
+                    return CompileOutcome::unit(Rc::new(restored.unit));
+                }
+            } else {
+                artifact.key = None;
+            }
+        }
         let imported: Vec<_> = units
             .iter()
             .flat_map(|(_, u)| u.inductive_decls.clone())
@@ -991,10 +1142,7 @@ impl CompilationSession {
         };
         let unit = Rc::new(CompiledUnit {
             module_path: module.into(),
-            source: SourceIdentity {
-                path: path.to_path_buf(),
-                hash: digest.into(),
-            },
+            source: identity.clone(),
             core_spine: core,
             typing_ctx: ctx,
             source_metadata: desugared.metadata,
@@ -1017,6 +1165,7 @@ impl CompilationSession {
                 && deferred.is_empty(),
             remaining_holes: holes,
             deferred,
+            artifact_eligible,
             output,
         });
         if options.is_main && options.strict_decidable && diagnostics.is_empty() {
@@ -1216,6 +1365,241 @@ mod tests {
         );
         assert!(s.cached_module("B").is_none());
     }
+    #[cfg(unix)]
+    #[test]
+    fn native_artifact_replays_real_unit_and_allocator_without_granting_trust() {
+        let f = Fixture::new();
+        let a = f.write("A.ae", "def inc(n:Int):{r:Int | r=n+1}:=n+1;");
+        let cache = f.0.join("native-cache");
+        let make = || {
+            let mut s = f.session();
+            s.attach_artifact_store(ArtifactStore::open(&cache).unwrap());
+            s
+        };
+        let mut cold = make();
+        let first = cold.compile_file(&a, library()).unit.unwrap();
+        assert_eq!(
+            cold.artifact_stats().unwrap(),
+            CacheStats {
+                hits: 0,
+                misses: 1,
+                writes: 1
+            }
+        );
+        let mut warm = make();
+        let second = warm.compile_file(&a, library()).unit.unwrap();
+        assert_eq!(
+            warm.artifact_stats().unwrap(),
+            CacheStats {
+                hits: 1,
+                misses: 0,
+                writes: 0
+            }
+        );
+        assert_eq!(first.core_spine, second.core_spine);
+        assert_eq!(
+            serde_json::to_value(&first.exports).unwrap(),
+            serde_json::to_value(&second.exports).unwrap()
+        );
+        assert_eq!(first.registry, second.registry);
+        assert_eq!(cold.fresh.count(), warm.fresh.count());
+        assert!(!second.body_checked);
+        assert!(
+            second
+                .exports
+                .iter()
+                .all(|(_, e)| !second.typing_ctx.is_trusted(&e.internal_name))
+        );
+        assert_eq!(
+            cold.link_unit(&first).unwrap().core,
+            warm.link_unit(&second).unwrap().core
+        );
+
+        // A different module identity cannot load the prior name allocation.
+        let mut named = make();
+        let other = named
+            .compile_file(
+                &a,
+                CompileOptions {
+                    module_path: Some("Pkg.A".into()),
+                    ..library()
+                },
+            )
+            .unit
+            .unwrap();
+        assert_eq!(other.module_path, "Pkg.A");
+        assert_eq!(named.artifact_stats().unwrap().hits, 0);
+        // A different compiler bound is a cache miss, not reuse of an old
+        // successful SMT-precondition check.
+        let mut changed_options = make();
+        let changed = changed_options.compile_file(
+            &a,
+            CompileOptions {
+                timeout_ms: 77,
+                ..library()
+            },
+        );
+        assert!(changed.accepted());
+        assert_eq!(changed_options.artifact_stats().unwrap().hits, 0);
+
+        // Editor buffers and explicit no-cache requests never persist.
+        let mut overlay = make();
+        overlay
+            .source
+            .source_overrides
+            .insert(a.clone(), "def inc(n:Int):Int:=n+2;".into());
+        let res = overlay.compile_file(&a, library());
+        assert!(res.accepted());
+        assert_eq!(overlay.artifact_stats().unwrap(), CacheStats::default());
+        let mut memory = make();
+        assert!(
+            memory
+                .compile_program("def inc(n:Int):Int:=n+3;", a.to_str().unwrap(), library())
+                .accepted()
+        );
+        assert_eq!(memory.artifact_stats().unwrap(), CacheStats::default());
+        let mut disabled = make();
+        let main = f.write("Main.ae", "import A; def main(u:Int):Int:=A.inc 41;");
+        assert!(
+            disabled
+                .compile_file(
+                    &main,
+                    CompileOptions {
+                        use_cache: false,
+                        ..CompileOptions::default()
+                    }
+                )
+                .accepted()
+        );
+        assert_eq!(disabled.artifact_stats().unwrap(), CacheStats::default());
+        let mut package_only = make();
+        package_only.source.options.package_only_imports = true;
+        assert!(package_only.compile_file(&a, library()).accepted());
+        assert_eq!(
+            package_only.artifact_stats().unwrap(),
+            CacheStats::default()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_dependency_artifact_revalidates_actual_transitive_values_and_bound_context() {
+        use crate::{
+            ast::{CoreValue, DecimalInt},
+            runtime::Evaluator,
+        };
+        let f = Fixture::new();
+        let a = f.write("A.ae", "def value:Int:=40;");
+        f.write("B.ae", "import A; def value:Int:=A.value+1;");
+        f.write("C.ae", "import B; def value:Int:=B.value+1;");
+        let main = f.write("Main.ae", "import C; def main(u:Int):Int:=C.value;");
+        let cache = f.0.join("native-cache");
+        let run = || {
+            let mut s = f.session();
+            s.attach_artifact_store(ArtifactStore::open(&cache).unwrap());
+            let u = s.compile_file(&main, CompileOptions::default());
+            assert!(u.accepted());
+            let u = u.unit.unwrap();
+            let linked = s.link_unit(&u).unwrap();
+            let value = Evaluator::new(&u.registry)
+                .evaluate(&linked.core)
+                .unwrap()
+                .scalar()
+                .unwrap();
+            (
+                s.artifact_stats().unwrap(),
+                linked.core,
+                value,
+                s.fresh.count().clone(),
+            )
+        };
+        let (cold, cold_core, value, allocated) = run();
+        assert_eq!(
+            cold,
+            CacheStats {
+                hits: 0,
+                misses: 3,
+                writes: 3
+            }
+        );
+        assert_eq!(value, CoreValue::Int(DecimalInt(42.into())));
+        let (warm, warm_core, value, warm_allocated) = run();
+        assert_eq!(
+            warm,
+            CacheStats {
+                hits: 3,
+                misses: 0,
+                writes: 0
+            }
+        );
+        assert_eq!(warm_core, cold_core);
+        assert_eq!(warm_allocated, allocated);
+        assert_eq!(value, CoreValue::Int(DecimalInt(42.into())));
+        std::fs::write(&a, "def value:Int:=41;").unwrap();
+        let (changed, changed_core, changed_value, _) = run();
+        assert_eq!(
+            changed,
+            CacheStats {
+                hits: 0,
+                misses: 3,
+                writes: 3
+            }
+        );
+        assert_ne!(changed_core, cold_core);
+        assert_eq!(changed_value, CoreValue::Int(DecimalInt(43.into())));
+        let (warm_changed, warm_changed_core, warm_changed_value, _) = run();
+        assert_eq!(
+            warm_changed,
+            CacheStats {
+                hits: 3,
+                misses: 0,
+                writes: 0
+            }
+        );
+        assert_eq!(warm_changed_core, changed_core);
+        assert_eq!(warm_changed_value, changed_value);
+        // New actual path, same module spelling/content: all three units
+        // must be revalidated and regenerated in this fresh process.
+        std::fs::create_dir(f.0.join("libraries")).unwrap();
+        std::fs::rename(a, f.0.join("libraries/A.ae")).unwrap();
+        let (moved, _, value, _) = run();
+        assert_eq!(
+            moved,
+            CacheStats {
+                hits: 0,
+                misses: 3,
+                writes: 3
+            }
+        );
+        assert_eq!(value, CoreValue::Int(DecimalInt(43.into())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_cached_ordinary_provider_cannot_prove_false_theorem() {
+        let f = Fixture::new();
+        let a = f.write("A.ae", "def bad:{v:Int | v=1}:=0;");
+        let b = f.write("B.ae", "import A; theorem bogus:A.bad=1:=by smt;");
+        let cache = f.0.join("native-cache");
+        // Populate with the theorem library compilation, which must reject
+        // but may cache the ordinary provider's actual unchecked unit.
+        let mut cold = f.session();
+        cold.attach_artifact_store(ArtifactStore::open(&cache).unwrap());
+        let rejected = cold.compile_file(&b, library());
+        assert!(!rejected.accepted());
+        assert_eq!(cold.artifact_stats().unwrap().writes, 1);
+        let mut warm = f.session();
+        warm.attach_artifact_store(ArtifactStore::open(&cache).unwrap());
+        let rejected = warm.compile_file(&b, library());
+        assert!(!rejected.accepted());
+        assert_eq!(warm.artifact_stats().unwrap().hits, 1);
+        assert!(
+            matches!(rejected.errors.first(), Some(CompileProblem::Diagnostic(Diagnostic::Refinement {location: Location::File {file,..},..})) if file == a.to_str().unwrap())
+        );
+        assert!(!warm.cached_module("A").unwrap().body_checked);
+        assert!(warm.cached_module("B").is_none());
+    }
+
     #[test]
     fn actual_main_never_grafts_imports_twice() {
         let f = Fixture::new();
