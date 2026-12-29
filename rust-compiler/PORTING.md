@@ -2170,3 +2170,88 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   (52419533913 and 52419533896); independent Python application workflow
   52419533944 failed separately. No production Python changes, merger or
   default cutover.
+
+## Checkpoint 33 — native scalar model queries and choose_literal
+
+- `literal_models.rs` ports the real existential query encoding from
+  `tdsyn/constraints.py` and the first-query ordered atom/selector path
+  from `tdsyn/incremental.py`: shared prior witness bindings, path guards,
+  substituted refinements, source overlap/function-type fallback, actual
+  lexical projection and counterexample-formula leaves with false
+  conclusions. Prepare each emitted clause in source order using the
+  actual specialization/reflection and return-contract code, rather than
+  fabricated facts. Retain the source no-query rule for unrefined leaves.
+  Deduplicate complete logical shapes (the legacy prefix-comparator bug
+  is not a sound set key). An empty flattened formula is false.
+- `smt_solver.rs` factors the actual counterexample translation from
+  proof discharge, preserving all earlier verification behavior. The
+  model query uses one native Z3 solver with actual assumption selectors
+  and a shared SortTable/data-constructor identity across atoms; each
+  atom resolves its own lexical declarations and clears expression
+  caches. Actual source-ordered model completion, exact typed tuple
+  blocking, no blocker leakage across independent queries, and
+  existential `feasible` prunes only UNSAT. Unknown/unsupported and an
+  expired query retain candidates for full checking. Native query count,
+  clauses, witness values and per-check timeout are bounded. The source
+  cross-query incremental context cache, generation invalidation and
+  shared synthesis deadline/rlimit remain future work; a fresh query
+  may pick a different valid model from a reused source search solver.
+- `smt_model_values.rs` uses directly pinned `z3-sys` typed numeral and
+  string-code APIs alongside the existing native Z3 crate. A narrowly
+  documented raw API wrapper obtains the numeral string only from a live
+  actual numeral AST; not a textual proof model. Arbitrary precision Int,
+  Bool, Unicode String character codes and exact Real rational/algebraic
+  conversion (normal/subnormal signed nearest-even binary64, arbitrary
+  size numerator/denominator, finite range, refined algebraic bounds).
+  Stop enumeration on non-concrete/unsupported values; preserve models
+  already successfully extracted. No host Python runtime or dynamic Z3.
+- `tactic_state.rs`: the seventh explicit tactic `choose_literal` now
+  calls the actual typed model query. Only Int/Bool/Float; default
+  0/true/0.0 only for plain or true-refined goals with no model.
+  Nontrivial unsatisfiable/untranslatable goals reject, and existing
+  annotations, whole-sketch QTT and original target verification remain
+  required. `literal_satisfies` independently checks a closed substituted
+  literal refinement using the native solver; actual scripts validate the
+  original goal even when the exact Real model rounded to a Float that
+  cannot establish it. Updated earlier explicit-Unsupported regression
+  to assert actual plain default and unsatisfiable rejection.
+- Added 187 source/native comparisons (179 direct model, feasibility,
+  literal and tactic requests plus eight actual connected source
+  theorem programs). Tests include Unicode with embedded NUL and Z3
+  ASCII escape behavior, arbitrary-width signed Int, free Bool model
+  completion and blocking, repeated hole names, guarded and dependent
+  witness constraints, lexical and formal-name overlap fallback, outer
+  context contradictions, unsupported/unsupported-domain queries,
+  independent closed literal checking. Exact Float bits at both
+  subnormal signs, narrow nonzero interval and huge finite range,
+  algebraic positive/negative sqrt(2), huge numerator/denominator and
+  70 additional edge/random ratios up to 1100 bits incl. overflow and
+  nearest-even ties. Actual cross-atom List constructor/selector/measure
+  models and two incompatible constructor restrictions, distinct
+  parametric List Int/Bool, Nat measure and actual guarded recursive
+  reflection (three valid and three contradictory pairs), arrays and
+  ordinary nominal uninterpreted signature constraints. Direct native
+  unit tests include nearest-even/subnormal/overflow math, model
+  completion/blocking isolation, actual independently rechecked tiny
+  Real witnesses and UNSAT-only pruning. Connected surface examples
+  accepted five and rejected three (including impossible Float square
+  root and unsolved scripts); no general synthesis backend or whole
+  standalone compilation claim.
+- Next: actual recursive module source loading/linking and verified
+  artifact path, standalone outside-checkout `--check` with imports
+  and no initialisation of runtime/LLVM/general synthesis. Then native
+  general worklist expansion/search algorithms/candidate validation,
+  runtime contracts/interop, LLVM/GPU, remaining diagnostic renderer,
+  public CLI/LSP/packaging. Python remains authoritative.
+- Final verification: **64,013 aggregate requests, zero mismatches**
+  (6m29.829s), including all 187 additional comparisons. Native
+  all-target/all-feature build, **175 unit tests**, fmt and Clippy
+  -D warnings passed. All three generation checks and six native
+  PATH-absent smoke scripts passed (242 connected programs and 350
+  direct theorem/tactic/model requests); ldd showed no dynamic Python
+  or Z3 library. Frozen focused Python pytest (Float models, theorem
+  syntax, tactics and QTT) **75 passed**, six existing warnings
+  (12.25s). All precommit hooks passed. Exact prior checkpoint 32 Rust and Docs workflows succeeded
+  (52428063851 and 52428063860); independent Python application workflow
+  52428063827 failed separately. No production Python changes, merger
+  or default cutover.

@@ -780,17 +780,39 @@ mod tests {
             .unwrap()
             .is_none()
         );
-        assert!(matches!(
+        let default = run_explicit_tactics(
+            &ctx,
+            &int,
+            &["choose_literal".into()],
+            &mut fresh,
+            &registry,
+            1000,
+        )
+        .unwrap()
+        .expect("unrefined Int has source default");
+        assert!(
+            matches!(&*default.node, TermNode::Literal { literal: crate::ast::CoreValue::Int(v), .. } if v.0==0.into())
+        );
+        let unsatisfiable = Type::new(
+            TypeNode::Refined {
+                name: Name::new("v", 36),
+                base: int.clone(),
+                refinement: Liquid::literal(Literal::Bool(false)),
+            },
+            default_location(),
+        );
+        assert!(
             run_explicit_tactics(
                 &ctx,
-                &int,
+                &unsatisfiable,
                 &["choose_literal".into()],
                 &mut fresh,
                 &registry,
                 1000
-            ),
-            Err(ProofError::Unsupported(_))
-        ));
+            )
+            .unwrap()
+            .is_none()
+        );
     }
     #[test]
     fn constant_cannot_assume_own_false_proposition() {

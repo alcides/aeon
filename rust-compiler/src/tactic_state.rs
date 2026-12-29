@@ -1,6 +1,7 @@
 //! Partial explicit tactic sketches. This deliberately uses the distinct
 //! source tactics/holes.py judgment rather than identification.get_holes_info.
 use super::*;
+use crate::ast::Literal;
 use crate::core_typing::type_substitution;
 #[path = "tactic_components.rs"]
 mod tactic_components;
@@ -514,7 +515,46 @@ impl Proofs<'_> {
                 return self.constructor_application(ctx, sketch, target, hole_ctx, goal);
             }
             "choose_literal" => {
-                return Err(unsupported("typed model literal tactic not yet ported"));
+                use crate::literal_models::{
+                    LiteralHole, base_name, has_refinement, solve_literals,
+                };
+                let Some(base) = base_name(goal) else {
+                    return Ok(None);
+                };
+                if !matches!(base.as_str(), "Int" | "Bool" | "Float") {
+                    return Ok(None);
+                }
+                let hole = LiteralHole::new(target.clone(), goal.clone());
+                let models = solve_literals(
+                    hole_ctx,
+                    &[hole],
+                    1,
+                    self.fresh,
+                    self.registry,
+                    self.timeout_ms,
+                );
+                let lit = models
+                    .ok()
+                    .and_then(|mut rows| rows.pop())
+                    .and_then(|mut row| row.pop())
+                    .map(|(_, t)| t);
+                let candidate = match lit {
+                    Some(t) => t,
+                    None if has_refinement(goal) => return Ok(None),
+                    None => {
+                        let literal = match base.as_str() {
+                            "Int" => Literal::Int(crate::ast::DecimalInt(0.into())),
+                            "Bool" => Literal::Bool(true),
+                            "Float" => Literal::from_float(0.0),
+                            _ => unreachable!(),
+                        };
+                        tactic_term(TermNode::Literal {
+                            literal: literal.into(),
+                            ty: Type::builtin(&base),
+                        })
+                    }
+                };
+                return self.replace_transition(ctx, sketch, target, candidate);
             }
             _ => return Ok(None),
         }

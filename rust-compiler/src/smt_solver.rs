@@ -929,53 +929,72 @@ pub fn inspect_shared_constructor(
             .collect()
     })
 }
+struct ExpandedClause {
+    scope: Scope,
+    premise: Liquid,
+    conclusion: Liquid,
+}
+fn expand_clause(clause: &Clause) -> Result<ExpandedClause> {
+    let expanded = crate::smt_set_macros::expand_abstract_sets(
+        &clause.premise(),
+        &clause.conclusion,
+        &clause.scope,
+    )?;
+    let mut scope = clause.scope.clone();
+    for (name, ty) in expanded.extra_vars {
+        scope.variables = scope.variables.set(name, ty);
+    }
+    Ok(ExpandedClause {
+        scope,
+        premise: expanded.premise,
+        conclusion: expanded.conclusion,
+    })
+}
+fn counterexample_formula<'a>(t: &mut Translator<'a>, clause: &'a ExpandedClause) -> Result<Bool> {
+    // All atoms in a joint query share actual carriers (especially nominal
+    // datatypes). Resolve declarations again in each lexical scope; never
+    // reuse an expression memo under a different scope.
+    t.scope = &clause.scope;
+    t.vars.clear();
+    t.functions.clear();
+    t.abstract_members.clear();
+    t.memo.clear();
+    let premise = &clause.premise;
+    let conclusion = &clause.conclusion;
+    if matches!(
+        *conclusion.node,
+        LiquidNode::Literal {
+            literal: Literal::Bool(true)
+        }
+    ) || matches!(
+        *premise.node,
+        LiquidNode::Literal {
+            literal: Literal::Bool(false)
+        }
+    ) {
+        return Ok(Bool::from_bool(false));
+    }
+    let referenced = t.pre_materialize(premise, conclusion)?;
+    let p = t.term(premise, 0)?;
+    let c = t.term(conclusion, 0)?;
+    if matches!(c.data, ValueData::HostBool(true)) {
+        return Ok(Bool::from_bool(false));
+    }
+    if let (ValueData::HostBool(a), ValueData::HostBool(b)) = (&p.data, &c.data) {
+        return Ok(Bool::from_bool(*a && !*b));
+    }
+    let mut facts = t.distinctness(&referenced)?;
+    facts.push(p.as_bool()?);
+    facts.push(c.as_bool()?.not());
+    Ok(Bool::and(&facts.iter().collect::<Vec<_>>()))
+}
 fn solve_clause(clause: &Clause, registry: &ConstructorRegistry, timeout_ms: u32) -> Verdict {
-    // One fresh native context and solver per independent clause; no proof
-    // memo or search state shared, even after unknown or a counterexample.
+    // One fresh native context and solver per independent proof clause.
     z3::with_z3_config(&Config::new(), || {
         let formula = (|| {
-            let expanded = crate::smt_set_macros::expand_abstract_sets(
-                &clause.premise(),
-                &clause.conclusion,
-                &clause.scope,
-            )?;
-            let premise = expanded.premise;
-            let conclusion = expanded.conclusion;
-            if matches!(
-                *conclusion.node,
-                LiquidNode::Literal {
-                    literal: Literal::Bool(true)
-                }
-            ) || matches!(
-                *premise.node,
-                LiquidNode::Literal {
-                    literal: Literal::Bool(false)
-                }
-            ) {
-                return Ok(Bool::from_bool(false));
-            }
-            // Source filters the extra vars by references and overrides the
-            // original mapping for the fixed skolem name when present.
-            let mut scope = clause.scope.clone();
-            for (name, ty) in expanded.extra_vars {
-                scope.variables = scope.variables.set(name, ty);
-            }
-            let mut t = Translator::new(&scope, registry);
-            let referenced = t.pre_materialize(&premise, &conclusion)?;
-            let p = t.term(&premise, 0)?;
-            let c = t.term(&conclusion, 0)?;
-            // Source translate returns a host-only Boolean verdict before
-            // materialising its constructor-distinctness side conditions.
-            if matches!(c.data, ValueData::HostBool(true)) {
-                return Ok(Bool::from_bool(false));
-            }
-            if let (ValueData::HostBool(a), ValueData::HostBool(b)) = (&p.data, &c.data) {
-                return Ok(Bool::from_bool(*a && !*b));
-            }
-            let mut facts = t.distinctness(&referenced)?;
-            facts.push(p.as_bool()?);
-            facts.push(c.as_bool()?.not());
-            Ok::<_, String>(Bool::and(&facts.iter().collect::<Vec<_>>()))
+            let expanded = expand_clause(clause)?;
+            let mut t = Translator::new(&expanded.scope, registry);
+            counterexample_formula(&mut t, &expanded)
         })();
         let formula = match formula {
             Ok(f) => f,
@@ -1044,39 +1063,34 @@ fn decide_guard(
         GuardDecision::Undecided
     }
 }
+fn prepare_leaf(
+    c: Clause,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> Result<(Clause, bool)> {
+    let (c, mut spec) =
+        prepare_clause_with_specializer(c, registry).map_err(|e| format!("{e:?}"))?;
+    match prepare_reflection(c).map_err(|e| format!("{e:?}"))? {
+        ReflectionPreparation::Acyclic(c) => Ok((c, false)),
+        ReflectionPreparation::Guarded(c) => {
+            let r = evaluate_guarded(c, &mut spec, fresh, registry, |scope, guard| {
+                decide_guard(scope, guard, registry, timeout_ms)
+            })
+            .map_err(|e| format!("{e:?}"))?;
+            Ok((r.clause, r.unsupported_decision))
+        }
+    }
+}
 fn verify_leaf(
     c: Clause,
     fresh: &mut FreshCounter,
     registry: &ConstructorRegistry,
     timeout_ms: u32,
 ) -> Verdict {
-    let (c, mut spec) = match prepare_clause_with_specializer(c, registry) {
+    let (c, incomplete_guard) = match prepare_leaf(c, fresh, registry, timeout_ms) {
         Ok(v) => v,
-        Err(e) => {
-            return Verdict::Unsupported {
-                reason: format!("{e:?}"),
-            };
-        }
-    };
-    let (c, incomplete_guard) = match prepare_reflection(c) {
-        Ok(ReflectionPreparation::Acyclic(c)) => (c, false),
-        Ok(ReflectionPreparation::Guarded(c)) => {
-            match evaluate_guarded(c, &mut spec, fresh, registry, |scope, guard| {
-                decide_guard(scope, guard, registry, timeout_ms)
-            }) {
-                Ok(r) => (r.clause, r.unsupported_decision),
-                Err(e) => {
-                    return Verdict::Unsupported {
-                        reason: format!("{e:?}"),
-                    };
-                }
-            }
-        }
-        Err(e) => {
-            return Verdict::Unsupported {
-                reason: format!("{e:?}"),
-            };
-        }
+        Err(reason) => return Verdict::Unsupported { reason },
     };
     let v = solve_clause(&c, registry, timeout_ms);
     if incomplete_guard && matches!(v, Verdict::Invalid { .. }) {
@@ -1086,6 +1100,139 @@ fn verify_leaf(
     } else {
         v
     }
+}
+/// Prepare each existential formula as source flattening emits it. Allocate
+/// fresh guard/reflection names before constructing the next atom in the
+/// shared search query, as the source does.
+pub(crate) fn prepare_model_clauses(
+    vc: &Constraint,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> Result<Vec<Clause>> {
+    let mut clauses = vec![];
+    let mut failure = None;
+    walk_scoped(vc, Scope::default(), fresh, registry, |c, fresh| {
+        if clauses.len() >= 4096 {
+            failure = Some("literal query resource limit".into());
+            return Ok(false);
+        }
+        match prepare_leaf(c, fresh, registry, timeout_ms) {
+            Ok((c, false)) => {
+                clauses.push(c);
+                Ok(true)
+            }
+            Ok((_, true)) => {
+                failure = Some("incomplete guarded path translation".into());
+                Ok(false)
+            }
+            Err(reason) => {
+                failure = Some(reason);
+                Ok(false)
+            }
+        }
+    })
+    .map_err(|e| format!("{e:?}"))?;
+    if let Some(reason) = failure {
+        Err(reason)
+    } else {
+        Ok(clauses)
+    }
+}
+/// Enumerate *typed* witness tuples in one native solver. Each atom is
+/// an existential formula made from actual prepared counterexample leaves.
+/// An empty group is false, not the identity true. No proof model is parsed.
+pub(crate) fn model_witnesses(
+    groups: &[Vec<Clause>],
+    selectors: bool,
+    witnesses: &[(Name, Type)],
+    registry: &ConstructorRegistry,
+    max_models: usize,
+    timeout_ms: u32,
+) -> Result<(Vec<Vec<Literal>>, Option<SatResult>)> {
+    if max_models > 1024
+        || witnesses.len() > 1024
+        || groups.len() > 1024
+        || groups.iter().map(Vec::len).sum::<usize>() > 4096
+    {
+        return unsupported("literal query resource limit");
+    }
+    let groups = groups
+        .iter()
+        .map(|g| g.iter().map(expand_clause).collect::<Result<Vec<_>>>())
+        .collect::<Result<Vec<_>>>()?;
+    let empty_scope = Scope::default();
+    z3::with_z3_config(&Config::new(), || {
+        let mut t = Translator::new(&empty_scope, registry);
+        let solver = Solver::new();
+        let mut params = Params::new();
+        params.set_u32("timeout", timeout_ms.clamp(1, 500));
+        solver.set_params(&params).map_err(|e| e.to_string())?;
+        let mut assumptions = Vec::new();
+        for group in &groups {
+            let formulas = group
+                .iter()
+                .map(|clause| counterexample_formula(&mut t, clause))
+                .collect::<Result<Vec<_>>>()?;
+            let formula = if formulas.is_empty() {
+                Bool::from_bool(false)
+            } else {
+                Bool::and(&formulas.iter().collect::<Vec<_>>())
+            };
+            if selectors {
+                let sel = Bool::fresh_const("tdsyn_branch");
+                solver.assert(sel.implies(&formula));
+                assumptions.push(sel);
+            } else {
+                solver.assert(&formula);
+            }
+        }
+        let vars = witnesses
+            .iter()
+            .map(|(name, ty)| {
+                let c = t.sorts.variable_carrier(ty)?;
+                if !matches!(
+                    c,
+                    Carrier::Int | Carrier::Bool | Carrier::Real | Carrier::String
+                ) {
+                    return unsupported("non-scalar literal witness");
+                }
+                let key = name.to_string();
+                Translator::check_symbol(&key)?;
+                Ok(Dynamic::new_const(key, &t.sorts.sort(&c)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut results = Vec::new();
+        let mut first = None;
+        for _ in 0..max_models {
+            let status = solver.check_assumptions(&assumptions);
+            if first.is_none() {
+                first = Some(status);
+            }
+            if status != SatResult::Sat {
+                break;
+            }
+            let model = solver.get_model().ok_or("SAT without model")?;
+            let mut row = Vec::new();
+            let mut blocking = Vec::new();
+            for var in &vars {
+                let val = model
+                    .eval(var, true)
+                    .ok_or("missing completed model value")?;
+                let Ok(lit) = crate::smt_model_values::extract(&model, &val) else {
+                    return Ok((results, first));
+                };
+                row.push(lit);
+                blocking.push(var.ne(&val));
+            }
+            results.push(row);
+            if blocking.is_empty() {
+                break;
+            }
+            solver.assert(Bool::or(&blocking.iter().collect::<Vec<_>>()));
+        }
+        Ok((results, first))
+    })
 }
 pub fn verify(
     vc: &Constraint,

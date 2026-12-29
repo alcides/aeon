@@ -76,4 +76,6 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/theorem_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native partial tactic-state smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/tactic_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native typed literal model smoke (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/literal_model_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - run: .venv/bin/python rust-compiler/tests/differential.py --probe rust-compiler/target/debug/aeon-port-probe

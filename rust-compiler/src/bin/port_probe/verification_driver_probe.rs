@@ -21,6 +21,24 @@ pub struct SurroundingSketch {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
+    LiteralModels {
+        entries: Vec<Entry>,
+        holes: Vec<aeon_compiler::literal_models::LiteralHole>,
+        max_models: usize,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    LiteralFeasible {
+        entries: Vec<Entry>,
+        bindings: Vec<(aeon_compiler::name::Name, Type)>,
+        predicates: Vec<Liquid>,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    LiteralSatisfies {
+        term: Term,
+        expected: Type,
+    },
     ProofHoles {
         term: Term,
     },
@@ -102,6 +120,36 @@ pub fn run(req: Request) -> Value {
     };
     use aeon_compiler::theorem_completion::{get_holes, identify_holes, run_explicit_tactics};
     match req {
+        Request::LiteralModels {
+            entries,
+            holes,
+            max_models,
+            registry,
+        } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let result = aeon_compiler::literal_models::solve_literals(
+                &ctx,
+                &holes,
+                max_models,
+                &mut FreshCounter::default(),
+                &registry,
+                500,
+            )
+            .unwrap_or_default();
+            json!({"models": result})
+        }
+        Request::LiteralFeasible {
+            entries,
+            bindings,
+            predicates,
+            registry,
+        } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            json!({"feasible": aeon_compiler::literal_models::feasible(&ctx,&bindings,&predicates,&mut FreshCounter::default(),&registry,500)})
+        }
+        Request::LiteralSatisfies { term, expected } => {
+            json!({"satisfies": aeon_compiler::literal_models::literal_satisfies(&term,&expected,&ConstructorRegistry::default())})
+        }
         Request::TacticJudgments {
             term,
             expected,

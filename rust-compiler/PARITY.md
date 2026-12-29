@@ -1458,6 +1458,81 @@ implicit predicates across multiple constructor steps in the same source
 context (fresh independent predicates would alter the proof/search).
 The cache contains neither solver verdicts nor trusted facts; final proof
 checking is always required. Bound work/caches explicitly; unsupported
-or resource-limited paths cannot become success. The typed model-backed
-`choose_literal` tactic, general search backends and complete compiler
-linking remain unfinished. No Python runtime is used by this engine.
+or resource-limited paths cannot become success. The model-backed
+`choose_literal` tactic is covered by the next checkpoint; general search
+backends and complete compiler linking remain unfinished. No Python runtime
+is used by this engine.
+
+## Typed literal model solving and existential feasibility (checkpoint 33)
+
+The search seam is the actual `tdsyn.constraints.existential_formula`,
+`tdsyn.incremental.ContextQueries.assumptions` first-query encoding,
+`tdsyn.smt_solve.solve_literals` and `tactics.choose_literal`. Value holes
+carry an expected type, preceding ordered witness bindings, accumulated
+predicates and path guards. Refinement-expression holes are not value
+witnesses. Update existing bindings in their source order. A guarded
+refined hole declares its bare type and adds the actual implication of
+the guard chain to its substituted predicate. No constraints and no
+nontrivial bound refinement mean no SMT model query (even if the lexical
+context happens to contain other refinements).
+
+Each atom is encoded using the real entailment context, reversed
+implication frames for the witnesses and explicit predicates, and false
+as the conclusion. Flatten and prepare each leaf through the same actual
+specialization/return-contract/guarded-reflection path as verification
+before creating the next atom. Use the existing abstract-set expansion
+and typed Z3 translator. Preserve atom order and source-equivalent
+deduplication (complete arity rather than merging malformed prefix
+applications). Bare witness types are used in each atom and false is
+the result for an empty flattened formula. Selectors assert actual
+implications, and solver checks take those selectors as assumptions.
+For overlapping witness/context/declared formal names, or function and
+polymorphic bindings, use the whole existential formula as in the
+source fallback. All atoms in a query share one native Z3 context and
+one actual SortTable/nominal datatype identity; lexical declaration and
+expression caches are cleared per atom. In particular two restrictions
+on the same List witness may not be satisfied by values of two different
+redeclared List sorts.
+
+The solver returns typed values only. Complete all scalar witnesses in
+the model itself, then exclude the exact chosen SMT tuple by a blocking
+disjunction (not the rounded host tuple). A new query starts with its
+own native solver; blockers never leak to a sibling. This stage does not
+yet retain incremental context/atom solvers across separate search calls,
+nor implement source cache-generation invalidation and a shared
+synthesis deadline/rlimit: repeated nondeterministic model choices and
+full search traces are not claimed equivalent. Per-check timeout is
+bounded by the caller's cap and 500 ms; zero budget makes no model query.
+Bound model count, witness count, atoms/leaves, numeral bytes, string
+length, algebraic precision and native translation work. Unknown or
+unsupported yields no candidate; existential feasibility prunes
+**only** actual UNSAT and retains unknown, unsupported and expired
+queries. No source proof is manufactured from search feasibility.
+
+Model numerals are read using the pinned typed Z3 APIs from live ASTs,
+not parsing a counterexample's display text. Int is arbitrary precision;
+Bool is evaluated as a concrete truth value. Real rational conversion
+rounds the mathematical ratio directly to finite IEEE binary64 with
+nearest-even normal/subnormal rounding (including signed underflow),
+never independently casts huge numerator and denominator. Algebraic
+bounds are refined until both round to the same binary Float; precision
+exhaustion or a nonfinite result is explicit extraction failure. Strings
+decode integer character codes from actual model substrings, preserving
+Unicode and embedded NUL rather than interpreting Z3's printed escapes;
+the existing scalar-Unicode restriction remains.
+
+The seven explicit tactics now have native implementations.
+`choose_literal` accepts only Int, Bool and Float, calls the shared
+model query for one witness, rejects nontrivial refined goals with no
+model, and defaults 0/true/0.0 only for plain or true-refined goals.
+Preserve existing annotations/source locations on ordinary replacement.
+The model-selected term is not a proof, even for an exact mathematical
+Real. Independently validate a closed substituted literal predicate
+(`literal_satisfies`); source raw arithmetic and symbolic Real arithmetic
+remain distinct. Every completed explicit script still goes through
+whole-sketch ownership and authoritative native well-formedness,
+checking and entailment against the original goal (a rounded square
+root of two is not an exact real solution). General type-directed
+worklist expansion, incremental search cache, candidate evaluation,
+all search backends, actual recursive compilation/link/artifacts,
+standalone CLI and backend/public interfaces remain unfinished.

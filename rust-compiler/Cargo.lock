@@ -13,6 +13,7 @@ dependencies = [
  "unicode-normalization",
  "unicode_names2",
  "z3",
+ "z3-sys",
 ]
 
 [[package]]

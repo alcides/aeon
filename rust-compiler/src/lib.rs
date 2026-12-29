@@ -104,7 +104,9 @@ pub mod smt_prepare;
 
 pub mod smt_reflect;
 
+pub mod literal_models;
 mod smt_carriers;
+mod smt_model_values;
 mod smt_numeric;
 pub mod smt_set_macros;
 pub mod smt_solver;
