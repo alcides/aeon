@@ -2790,3 +2790,92 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   warnings in 22.40s. Neither native executable directly links Python
   or Z3; selected scalar LLVM executes through the separately installed
   LLVM library. No default switch or merge.
+
+### 40. Machine-safe scalar LLVM refinement hints and actual O3
+
+- **Source boundary:** `aeon/llvm/refinements.py` (parameter facts,
+  representable signed intervals, signed predicate emission),
+  `aeon/llvm/safety.py` (module-wide mathematical-to-machine overflow
+  guard), `cpu/lowerer.py`'s typed local value and annotation lowering,
+  `cpu/converter.py`'s assume/fresh call-range scope, and
+  `aeon/llvm/optimization.py` / CPU executor's actual module pass
+  pipeline. Native `llvm_cpu/refinements.rs` contains bounded direct
+  integer fact extraction and intervals. The raw read-only source
+  range helper's name-spelling/conjunction behavior is kept separately
+  from exact-primitive-identity checked code generation. Dependent
+  signature binders map to actual flattened lambda parameter identities.
+- **Safety and execution:** native range analysis distinguishes source
+  logical i32/i64 and actual SSA i64 intermediates; tracks representable
+  literal, let, arithmetic, phi/cast and selected call ranges.
+  Module-wide possible source-width overflow/unsafe division disables
+  all hints; no unsigned or unbounded mathematical claim is inferred
+  from wrapping arithmetic. Parameter comparisons are executed on
+  the actual machine values, and only the taken positive guard
+  dominates `llvm.assume` and the specialized compiled code. Generic
+  compiled code remains for failed guards; never a source interpreter
+  substitute. Proven nonnegative power-of-two division and modulo
+  specialize to shift/mask. An explicit typed local scalar `Rec`
+  keeps the actual SSA width (no self/higher-order local function
+  support); annotation hints require an actual machine proof.
+  Direct conditional comparisons refine only their taken branch.
+  Fresh call `!range` is permitted only from an independent plain
+  all-machine-input analysis with no parameter/callee hints, including
+  zero for early resource/failure returns. A safe range conditional on
+  a caller hypothesis is not unconditionally attached; a declared
+  range excluding actual early zero is not attached. This is intentionally
+  more conservative than source hint placement and does not emit
+  unguarded parameter range attributes. Large/unsupported predicates
+  lose hints rather than causing undefined behavior.
+- **Actual optimizer:** LLVM19.1 C API `LLVMGetTargetFromTriple`,
+  `LLVMCreateTargetMachine`, data-layout copy, `LLVMRunPasses`
+  with `default<O3>`, separate error-message ownership and target/
+  pass-option disposal, then LLVM verification again before MCJIT
+  owns the exact optimized module. Checked official
+  [LLVM 19.1.7 C headers](https://github.com/llvm/llvm-project/tree/llvmorg-19.1.7/llvm/include/llvm-c)
+  and [Target.cpp data-layout copy](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/lib/Target/Target.cpp).
+  Post-pass logical shift diagnostic reads the actual optimized module;
+  no emitted text stands in for execution or a successful optimizer.
+  LLVM22 reference uses its own O3 pass manager; no exact IR or machine
+  speed claim across versions.
+- **Characterization:** direct source `integer_range` contrasts reversed,
+  shadowed, unsupported, contradictory and out-of-width predicates
+  across 8/16/32/64 bits. Actual independent LLVM source files include
+  positive nonnegative and bounded arithmetic hints, dependent arguments,
+  typed locals with wide intermediate, signed floor/modulo, positive
+  fresh call range, branch scope, unsupported/floating/OR predicates,
+  and source #519's overflow and module-wide negative controls.
+  Raw native verified LLVM tests exercise incorrect machine-boundary
+  arguments through the generic compiled path, and reject conditional-only
+  and zero-excluding return-range metadata. Such undefined source
+  inputs are not used in source execution comparisons.
+- **Validation:** **66,178 aggregate independent differential requests,
+  zero mismatches** (9m55s). 920 new source interval-helper comparisons
+  and 66 actual checked source/LLVM comparisons: 38 positive assume
+  controls, 11 logical-shift controls and six fresh call-range controls,
+  real post-O3 logical shift observed on the first positive program.
+  All previous 79 actual scalar LLVM comparisons passed. **204 native Rust
+  tests** with LLVM required, including machine-code raw ABI guards
+  and metadata negative controls. All-target/all-feature build, fmt,
+  Clippy -D warnings, ten prior native PATH-absent smoke scripts,
+  three generated-table checks and precommit passed. Installed LLVM
+  scalar CLI 26 exact independent native/source successes plus one
+  contract, three unsupported, three resource and three library gates
+  (rerun on final binary). Normal CLI 53 native/52 source (45 exact,
+  one runtime class, five guard, two cache); check 43 file invocations
+  (30 exact, three binder-only normalized, three assertion-message);
+  contract 40/40, artifact 46/14. All zero mismatches under the
+  respective stated comparison/gate contract. Frozen original LLVM
+  e2e/refinement/decorator/contract tests 65 passed (six warnings),
+  separately repeated source TDSyn imported-class identity test passed
+  (one test, six warnings, 9.62s). Neither native executable directly
+  links Python/Z3; selected LLVM uses system LLVM.
+- **Prior CI:** Exact checkpoint 39 Rust 52478761505 and Docs
+  52478761546 succeeded. Independent Python application 52478761522
+  full-suite had 33 failures / 7,549 passed / 303 skipped (31 cvc5
+  API errors, one sklearn removed classifier, one TDSyn synthesis
+  search-budget exhaustion; separate frozen local TDSyn case passed,
+  CI cause not independently established). Optional RL_MCTS had one
+  cvc5 failure / 42 passed. No source production changes or merge.
+  Next: actual managed CPU Array bridge and loop kernels, then remaining
+  aggregate/vector/ADT/higher-order/NDArray, GPU, native providers,
+  synthesis and LSP/product parity. Python remains authoritative.

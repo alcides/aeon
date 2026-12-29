@@ -81,6 +81,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/contract_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native real LLVM scalar CPU JIT (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/llvm_cpu_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native machine-safe LLVM refinements (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/llvm_refinements_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native whole checked-core smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/verification_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native theorem completion smoke (Python absent from PATH)

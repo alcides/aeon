@@ -4,6 +4,9 @@
 //! Vector/pointer/ADT/higher-order LLVM lowering and GPU remain separate.
 
 mod engine;
+mod refinements;
+
+use refinements::{Atom, Compare, Operand, Range, atoms, parameter_atoms, range_for};
 
 use crate::{
     ast::{CoreValue, Term, TermNode, Type, TypeNode},
@@ -120,6 +123,8 @@ struct Definition {
     sig: Signature,
     params: Vec<Name>,
     body: Term,
+    facts: Vec<Atom>,
+    result_fact: Option<Range>,
 }
 
 fn peel(mut t: &Term) -> Result<&Term, String> {
@@ -163,14 +168,16 @@ fn definitions(core: &Term, targets: &[BackendTarget]) -> Result<Vec<Definition>
                         ));
                     }
                     let sig = Signature::of(var_type)?;
-                    let mut expr = peel(var_value)?;
+                    let mut expr = var_value;
                     let mut params = vec![];
-                    while let TermNode::Abstraction { var_name, body } = &*expr.node {
+                    // Peel wrappers only while looking for an actual lambda;
+                    // retain a final value annotation for checked hints.
+                    while let TermNode::Abstraction { var_name, body } = &*peel(expr)?.node {
                         params.push(var_name.clone());
                         if params.len() > MAX_ARGS {
                             return Err("LLVM CPU lambda arity limit".into());
                         }
-                        expr = peel(body)?;
+                        expr = body;
                     }
                     if params.len() != sig.args.len() {
                         return Err(format!(
@@ -183,9 +190,24 @@ fn definitions(core: &Term, targets: &[BackendTarget]) -> Result<Vec<Definition>
                     if defs.iter().any(|d: &Definition| d.name == *var_name) {
                         return Err("Duplicate LLVM CPU target identity".into());
                     }
+                    let mut result_type = var_type;
+                    while let TypeNode::Abstraction { result, .. } = &*result_type.node {
+                        result_type = result;
+                    }
+                    let result_fact = match (&*result_type.node, Range::full(sig.result)) {
+                        (
+                            TypeNode::Refined {
+                                name, refinement, ..
+                            },
+                            Some(full),
+                        ) => range_for(&atoms(refinement, &HashMap::new()), name, full),
+                        _ => None,
+                    };
                     defs.push(Definition {
                         name: var_name.clone(),
                         sig,
+                        result_fact,
+                        facts: parameter_atoms(var_type, &params),
                         params,
                         body: expr.clone(),
                     });
@@ -209,6 +231,9 @@ struct Value {
     logical: Scalar,
     machine: Scalar,
     text: String,
+    // Range of the actual SSA value, conditional on the guarded facts in
+    // the hinted branch. Never a mathematical range of the source value.
+    range: Option<Range>,
 }
 impl Value {
     fn new(ty: Scalar, text: impl Into<String>) -> Self {
@@ -216,13 +241,15 @@ impl Value {
             logical: ty,
             machine: ty,
             text: text.into(),
+            range: Range::full(ty),
         }
     }
-    fn widened(logical: Scalar, text: String) -> Self {
+    fn widened(logical: Scalar, text: String, range: Option<Range>) -> Self {
         Self {
             logical,
             machine: Scalar::I64,
             text,
+            range,
         }
     }
     fn typed(&self) -> String {
@@ -243,10 +270,26 @@ struct Emitter<'a> {
     work: usize,
     functions: &'a HashMap<Name, usize>,
     defs: &'a [Definition],
+    safe: bool,
+    hints: bool,
+    // Result range proven independently on the all-machine-input plain pass.
+    return_bounds: &'a [Option<Range>],
+    observed_return: Option<Range>,
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Analyze,
+    Plain,
+    Guarded,
 }
 
 impl<'a> Emitter<'a> {
-    fn new(functions: &'a HashMap<Name, usize>, defs: &'a [Definition]) -> Self {
+    fn new(
+        functions: &'a HashMap<Name, usize>,
+        defs: &'a [Definition],
+        return_bounds: &'a [Option<Range>],
+    ) -> Self {
         Self {
             code: String::new(),
             next: 0,
@@ -255,6 +298,10 @@ impl<'a> Emitter<'a> {
             work: MAX_NODES,
             functions,
             defs,
+            safe: true,
+            hints: false,
+            return_bounds,
+            observed_return: None,
         }
     }
     fn line(&mut self, text: impl AsRef<str>) {
@@ -296,7 +343,15 @@ impl<'a> Emitter<'a> {
         }
         if let (Some(a), Some(b)) = (from.int_width(), ty.int_width()) {
             let op = if a > b { "trunc" } else { "sext" };
-            return Ok(self.reg(ty, format!("{op} {} to {}", value.typed(), ty.ir())));
+            let mut out = self.reg(ty, format!("{op} {} to {}", value.typed(), ty.ir()));
+            if let (Some(range), Some(full)) = (value.range, Range::full(ty)) {
+                if range.fits(full) {
+                    out.range = Some(range);
+                } else {
+                    self.safe = false; // narrowing may change a mathematical value
+                }
+            }
+            return Ok(out);
         }
         if from.is_float() && ty.is_float() {
             let op = if ty == Scalar::F32 {
@@ -326,8 +381,177 @@ impl<'a> Emitter<'a> {
             (CoreValue::Float(f), Scalar::F64) => format!("bitcast (i64 {f} to double)"),
             _ => return Err("LLVM CPU literal has unsupported source scalar type/value".into()),
         };
-        Ok(Value::new(ty, text))
+        let mut value = Value::new(ty, text);
+        if let (CoreValue::Int(n), Some(full)) = (l, value.range) {
+            let width = ty.int_width().unwrap();
+            let raw = bits(&n.0, width);
+            let actual = if width == 32 {
+                i128::from(raw as u32 as i32)
+            } else {
+                i128::from(raw as i64)
+            };
+            value.range = Some(Range::point(actual));
+            if !i128::try_from(&n.0).is_ok_and(|n| full.contains(n)) {
+                self.safe = false;
+            }
+        }
+        Ok(value)
     }
+
+    /// Check arithmetic against the source logical integer width, not
+    /// merely the i64 SSA intermediate. Keep actual machine bounds
+    /// separately; an overflow loses hints for the whole module.
+    fn integer_result(&mut self, logical: Scalar, range: Option<Range>) -> Option<Range> {
+        if let Some(full) = Range::full(logical)
+            && !range.is_some_and(|r| r.fits(full))
+        {
+            self.safe = false;
+        }
+        let machine = Range::full(Scalar::I64).unwrap();
+        Some(range.filter(|r| r.fits(machine)).unwrap_or(machine))
+    }
+
+    fn resolved_atom(&self, atom: &Atom, env: &HashMap<Name, Value>) -> Option<(Value, Value)> {
+        let variable = |op: &Operand| match op {
+            Operand::Var(n) => env.get(n).cloned(),
+            Operand::Int(_) => None,
+        };
+        let ty = variable(&atom.left)
+            .or_else(|| variable(&atom.right))?
+            .machine;
+        let full = Range::full(ty)?;
+        let resolve = |op: &Operand| match op {
+            Operand::Var(n) => env.get(n).filter(|v| v.machine == ty).cloned(),
+            Operand::Int(n) if full.contains(*n) => {
+                let mut v = Value::new(ty, n.to_string());
+                v.range = Some(Range::point(*n));
+                Some(v)
+            }
+            Operand::Int(_) => None,
+        };
+        Some((resolve(&atom.left)?, resolve(&atom.right)?))
+    }
+
+    fn parameter_env(def: &Definition, use_ranges: bool) -> HashMap<Name, Value> {
+        def.params
+            .iter()
+            .zip(&def.sig.args)
+            .enumerate()
+            .map(|(i, (n, t))| {
+                let mut value = Value::new(*t, format!("%arg{i}"));
+                if use_ranges
+                    && let Some(full) = value.range
+                    && let Some(range) = range_for(&def.facts, n, full)
+                {
+                    value.range = Some(range);
+                }
+                (n.clone(), value)
+            })
+            .collect()
+    }
+
+    fn entry_condition(&mut self, def: &Definition, env: &HashMap<Name, Value>) -> Option<Value> {
+        let mut result = None;
+        for fact in &def.facts {
+            let Some((a, b)) = self.resolved_atom(fact, env) else {
+                continue;
+            };
+            let condition = self.op(&format!("icmp {}", fact.op.ir()), &a, &b, Scalar::Bool);
+            result = Some(match result {
+                None => condition,
+                Some(previous) => self.op("and", &previous, &condition, Scalar::Bool),
+            });
+        }
+        result
+    }
+
+    fn proven_annotation(&mut self, ty: &Type, value: &Value, env: &HashMap<Name, Value>) {
+        if !self.hints {
+            return;
+        }
+        let TypeNode::Refined {
+            name, refinement, ..
+        } = &*ty.node
+        else {
+            return;
+        };
+        let mut local = env.clone();
+        local.insert(name.clone(), value.clone());
+        for fact in atoms(refinement, &HashMap::new()) {
+            let Some((a, b)) = self.resolved_atom(&fact, &local) else {
+                continue;
+            };
+            if let (Some(ar), Some(br)) = (a.range, b.range)
+                && fact.op.proves(ar, br)
+            {
+                let condition = self.op(&format!("icmp {}", fact.op.ir()), &a, &b, Scalar::Bool);
+                self.line(format!("call void @llvm.assume(i1 {})", condition.text));
+            }
+        }
+    }
+
+    /// Scope a direct machine comparison to its actual taken branch.
+    /// No facts from the true side may annotate an earlier SSA value
+    /// on the false side. Unsupported comparisons simply add no facts.
+    fn branch_env(
+        &self,
+        cond: &Term,
+        env: &HashMap<Name, Value>,
+        taken: bool,
+    ) -> HashMap<Name, Value> {
+        let mut result = env.clone();
+        if !self.hints {
+            return result;
+        }
+        let atom = (|| {
+            let TermNode::Application { fun, arg: right } = &*peel(cond).ok()?.node else {
+                return None;
+            };
+            let TermNode::Application { fun, arg: left } = &*peel(fun).ok()?.node else {
+                return None;
+            };
+            let TermNode::Var { name } = &*peel(fun).ok()?.node else {
+                return None;
+            };
+            let op = Compare::from(name)?;
+            let operand = |t: &Term| -> Option<Operand> {
+                match &*peel(t).ok()?.node {
+                    TermNode::Var { name }
+                        if env.get(name).and_then(|v| Range::full(v.machine)).is_some() =>
+                    {
+                        Some(Operand::Var(name.clone()))
+                    }
+                    TermNode::Literal {
+                        literal: CoreValue::Int(n),
+                        ty,
+                    } => {
+                        let n = i128::try_from(&n.0).ok()?;
+                        Range::full(Scalar::of(ty).ok()?)?
+                            .contains(n)
+                            .then_some(Operand::Int(n))
+                    }
+                    _ => None,
+                }
+            };
+            Some(Atom {
+                op: if taken { op } else { op.inverse() },
+                left: operand(left)?,
+                right: operand(right)?,
+            })
+        })();
+        if let Some(atom) = atom {
+            for (name, value) in &mut result {
+                if let (Some(full), Some(range)) = (Range::full(value.machine), value.range)
+                    && let Some(bound) = range_for(std::slice::from_ref(&atom), name, full)
+                    && let Some(intersection) = range.intersect(bound)
+                {
+                    value.range = Some(intersection);
+                }
+            }
+        }
+        result
+    }
+
     fn guard_division(&mut self, a: &Value, b: &Value) -> Value {
         // LLVM sdiv/srem have undefined behavior for zero and MIN/-1.
         // On unsupported dishonest foreign input record a real explicit
@@ -373,8 +597,9 @@ impl<'a> Emitter<'a> {
             }
             if a.machine.int_width().is_some() {
                 let a = self.cast(a, Scalar::I64)?;
+                let range = self.integer_result(logical, a.range.map(|r| Range::point(0).sub(r)));
                 let v = self.reg(Scalar::I64, format!("sub i64 0, {}", a.text));
-                return Ok(Value::widened(logical, v.text));
+                return Ok(Value::widened(logical, v.text, range));
             }
         }
         if args.len() != 2 {
@@ -427,6 +652,52 @@ impl<'a> Emitter<'a> {
         }
         let a = self.cast(a, Scalar::I64)?;
         let b = self.cast(b, Scalar::I64)?;
+        let ranges = a.range.zip(b.range);
+        let range = match op {
+            "+" => ranges.map(|(a, b)| a.add(b)),
+            "-" => ranges.map(|(a, b)| a.sub(b)),
+            "*" => ranges.map(|(a, b)| a.mul(b)),
+            "/" | "%" => {
+                if let Some((ar, br)) = ranges {
+                    if br.contains(0)
+                        || Range::full(logical)
+                            .is_some_and(|full| ar.contains(full.lo) && br.contains(-1))
+                    {
+                        self.safe = false;
+                    }
+                    if op == "/" { ar.div(br) } else { ar.rem(br) }
+                } else {
+                    self.safe = false;
+                    None
+                }
+            }
+            _ => None,
+        };
+        let result_range = if matches!(op, "+" | "-" | "*" | "/" | "%") {
+            self.integer_result(logical, range)
+        } else {
+            None
+        };
+        // A guarded refinement can justify the same nonnegative
+        // power-of-two shift selected by the source LLVM optimizer.
+        // On the generic path retain exact signed floor division, even
+        // for an input that violates a trusted foreign declaration.
+        if self.hints
+            && matches!(op, "/" | "%")
+            && let Some((ar, br)) = ranges
+            && ar.lo >= 0
+            && br.lo == br.hi
+            && br.lo > 0
+            && (br.lo as u128).is_power_of_two()
+        {
+            let instr = if op == "/" {
+                format!("lshr i64 {}, {}", a.text, (br.lo as u128).trailing_zeros())
+            } else {
+                format!("and i64 {}, {}", a.text, br.lo - 1)
+            };
+            let v = self.reg(Scalar::I64, instr);
+            return Ok(Value::widened(logical, v.text, result_range));
+        }
         let v = match op {
             "+" | "-" | "*" => self.op(
                 match op {
@@ -473,7 +744,7 @@ impl<'a> Emitter<'a> {
             }
             _ => return Err(format!("LLVM CPU unsupported operator {op}")),
         };
-        Ok(Value::widened(logical, v.text))
+        Ok(Value::widened(logical, v.text, result_range))
     }
     fn expr(
         &mut self,
@@ -496,8 +767,12 @@ impl<'a> Emitter<'a> {
                 .get(name)
                 .cloned()
                 .ok_or_else(|| format!("LLVM CPU unresolved non-scalar value {}", name.pretty())),
-            TermNode::Annotation { expr, .. }
-            | TermNode::TypeApplication { body: expr, .. }
+            TermNode::Annotation { expr, ty } => {
+                let value = self.expr(expr, env, depth + 1)?;
+                self.proven_annotation(ty, &value, env);
+                Ok(value)
+            }
+            TermNode::TypeApplication { body: expr, .. }
             | TermNode::RefinementApplication { body: expr, .. }
             | TermNode::TypeAbstraction { body: expr, .. }
             | TermNode::RefinementAbstraction { body: expr, .. } => self.expr(expr, env, depth + 1),
@@ -520,32 +795,77 @@ impl<'a> Emitter<'a> {
                 }
                 value
             }
+            // The source represents an explicitly typed local value as
+            // Rec even when it is not a recursive function. Like the
+            // original LLVM lowerer, retain its SSA value and refinement;
+            // this is not a new function or a machine-width ABI boundary.
+            TermNode::Rec {
+                var_name,
+                var_type,
+                var_value,
+                body,
+                multiplicity,
+                mutual_group_id,
+                ..
+            } => {
+                if *multiplicity == Multiplicity::Zero || mutual_group_id.is_some() {
+                    return Err("LLVM CPU erased/mutual local value not yet lowered".into());
+                }
+                let declared = Scalar::of(var_type)?;
+                // No self binding exists while evaluating a scalar RHS.
+                // A genuinely recursive local value or higher-order local
+                // function therefore fails rather than reading a dummy.
+                let old = env.remove(var_name);
+                let result = (|| {
+                    let value = self.expr(var_value, env, depth + 1)?;
+                    if value.logical != declared {
+                        return Err("LLVM CPU typed local scalar type mismatch".into());
+                    }
+                    self.proven_annotation(var_type, &value, env);
+                    env.insert(var_name.clone(), value);
+                    self.expr(body, env, depth + 1)
+                })();
+                if let Some(old) = old {
+                    env.insert(var_name.clone(), old);
+                } else {
+                    env.remove(var_name);
+                }
+                result
+            }
             TermNode::If {
                 cond,
                 then,
                 otherwise,
             } => {
-                let cond = self.expr(cond, env, depth + 1)?;
-                if cond.machine != Scalar::Bool {
+                let condition = self.expr(cond, env, depth + 1)?;
+                if condition.machine != Scalar::Bool {
                     return Err("LLVM CPU if condition must be Bool".into());
                 }
                 let then_label = self.label_name();
                 let else_label = self.label_name();
                 let join = self.label_name();
-                self.cond(&cond, &then_label, &else_label);
+                self.cond(&condition, &then_label, &else_label);
                 self.start(then_label);
-                let lv = self.expr(then, env, depth + 1)?;
+                let lv = if self.hints {
+                    self.expr(then, &mut self.branch_env(cond, env, true), depth + 1)?
+                } else {
+                    self.expr(then, env, depth + 1)?
+                };
                 let logical = lv.logical;
                 let lv = self.cast(lv, logical)?;
                 let le = self.block.clone();
                 self.branch(&join);
                 self.start(else_label);
-                let rv = self.expr(otherwise, env, depth + 1)?;
+                let rv = if self.hints {
+                    self.expr(otherwise, &mut self.branch_env(cond, env, false), depth + 1)?
+                } else {
+                    self.expr(otherwise, env, depth + 1)?
+                };
                 let rv = self.cast(rv, logical)?;
                 let re = self.block.clone();
                 self.branch(&join);
                 self.start(join);
-                Ok(self.reg(
+                let mut value = self.reg(
                     logical,
                     format!(
                         "phi {} [ {}, %{le} ], [ {}, %{re} ]",
@@ -553,7 +873,11 @@ impl<'a> Emitter<'a> {
                         lv.text,
                         rv.text
                     ),
-                ))
+                );
+                if let Some((left, right)) = lv.range.zip(rv.range) {
+                    value.range = Some(left.union(right));
+                }
+                Ok(value)
             }
             TermNode::Application { .. } => {
                 let mut root = t;
@@ -623,19 +947,49 @@ impl<'a> Emitter<'a> {
                     .collect::<Result<Vec<_>, _>>()?;
                 let mut all = vec!["ptr %state".to_owned()];
                 all.extend(args);
-                Ok(self.reg(
-                    sig.result,
-                    format!(
-                        "call {} @aeon_fn_{index}({})",
+                let proven = self.return_bounds.get(index).copied().flatten();
+                let mut instr = format!(
+                    "call {} @aeon_fn_{index}({})",
+                    sig.result.ir(),
+                    all.join(", ")
+                );
+                if self.hints
+                    && let Some(bound) = proven
+                {
+                    // This is a fresh call result, not a reused SSA value.
+                    // Include zero from early resource/failed-state returns
+                    // in the proof. Exclusive endpoint is a machine pattern.
+                    let width = sig.result.int_width().unwrap();
+                    let endpoint = |n: i128| {
+                        if width == 32 {
+                            i128::from(n as i32)
+                        } else {
+                            i128::from(n as i64)
+                        }
+                    };
+                    instr.push_str(&format!(
+                        ", !range !{{{} {}, {} {}}}",
                         sig.result.ir(),
-                        all.join(", ")
-                    ),
-                ))
+                        endpoint(bound.lo),
+                        sig.result.ir(),
+                        endpoint(bound.hi + 1)
+                    ));
+                }
+                let mut result = self.reg(sig.result, instr);
+                if proven.is_some() {
+                    result.range = proven;
+                }
+                Ok(result)
             }
             _ => Err("LLVM CPU non-scalar core term not yet lowered".into()),
         }
     }
-    fn function(mut self, index: usize, def: &Definition) -> Result<String, String> {
+    fn function(
+        mut self,
+        index: usize,
+        def: &Definition,
+        mode: Mode,
+    ) -> Result<(String, bool, Option<Range>), String> {
         let params = def
             .sig
             .args
@@ -686,20 +1040,50 @@ impl<'a> Emitter<'a> {
         let next = self.reg(Scalar::I64, format!("add i64 {}, 1", depth.text));
         self.line(format!("store {}, ptr %fuelptr, align 8", rem.typed()));
         self.line(format!("store {}, ptr %depthptr, align 8", next.typed()));
-        let mut env = def
-            .params
-            .iter()
-            .zip(&def.sig.args)
-            .enumerate()
-            .map(|(i, (n, t))| (n.clone(), Value::new(*t, format!("%arg{i}"))))
-            .collect();
-        let result = self.expr(&def.body, &mut env, 0)?;
+        let mut env = Self::parameter_env(def, matches!(mode, Mode::Analyze));
+        if matches!(mode, Mode::Guarded) {
+            if let Some(condition) = self.entry_condition(def, &env) {
+                let hinted = self.label_name();
+                let plain = self.label_name();
+                self.cond(&condition, &hinted, &plain);
+                self.start(hinted);
+                // The actual machine-width condition dominates this
+                // assume. The alternative is compiled generic code, not
+                // the interpreter and not an invalid-argument trap.
+                self.line(format!("call void @llvm.assume(i1 {})", condition.text));
+                self.hints = true;
+                self.finish_body(def, &mut Self::parameter_env(def, true), &depth)?;
+                self.start(plain);
+                self.hints = false;
+                self.work = MAX_NODES;
+            } else {
+                // A constant/locally proved annotation needs no entry guard.
+                self.hints = true;
+            }
+        }
+        self.finish_body(def, &mut env, &depth)?;
+        self.code.push_str("}\n");
+        Ok((self.code, self.safe, self.observed_return))
+    }
+
+    fn finish_body(
+        &mut self,
+        def: &Definition,
+        env: &mut HashMap<Name, Value>,
+        depth: &Value,
+    ) -> Result<(), String> {
+        let result = self.expr(&def.body, env, 0)?;
         let result = self.cast(result, def.sig.result)?;
+        if let Some(range) = result.range {
+            // 'blocked' and 'spent' both return machine zero even if
+            // the source result specification excludes it.
+            let range = range.union(Range::point(0));
+            self.observed_return = Some(self.observed_return.map_or(range, |r| r.union(range)));
+        }
         // Restore depth even after an inner error; no unbounded recursion.
         self.line(format!("store {}, ptr %depthptr, align 8", depth.typed()));
         self.line(format!("ret {}", result.typed()));
-        self.code.push_str("}\n");
-        Ok(self.code)
+        Ok(())
     }
 }
 
@@ -759,19 +1143,78 @@ fn module_ir(defs: &[Definition]) -> Result<String, String> {
         .enumerate()
         .map(|(i, d)| (d.name.clone(), i))
         .collect();
-    let mut code = String::from("; aeon-native scalar LLVM CPU module\n");
+    // Analyze the actual scalar lowering with range hypotheses but
+    // without emitting any assumptions. A possibly overflowing source
+    // intermediate disables hints for every definition in this module.
+    let mut return_bounds = vec![];
+    // No declared argument ranges, no assumptions and no callee range
+    // hypotheses during this pass. A return fact is reusable only when
+    // every possible machine input (and error-state zero) proves it.
     for (i, d) in defs.iter().enumerate() {
-        code.push_str(
-            &Emitter::new(&functions, defs)
-                .function(i, d)
-                .map_err(|e| format!("{}: {e}", d.name.pretty()))?,
+        let (_, _, actual) = Emitter::new(&functions, defs, &[])
+            .function(i, d, Mode::Plain)
+            .map_err(|e| format!("{}: {e}", d.name.pretty()))?;
+        return_bounds.push(
+            d.result_fact
+                .filter(|bound| actual.is_some_and(|r| r.fits(*bound))),
         );
-        code.push_str(&trampoline(i, &d.sig));
+    }
+    let mut safe = true;
+    for (i, d) in defs.iter().enumerate() {
+        let (_, definition_safe, _) = Emitter::new(&functions, defs, &return_bounds)
+            .function(i, d, Mode::Analyze)
+            .map_err(|e| format!("{}: {e}", d.name.pretty()))?;
+        safe &= definition_safe;
+    }
+    let generate = |mode| -> Result<String, String> {
+        let mut code = String::from("; aeon-native scalar LLVM CPU module\n");
+        for (i, d) in defs.iter().enumerate() {
+            let (ir, _, _) = Emitter::new(&functions, defs, &return_bounds)
+                .function(i, d, mode)
+                .map_err(|e| format!("{}: {e}", d.name.pretty()))?;
+            code.push_str(&ir);
+            code.push_str(&trampoline(i, &d.sig));
+            if code.len() > 2_000_000 {
+                return Err("LLVM CPU IR module resource limit".into());
+            }
+        }
+        if code.contains("call void @llvm.assume(") {
+            code.push_str("declare void @llvm.assume(i1)\n");
+        }
         if code.len() > 2_000_000 {
             return Err("LLVM CPU IR module resource limit".into());
         }
+        Ok(code)
+    };
+    if safe {
+        match generate(Mode::Guarded) {
+            Ok(code) => return Ok(code),
+            // Hints must not make an otherwise supported program exceed
+            // the IR construction budget. Only this known expansion limit
+            // can fall back to the same compiled plain IR.
+            Err(e) if e == "LLVM CPU IR module resource limit" => {}
+            Err(e) => return Err(e),
+        }
     }
-    Ok(code)
+    generate(Mode::Plain)
+}
+
+/// Read-only interval diagnostic for a representable signed refinement.
+/// Endpoints are mathematical i128 values [lo, hi), encoded as bit patterns
+/// only at the eventual LLVM boundary. Unsupported or empty facts give None.
+pub fn integer_refinement_bounds(
+    predicate: &crate::ast::Liquid,
+    binder: &Name,
+    bits: u32,
+) -> Option<(i128, i128)> {
+    if !(1..=64).contains(&bits) {
+        return None;
+    }
+    let full = Range {
+        lo: -(1_i128 << (bits - 1)),
+        hi: (1_i128 << (bits - 1)) - 1,
+    };
+    range_for(&refinements::source_range_atoms(predicate), binder, full).map(|r| (r.lo, r.hi + 1))
 }
 
 /// A successfully verified and compiled native machine-code program. Only
@@ -804,6 +1247,11 @@ impl CpuProgram {
     }
     pub fn version(&self) -> &str {
         self.engine.version()
+    }
+    /// Actual post-O3 LLVM IR observation; the optimizer may simplify the
+    /// guarded fast/generic branch into an equivalent signed shift.
+    pub fn optimized_shift(&self) -> bool {
+        self.engine.optimized_shift()
     }
     /// Read-only diagnostic view of the actual generated scalar IR.
     pub fn ir(&self) -> &str {
@@ -926,6 +1374,8 @@ mod tests {
             },
             params: vec![x.clone(), y.clone()],
             body: binary(op, var(&x), var(&y)),
+            facts: vec![],
+            result_fact: None,
         }
     }
 
@@ -950,6 +1400,134 @@ mod tests {
                 .unwrap_err()
                 .contains("not a selected scalar target or operator")
         );
+    }
+
+    fn int(n: i64) -> Term {
+        Term::new(
+            TermNode::Literal {
+                literal: CoreValue::Int(crate::ast::DecimalInt(BigInt::from(n))),
+                ty: Type::builtin("Int"),
+            },
+            default_location(),
+        )
+    }
+
+    fn scalar_def(name: &str, body: Term) -> Definition {
+        Definition {
+            name: Name::new(name, 10),
+            sig: Signature {
+                args: vec![Scalar::I32],
+                result: Scalar::I32,
+            },
+            params: vec![Name::new("x", 1)],
+            body,
+            facts: vec![],
+            result_fact: None,
+        }
+    }
+
+    fn nonnegative(def: &mut Definition) {
+        def.facts.push(Atom {
+            op: Compare::Ge,
+            left: Operand::Var(def.params[0].clone()),
+            right: Operand::Int(0),
+        });
+    }
+
+    #[test]
+    fn source_width_safety_is_module_wide_and_facts_are_guarded() {
+        let x = var(&Name::new("x", 1));
+        let mut half = scalar_def("half", binary("/", x.clone(), int(2)));
+        nonnegative(&mut half);
+        let ir = module_ir(std::slice::from_ref(&half)).unwrap();
+        assert!(ir.contains("icmp sge i32 %arg0, 0"));
+        assert!(ir.contains("call void @llvm.assume(i1"));
+        assert!(ir.contains("lshr i64"));
+        assert!(
+            ir.contains("sdiv i64"),
+            "must retain generic compiled floor division"
+        );
+        let mut bounded = scalar_def("bounded", binary("+", x.clone(), int(1)));
+        nonnegative(&mut bounded);
+        bounded.facts.push(Atom {
+            op: Compare::Lt,
+            left: Operand::Var(bounded.params[0].clone()),
+            right: Operand::Int(100),
+        });
+        let ir = module_ir(&[half.clone(), bounded]).unwrap();
+        assert!(ir.contains("llvm.assume"));
+        // Unbounded mathematical addition of an unrelated definition
+        // disables useful facts across the whole module (#519).
+        let overflowing = scalar_def("overflow", binary("+", x, int(1)));
+        let ir = module_ir(&[half, overflowing]).unwrap();
+        assert!(!ir.contains("llvm.assume"));
+        assert!(!ir.contains("lshr i64"));
+        assert!(!ir.contains("!range"));
+    }
+
+    #[test]
+    fn a_result_fact_excluding_error_state_zero_is_not_llvm_metadata() {
+        let mut f = scalar_def("positive", int(1));
+        f.result_fact = Some(Range { lo: 1, hi: 1 });
+        let g = scalar_def("caller", application(var(&f.name), var(&Name::new("x", 1))));
+        let ir = module_ir(&[f, g]).unwrap();
+        assert!(!ir.contains("!range"));
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn actual_guarded_machine_code_keeps_generic_and_range_proof_safe() {
+        let x = var(&Name::new("x", 1));
+        let mut half = scalar_def("half", binary("/", x.clone(), int(2)));
+        nonnegative(&mut half);
+        let mut f = scalar_def(
+            "f",
+            Term::new(
+                TermNode::If {
+                    cond: binary(">", x.clone(), int(0)),
+                    then: int(1),
+                    otherwise: int(0),
+                },
+                default_location(),
+            ),
+        );
+        f.result_fact = Some(Range { lo: 0, hi: 1 });
+        let g = scalar_def(
+            "g",
+            binary("/", application(var(&f.name), x.clone()), int(2)),
+        );
+        // A declared range that requires the input hypothesis may not be
+        // attached to the call made in the generic compiled path.
+        let mut conditional_range = scalar_def("h", x.clone());
+        nonnegative(&mut conditional_range);
+        conditional_range.result_fact = Some(Range {
+            lo: 0,
+            hi: i128::from(i32::MAX),
+        });
+        let caller = scalar_def("caller", application(var(&conditional_range.name), x));
+        let ir = module_ir(&[half, f, g, conditional_range, caller]).unwrap();
+        assert!(ir.contains("!range !{i32 0, i32 2}"));
+        assert!(!ir.contains("!range !{i32 0, i32 -2147483648}"));
+        assert!(ir.contains("lshr i64"));
+        let jit = match engine::Engine::compile(&ir, &[1, 1, 1, 1, 1]) {
+            Ok(jit) => jit,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                eprintln!("optional LLVM19 runtime unavailable: {e}");
+                return;
+            }
+            Err(e) => panic!("actual guarded LLVM JIT: {e}"),
+        };
+        let slot = |n: i32| u64::from(n as u32);
+        for n in [i32::MIN, -17, -7, -1, 0, 1, 17, i32::MAX] {
+            // Negative inputs here are native-only machine ABI tests;
+            // executing the source with violated assumptions is undefined.
+            assert_eq!(jit.call(0, &[slot(n)]).unwrap(), (0, slot(n.div_euclid(2))));
+            assert_eq!(jit.call(2, &[slot(n)]).unwrap(), (0, 0));
+            assert_eq!(jit.call(4, &[slot(n)]).unwrap(), (0, slot(n)));
+        }
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

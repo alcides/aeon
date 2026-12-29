@@ -84,6 +84,41 @@ def cases():
         ),
         ("import", "import Counter; def main(u:Int):Unit:=print (Counter.inc 41);", "42\n"),
         (
+            "guarded-half",
+            "@llvm\ndef halve(x:{v:Int | v>=0}):Int:=x/2; def main(u:Int):Unit:=print (halve 2147483647);",
+            "1073741823\n",
+        ),
+        (
+            "bounded-refinement",
+            "@llvm\ndef f(x:{v:Int | v>=0 && v<100}):Int:=((x+1):{v:Int | v>0}); def main(u:Int):Unit:=print (f 99);",
+            "100\n",
+        ),
+        (
+            "overflow-refinement",
+            "@llvm\ndef f(x:{v:Int | v>=0}):Int:=((x+1):{v:Int | v>0}); def main(u:Int):Unit:=print (f 2147483647);",
+            "-2147483648\n",
+        ),
+        (
+            "typed-local",
+            "@llvm\ndef f(x:{v:Int | v>=0}):Int:=let y:{v:Int | v>=0}:=x in y/2; def main(u:Int):Unit:=print (f 17);",
+            "8\n",
+        ),
+        (
+            "typed-local-wide",
+            "@llvm\ndef f(x:{v:Int | v>=0}):Int:=let y:{v:Int | v>0}:=x+1 in y/2; def main(u:Int):Unit:=print (f 2147483647);",
+            "1073741824\n",
+        ),
+        (
+            "fresh-call-range",
+            "@llvm\ndef f(x:Int):{r:Int | r>=0 && r<=1}:=if x>0 then 1 else 0; @llvm\ndef g(x:Int):Int:=(f x)/2; def main(u:Int):Unit:=print (g 17);",
+            "0\n",
+        ),
+        (
+            "branch-scope",
+            "@llvm\ndef f(x:Int):Int:=if x>=0 then ((x):{v:Int | v>=0}) else x; def main(u:Int):Unit:=print (f (0-17));",
+            "-17\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

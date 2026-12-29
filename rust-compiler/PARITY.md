@@ -1972,3 +1972,74 @@ artifact cache: 46 native/14 source comparisons. All passed. Build, fmt,
 Clippy, all ten existing PATH-absent smoke scripts and three generated table
 checks passed. Neither native executable directly links Python or Z3;
 the selected LLVM CPU path loads the separately installed LLVM library.
+
+## Stage 40: machine-safe scalar LLVM refinement hints and actual O3
+
+The scalar backend now lowers the source integer refinement interval
+helper and direct comparison facts. Exact dependent declaration binders
+are renamed onto the real lambda parameters; only representable signed
+integer comparisons and supported positive conjuncts are retained.
+Reversed comparisons, exclusive range endpoints, empty ranges, shadowed
+binders, and out-of-machine-width literals are characterized against the
+source helper. The read-only helper preserves the source's operator
+spelling and conjunction quirks for constructed predicates; actual checked
+code generation requires the exact primitive operator identity. Unsupported
+arithmetic in predicates, OR/NOT, floating comparisons, and foreign calls
+do not establish machine facts.
+
+A separate interval analysis tracks actual SSA widths and conservatively
+checks arithmetic against the source logical integer width, not just
+the widened i64 intermediate. Possible overflow, unsafe division or
+narrowing disables refinement hints across the module. On a safe module,
+representable argument predicates are tested against the actual machine
+arguments; only the dominated specialized branch executes
+`llvm.assume`, and the other branch executes the ordinary compiled
+machine code. Nonnegative power-of-two division/remainder can use a
+logical shift/mask. Annotated values get an assume only if machine
+intervals prove the comparison, including the scope of a directly
+tested branch. The other branch never inherits that fact. Typed scalar
+locals represented as core `Rec` are SSA values, not a second function,
+and do not silently narrow a widened expression.
+
+Fresh selected call results can receive `!range` only after a separate
+all-machine-input analysis establishes the declared range, without
+trusting caller parameter or callee refinement hypotheses. Its proof
+includes zero from the native blocked/resource-error return path.
+A result range that depends on a valid input or excludes an actual
+error-state return is conservatively omitted. No unguarded parameter
+range attributes, arbitrary mathematical facts or load/array metadata
+are asserted. Relative to the source optimizer this guarded approach
+may deliver fewer optimization hints, but it does not introduce
+undefined behavior on a machine argument that violates a mathematical
+refinement after ABI narrowing. Such source-undefined cases are tested
+only against the native machine ABI, not run as an alleged source oracle.
+
+The optional LLVM 19.1 C API also now runs the actual new-pass-manager
+`default<O3>` module pipeline with the native target data layout, and
+verifies the module both before and after the pass pipeline. MCJIT
+receives that optimized module. The frozen independent LLVM 22.1 source
+uses the corresponding optimization pipeline; exact IR or performance
+equivalence across LLVM versions is not asserted. The differential
+probe observes actual generated LLVM facts, independent reference IR
+and the actual optimizer's logical shift where specified, as well as
+real engine invocation counts and machine-code results. Full LLVM
+array/vector/ADT/higher-order lowering, GPU and remaining providers,
+synthesis and LSP are still separate work.
+
+Validation: **66,178 aggregate independent differential requests, zero
+mismatches**, including 920 direct signed-interval comparisons and 66
+new actual checked source/LLVM comparisons. The latter include 38
+positive assume controls, 11 logical-shift controls and six fresh
+call-range controls, with a real post-O3 logical shift observed on the
+first positive program. The previous 79 actual scalar LLVM comparisons
+still pass. **204 Rust tests** with LLVM required; 65 frozen source
+LLVM/decorator/contract tests passed; the independently previously
+failing TDSyn source-budget test passed in the frozen local environment.
+Installed LLVM CLI: 26 exact independent successes plus one contract,
+three unsupported, three resource and three library controls. Existing
+normal CLI: 53 native/52 source invocations, check CLI: 43 file
+invocations, runtime contracts: 40/40, cache: 46 native/14 source;
+all zero mismatches in stated contracts. All-target/all-feature build,
+fmt, Clippy, ten previous native PATH-absent smokes, three generation
+checks and precommit pass; neither executable directly links Python or
+Z3. Selected LLVM requires the separately installed LLVM library.

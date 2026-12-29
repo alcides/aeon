@@ -18,7 +18,7 @@ from runtime_differential import wire
 REPO = Path(__file__).resolve().parents[2]
 
 
-def request(source, *, contracts=False, files=None):
+def request(source, *, contracts=False, files=None, hints=False, shift=False, call_range=False):
     root = Path(tempfile.mkdtemp(prefix="aeon-native-llvm-"))
     path = root / "Main.ae"
     path.write_text(source)
@@ -26,7 +26,15 @@ def request(source, *, contracts=False, files=None):
         (root / name).write_text(text)
     return {
         "op": "llvm_cpu",
-        "request": {"cwd": str(root), "package": str(REPO / "aeon"), "path": str(path), "contracts": contracts},
+        "request": {
+            "cwd": str(root),
+            "package": str(REPO / "aeon"),
+            "path": str(path),
+            "contracts": contracts,
+            "hints": hints,
+            "shift": shift,
+            "call_range": call_range,
+        },
     }
 
 
@@ -125,6 +133,22 @@ def oracle(q):
                 result = {"error": "ContractViolationError", "binding": e.binding, "blame": e.blame}
             assert calls == 0 or executor._engine is not None, "Source silently fell back without an actual LLVM engine"
             compiled = calls > 0 and executor._engine is not None
-        return {"accepted": True, "compiled": compiled, "calls": calls, "result": result, "output": out.getvalue()}
+        answer = {"accepted": True, "compiled": compiled, "calls": calls, "result": result, "output": out.getvalue()}
+        if r.get("hints") or r.get("shift") or r.get("call_range"):
+            ir = pipeline.llvm_ir_by_backend["cpu"]
+            if r.get("hints"):
+                answer["refinement_hints"] = "llvm.assume" in ir
+            if r.get("call_range"):
+                answer["call_range"] = "!range" in ir
+            if r.get("shift"):
+                import llvmlite.binding as llvm
+                from aeon.llvm.optimization import optimize_module
+
+                module = llvm.parse_assembly(ir)
+                tm = llvm.Target.from_default_triple().create_target_machine()
+                optimize_module(module, tm)
+                optimized = str(module)
+                answer["logical_shift"] = "lshr i32" in optimized or "lshr i64" in optimized
+        return answer
     finally:
         os.chdir(cwd)

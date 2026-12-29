@@ -112,6 +112,11 @@ enum Request {
     LlvmCpu {
         request: llvm_cpu_probe::Request,
     },
+    LlvmRange {
+        predicate: aeon_compiler::ast::Liquid,
+        binder: Name,
+        bits: u32,
+    },
     SmtPrepare {
         request: smt_prepare_probe::Request,
     },
@@ -292,6 +297,16 @@ fn execute(request: Request) -> Result<Value, String> {
         Request::RefinementExec { request } => refinement_exec_probe::run(request),
         Request::Runtime { request } => runtime_probe::run(request),
         Request::LlvmCpu { request } => llvm_cpu_probe::run(request),
+        Request::LlvmRange {
+            predicate,
+            binder,
+            bits,
+        } => {
+            json!(
+                aeon_compiler::llvm_cpu::integer_refinement_bounds(&predicate, &binder, bits)
+                    .map(|(lo, hi)| [lo.to_string(), hi.to_string()])
+            )
+        }
         Request::SmtPrepare { request } => smt_prepare_probe::run(request),
         Request::Subtyping { request } => subtyping_probe::run(request),
         Request::CoreTyping { request } => core_typing_probe::run(request),

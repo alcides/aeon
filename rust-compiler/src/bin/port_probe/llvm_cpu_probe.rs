@@ -19,6 +19,14 @@ pub struct Request {
     contracts: bool,
     #[serde(default)]
     engine_details: bool,
+    #[serde(default)]
+    hints: bool,
+    #[serde(default)]
+    shift: bool,
+    #[serde(default)]
+    call_range: bool,
+    #[serde(default)]
+    optimized_details: bool,
 }
 pub fn run(req: Request) -> Value {
     let mut compiler = CompilationSession::new(SourceSession::new(
@@ -60,6 +68,21 @@ pub fn run(req: Request) -> Value {
     });
     if req.engine_details {
         value["engine_version"] = json!(run.llvm_version);
+    }
+    if req.hints {
+        value["refinement_hints"] = json!(run.llvm_refinement_hints);
+    }
+    if req.shift {
+        value["logical_shift"] = json!(run.llvm_logical_shift);
+    }
+    if req.call_range {
+        value["call_range"] = json!(run.llvm_call_range);
+    }
+    if req.optimized_details {
+        // Engine construction requires actual successful O3 passes and
+        // a second LLVM verification before machine-code resolution.
+        value["optimized_pipeline"] = json!(run.llvm_version.as_ref().map(|_| "default<O3>"));
+        value["optimized_logical_shift"] = json!(run.llvm_optimized_shift);
     }
     value
 }

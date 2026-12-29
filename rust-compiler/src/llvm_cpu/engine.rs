@@ -25,7 +25,7 @@ mod linux {
     }
 
     // Function pointer types match llvmorg-19.1.7 llvm-c/{Core,Analysis,
-    // IRReader,ExecutionEngine,Target}.h. IRReader.cpp at this exact
+    // IRReader,ExecutionEngine,Target,TargetMachine,Transforms/PassBuilder,Error}.h. IRReader.cpp at this exact
     // release takes ownership of the copied memory buffer.
     struct Api {
         _handle: usize,
@@ -39,6 +39,27 @@ mod linux {
         message_dispose: unsafe extern "C" fn(*mut c_char),
         default_triple: unsafe extern "C" fn() -> *mut c_char,
         module_set_triple: unsafe extern "C" fn(Ref, *const c_char),
+        target_from_triple:
+            unsafe extern "C" fn(*const c_char, *mut Ref, *mut *mut c_char) -> c_int,
+        create_target_machine: unsafe extern "C" fn(
+            Ref,
+            *const c_char,
+            *const c_char,
+            *const c_char,
+            c_int,
+            c_int,
+            c_int,
+        ) -> Ref,
+        dispose_target_machine: unsafe extern "C" fn(Ref),
+        create_layout: unsafe extern "C" fn(Ref) -> Ref,
+        set_layout: unsafe extern "C" fn(Ref, Ref),
+        dispose_layout: unsafe extern "C" fn(Ref),
+        create_pass_options: unsafe extern "C" fn() -> Ref,
+        dispose_pass_options: unsafe extern "C" fn(Ref),
+        run_passes: unsafe extern "C" fn(Ref, *const c_char, Ref, Ref) -> Ref,
+        error_message: unsafe extern "C" fn(Ref) -> *mut c_char,
+        dispose_error_message: unsafe extern "C" fn(*mut c_char),
+        print_module: unsafe extern "C" fn(Ref) -> *mut c_char,
         init_options: unsafe extern "C" fn(*mut McjitOptions, usize),
         create_engine: unsafe extern "C" fn(
             *mut Ref,
@@ -139,6 +160,50 @@ mod linux {
                 unsafe extern "C" fn() -> *mut c_char
             ),
             module_set_triple: sym!("LLVMSetTarget", unsafe extern "C" fn(Ref, *const c_char)),
+            target_from_triple: sym!(
+                "LLVMGetTargetFromTriple",
+                unsafe extern "C" fn(*const c_char, *mut Ref, *mut *mut c_char) -> c_int
+            ),
+            create_target_machine: sym!(
+                "LLVMCreateTargetMachine",
+                unsafe extern "C" fn(
+                    Ref,
+                    *const c_char,
+                    *const c_char,
+                    *const c_char,
+                    c_int,
+                    c_int,
+                    c_int,
+                ) -> Ref
+            ),
+            dispose_target_machine: sym!("LLVMDisposeTargetMachine", unsafe extern "C" fn(Ref)),
+            create_layout: sym!(
+                "LLVMCreateTargetDataLayout",
+                unsafe extern "C" fn(Ref) -> Ref
+            ),
+            set_layout: sym!("LLVMSetModuleDataLayout", unsafe extern "C" fn(Ref, Ref)),
+            dispose_layout: sym!("LLVMDisposeTargetData", unsafe extern "C" fn(Ref)),
+            create_pass_options: sym!(
+                "LLVMCreatePassBuilderOptions",
+                unsafe extern "C" fn() -> Ref
+            ),
+            dispose_pass_options: sym!("LLVMDisposePassBuilderOptions", unsafe extern "C" fn(Ref)),
+            run_passes: sym!(
+                "LLVMRunPasses",
+                unsafe extern "C" fn(Ref, *const c_char, Ref, Ref) -> Ref
+            ),
+            error_message: sym!(
+                "LLVMGetErrorMessage",
+                unsafe extern "C" fn(Ref) -> *mut c_char
+            ),
+            dispose_error_message: sym!(
+                "LLVMDisposeErrorMessage",
+                unsafe extern "C" fn(*mut c_char)
+            ),
+            print_module: sym!(
+                "LLVMPrintModuleToString",
+                unsafe extern "C" fn(Ref) -> *mut c_char
+            ),
             init_options: sym!(
                 "LLVMInitializeMCJITCompilerOptions",
                 unsafe extern "C" fn(*mut McjitOptions, usize)
@@ -192,18 +257,88 @@ mod linux {
         }
     }
 
+    /// Actual new-pass-manager O3 module pipeline corresponding to
+    /// optimize_module in the source CPU executor. LLVM19's target and
+    /// module layout are established before optimization, and every
+    /// owned C API object is disposed on all paths.
+    fn optimize(api: &Api, module: Ref, triple: *const c_char) -> Result<bool, String> {
+        // SAFETY: module is a live verified compiler-generated module and
+        // triple a live LLVM-allocated C string. LLVM19 headers specify
+        // the enum values: Aggressive=3, RelocDefault=0, JITDefault=1.
+        unsafe {
+            let mut target = ptr::null_mut();
+            let mut message = ptr::null_mut();
+            let failed = (api.target_from_triple)(triple, &mut target, &mut message);
+            let detail = take_message(api, message);
+            if failed != 0 || target.is_null() {
+                return Err(format!("LLVM optimizer target: {detail}"));
+            }
+            let tm =
+                (api.create_target_machine)(target, triple, c"".as_ptr(), c"".as_ptr(), 3, 0, 1);
+            if tm.is_null() {
+                return Err("LLVM optimizer target machine unavailable".into());
+            }
+            let layout = (api.create_layout)(tm);
+            if layout.is_null() {
+                (api.dispose_target_machine)(tm);
+                return Err("LLVM optimizer data layout unavailable".into());
+            }
+            // Target.cpp (llvmorg-19.1.7) copies DataLayout into the
+            // module, so this temporary target-data handle is disposable.
+            (api.set_layout)(module, layout);
+            (api.dispose_layout)(layout);
+            let opts = (api.create_pass_options)();
+            if opts.is_null() {
+                (api.dispose_target_machine)(tm);
+                return Err("LLVM optimizer pass options unavailable".into());
+            }
+            let error = (api.run_passes)(module, c"default<O3>".as_ptr(), tm, opts);
+            (api.dispose_pass_options)(opts);
+            (api.dispose_target_machine)(tm);
+            if !error.is_null() {
+                // LLVMGetErrorMessage consumes LLVMErrorRef; its string
+                // has a different disposer from LLVMDisposeMessage.
+                let message = (api.error_message)(error);
+                if message.is_null() {
+                    return Err("LLVM O3 pipeline failed".into());
+                }
+                let detail = CStr::from_ptr(message).to_string_lossy().into_owned();
+                (api.dispose_error_message)(message);
+                return Err(format!("LLVM O3 pipeline: {detail}"));
+            }
+            message = ptr::null_mut();
+            let verified = (api.verify)(module, 2, &mut message);
+            let detail = take_message(api, message);
+            if verified != 0 {
+                return Err(format!("LLVM optimized IR verification: {detail}"));
+            }
+            // Read only the actual post-pass module for the diagnostic.
+            // No optimized code is reparsed, fabricated, or substituted.
+            let text = (api.print_module)(module);
+            if text.is_null() {
+                return Err("LLVM optimized IR diagnostic unavailable".into());
+            }
+            let text_bytes = CStr::from_ptr(text).to_bytes();
+            let shifted = text_bytes.windows(b"lshr i".len()).any(|x| x == b"lshr i");
+            (api.message_dispose)(text);
+            Ok(shifted)
+        }
+    }
+
     pub(in crate::llvm_cpu) struct Engine {
         api: &'static Api,
         context: Ref,
         engine: Ref,
         entries: Vec<(Entry, usize)>,
         calls: Cell<usize>,
+        optimized_shift: bool,
     }
     impl std::fmt::Debug for Engine {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("LLVM MCJIT")
                 .field("version", &self.api.version)
                 .field("entries", &self.entries.len())
+                .field("optimized_shift", &self.optimized_shift)
                 .finish()
         }
     }
@@ -248,16 +383,26 @@ mod linux {
                     return Err("LLVM native target triple unavailable".into());
                 }
                 (api.module_set_triple)(module, triple);
-                (api.message_dispose)(triple);
                 message = ptr::null_mut();
                 // LLVMReturnStatusAction=2. Never allow verifier abort.
                 let verified = (api.verify)(module, 2, &mut message);
                 let error = take_message(api, message);
                 if verified != 0 {
+                    (api.message_dispose)(triple);
                     (api.module_dispose)(module);
                     (api.context_dispose)(context);
                     return Err(format!("LLVM IR verification: {error}"));
                 }
+                let optimized = optimize(api, module, triple);
+                (api.message_dispose)(triple);
+                let optimized_shift = match optimized {
+                    Ok(shift) => shift,
+                    Err(error) => {
+                        (api.module_dispose)(module);
+                        (api.context_dispose)(context);
+                        return Err(error);
+                    }
+                };
                 let mut options = std::mem::MaybeUninit::<McjitOptions>::uninit();
                 (api.init_options)(options.as_mut_ptr(), std::mem::size_of::<McjitOptions>());
                 let mut options = options.assume_init();
@@ -285,6 +430,7 @@ mod linux {
                     engine,
                     entries: vec![],
                     calls: Cell::new(0),
+                    optimized_shift,
                 };
                 for (i, &arity) in arities.iter().enumerate() {
                     let name =
@@ -326,6 +472,9 @@ mod linux {
         pub(in crate::llvm_cpu) fn version(&self) -> &str {
             &self.api.version
         }
+        pub(in crate::llvm_cpu) fn optimized_shift(&self) -> bool {
+            self.optimized_shift
+        }
     }
 }
 
@@ -348,5 +497,8 @@ impl Engine {
     }
     pub(in crate::llvm_cpu) fn version(&self) -> &str {
         "unavailable"
+    }
+    pub(in crate::llvm_cpu) fn optimized_shift(&self) -> bool {
+        false
     }
 }

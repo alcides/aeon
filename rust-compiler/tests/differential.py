@@ -48,6 +48,7 @@ import ownership_differential  # noqa: E402
 import smt_prepare_differential  # noqa: E402
 import runtime_differential  # noqa: E402
 import llvm_cpu_differential  # noqa: E402
+import llvm_refinements_differential  # noqa: E402
 import refinement_exec_differential  # noqa: E402
 import verification_driver_differential  # noqa: E402
 import theorem_completion_differential  # noqa: E402
@@ -86,6 +87,8 @@ def oracle(r):
         return refinement_exec_differential.oracle(r)
     if op == "llvm_cpu":
         return llvm_cpu_differential.oracle(r)
+    if op == "llvm_range":
+        return llvm_refinements_differential.range_oracle(r)
     if op == "runtime":
         return runtime_differential.oracle(r)
     if op == "provider_hoist":
@@ -292,6 +295,8 @@ def main():
         runtime_differential.scalar_native_corpus(),
         runtime_differential.contract_runtime_corpus(),
         llvm_cpu_differential.corpus(),
+        llvm_refinements_differential.range_corpus(),
+        llvm_refinements_differential.checked_corpus(),
         runtime_differential.connected_corpus(),
         refinement_exec_differential.corpus(),
         refinement_exec_differential.connected_corpus(),

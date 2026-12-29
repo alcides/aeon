@@ -99,6 +99,12 @@ pub struct NativeExecution {
     pub llvm_version: Option<String>,
     /// Actual host-boundary trampoline invocations, not evaluator calls.
     pub llvm_calls: usize,
+    /// Diagnostic facts from the actual generated module, not estimates
+    /// based on source annotations or the interpreter's result.
+    pub llvm_refinement_hints: bool,
+    pub llvm_logical_shift: bool,
+    pub llvm_call_range: bool,
+    pub llvm_optimized_shift: bool,
 }
 
 /// Source prepare_execution precedes has_synth/run. For this migration
@@ -121,12 +127,20 @@ pub fn execute(
         return Err(PreparationError::Unverified);
     }
     let mut evaluator = Evaluator::new(&unit.registry);
+    let mut llvm_refinement_hints = false;
+    let mut llvm_logical_shift = false;
+    let mut llvm_call_range = false;
+    let mut llvm_optimized_shift = false;
     let llvm_version = if targets.is_empty() {
         None
     } else {
         let program =
             Rc::new(CpuProgram::prepare(&program.core, &targets).map_err(PreparationError::Cpu)?);
         let version = program.version().to_owned();
+        llvm_refinement_hints = program.ir().contains("call void @llvm.assume(");
+        llvm_logical_shift = program.ir().contains("lshr i64");
+        llvm_call_range = program.ir().contains(", !range !");
+        llvm_optimized_shift = program.optimized_shift();
         evaluator.enable_cpu(program);
         Some(version)
     };
@@ -138,6 +152,10 @@ pub fn execute(
         result,
         llvm_version,
         llvm_calls: evaluator.cpu_calls(),
+        llvm_refinement_hints,
+        llvm_logical_shift,
+        llvm_call_range,
+        llvm_optimized_shift,
         output: evaluator.output,
     })
 }
