@@ -1393,6 +1393,9 @@ impl CpuProgram {
         {
             return filter.finish(output, requested, sig, args, &buffers);
         }
+        if status == 0 {
+            arrays::writeback_managed(sig, args, &buffers)?;
+        }
         match status {
             0 if sig.result.array_element().is_some() => {
                 arrays::copy_result(output, sig, args, &buffers, &arena)

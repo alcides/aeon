@@ -15,7 +15,7 @@ use std::{cell::RefCell, cmp::Ordering, rc::Rc};
 mod runtime_array;
 #[path = "runtime_ndarray.rs"]
 mod runtime_ndarray;
-pub use runtime_ndarray::{BorrowedBuffer, NDArray};
+pub use runtime_ndarray::{BorrowedBuffer, ManagedArray, NDArray, ReadOnlyBuffer};
 #[path = "runtime_contracts.rs"]
 mod runtime_contracts;
 #[path = "runtime_native_scalar.rs"]
@@ -58,6 +58,8 @@ pub enum RuntimeValue {
     // Python list identity must survive a checked consuming Array.set.
     // The Rust value holds actual mutable storage shared by Rc aliases.
     Array(RefCell<Vec<Value>>),
+    ManagedArray(ManagedArray),
+    ReadOnlyBuffer(ReadOnlyBuffer),
     NDArray(NDArray),
     BorrowedBuffer(BorrowedBuffer),
     Tuple(Vec<Value>),
@@ -147,6 +149,48 @@ fn literal(v: &CoreValue) -> Value {
     })
 }
 impl RuntimeValue {
+    pub fn array_cells(&self) -> Option<&RefCell<Vec<Value>>> {
+        match self {
+            Self::Array(xs) => Some(xs),
+            Self::ManagedArray(xs) => Some(&xs.cells),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn array_values(&self) -> Result<Vec<Value>> {
+        if let Some(xs) = self.array_cells() {
+            let xs = xs.borrow();
+            if xs.len() > 100_000 {
+                return Err(RuntimeError::ResourceLimit);
+            }
+            return Ok(xs.clone());
+        }
+        match self {
+            Self::ReadOnlyBuffer(xs) => xs.values(),
+            Self::BorrowedBuffer(xs) => xs.values(),
+            _ => Err(RuntimeError::TypeError),
+        }
+    }
+
+    fn is_read_only(&self) -> bool {
+        matches!(self, Self::ReadOnlyBuffer(_) | Self::BorrowedBuffer(_))
+    }
+
+    fn sequence_values(&self) -> Result<Option<Vec<Value>>> {
+        Ok(match self {
+            Self::String(s) => Some(
+                s.chars()
+                    .map(|c| val(Self::String(c.to_string())))
+                    .collect(),
+            ),
+            Self::Tuple(xs) => Some(xs.clone()),
+            Self::Array(_)
+            | Self::ManagedArray(_)
+            | Self::ReadOnlyBuffer(_)
+            | Self::BorrowedBuffer(_) => Some(self.array_values()?),
+            _ => None,
+        })
+    }
     pub fn scalar(&self) -> Option<CoreValue> {
         Some(match self {
             Self::Unit => CoreValue::Unit,
@@ -165,6 +209,8 @@ impl RuntimeValue {
             Self::Float(v) => *v != 0.0,
             Self::String(v) => !v.is_empty(),
             Self::Array(v) => !v.borrow().is_empty(),
+            Self::ManagedArray(v) => !v.cells.borrow().is_empty(),
+            Self::ReadOnlyBuffer(v) => v.is_nonempty()?,
             Self::Tuple(v) | Self::Set(v) => !v.is_empty(),
             Self::Callable(_) | Self::NativeModule(_) | Self::NDArray(_) => true,
             Self::BorrowedBuffer(b) => b.is_nonempty()?,
@@ -180,7 +226,11 @@ impl RuntimeValue {
     }
     fn hashable(&self) -> bool {
         match self {
-            Self::Array(_) | Self::Set(_) | Self::BorrowedBuffer(_) => false,
+            Self::Array(_)
+            | Self::ManagedArray(_)
+            | Self::ReadOnlyBuffer(_)
+            | Self::Set(_)
+            | Self::BorrowedBuffer(_) => false,
             Self::Tuple(v) => v.iter().all(|v| v.hashable()),
             _ => true,
         }
@@ -221,7 +271,8 @@ impl RuntimeValue {
                 }
                 append(out, &crate::vcs::python_string_repr(s))
             }
-            Self::Array(v) => {
+            Self::Array(_) | Self::ManagedArray(_) => {
+                let v = self.array_cells().expect("list variant");
                 append(out, "[")?;
                 for (i, x) in v.borrow().iter().enumerate() {
                     if i != 0 {
@@ -246,8 +297,8 @@ impl RuntimeValue {
             }
             // Python set iteration and function repr depend on hashing/addresses.
             // Report the still-unported observable, not an invented print result.
-            Self::BorrowedBuffer(b) => {
-                RuntimeValue::Array(RefCell::new(b.values()?)).render_into(out, top, depth)
+            Self::BorrowedBuffer(_) | Self::ReadOnlyBuffer(_) => {
+                RuntimeValue::Array(RefCell::new(self.array_values()?)).render_into(out, top, depth)
             }
             Self::NDArray(_) | Self::Set(_) | Self::Callable(_) | Self::NativeModule(_) => {
                 Err(RuntimeError::UnsupportedNative("print repr".into()))
@@ -259,49 +310,89 @@ impl RuntimeValue {
 // Value identity matters for Python's list/tuple/set element comparison (NaN
 // is unequal to itself as a scalar but an identical object compares equal
 // inside a Python sequence or hash container).
-fn item_eq(a: &Value, b: &Value) -> bool {
-    Rc::ptr_eq(a, b) || equal(a, b)
-}
-fn equal(a: &Value, b: &Value) -> bool {
-    if let (Some(a), Some(b)) = (a.number(), b.number()) {
-        return a.compare(&b) == Some(Ordering::Equal);
+fn item_eq(a: &Value, b: &Value) -> Result<bool> {
+    if Rc::ptr_eq(a, b) {
+        return Ok(true);
     }
-    match (&**a, &**b) {
+    equal(a, b)
+}
+fn sequence_equal(a: &[Value], b: &[Value]) -> Result<bool> {
+    if a.len() != b.len() {
+        return Ok(false);
+    }
+    for (a, b) in a.iter().zip(b) {
+        if !item_eq(a, b)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+fn contains(items: &[Value], value: &Value) -> Result<bool> {
+    for x in items {
+        if item_eq(x, value)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+fn equal(a: &Value, b: &Value) -> Result<bool> {
+    if let (Some(a), Some(b)) = (a.number(), b.number()) {
+        return Ok(a.compare(&b) == Some(Ordering::Equal));
+    }
+    // ReadOnlyBuffer.__eq__ accepts all Sequences, including tuples,
+    // lists and strings. Expired borrows fail even in nested comparison.
+    if a.is_read_only() || b.is_read_only() {
+        let sequence = |v: &RuntimeValue| {
+            v.array_cells().is_some()
+                || v.is_read_only()
+                || matches!(v, RuntimeValue::Tuple(_) | RuntimeValue::String(_))
+        };
+        if !sequence(a) || !sequence(b) {
+            return Ok(false);
+        }
+        return match (a.sequence_values()?, b.sequence_values()?) {
+            (Some(a), Some(b)) => sequence_equal(&a, &b),
+            _ => Ok(false),
+        };
+    }
+    if let (Some(a), Some(b)) = (a.array_cells(), b.array_cells()) {
+        return sequence_equal(&a.borrow(), &b.borrow());
+    }
+    Ok(match (&**a, &**b) {
         (RuntimeValue::Unit, RuntimeValue::Unit) => true,
         (RuntimeValue::NativeModule(a), RuntimeValue::NativeModule(b)) => a == b,
         (RuntimeValue::String(a), RuntimeValue::String(b)) => a == b,
-        (RuntimeValue::Array(a), RuntimeValue::Array(b)) => {
-            let (a, b) = (a.borrow(), b.borrow());
-            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| item_eq(a, b))
-        }
-        (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| item_eq(a, b))
-        }
-        (RuntimeValue::Set(a), RuntimeValue::Set(b)) => a.len() == b.len() && subset(a, b),
+        (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b)) => sequence_equal(a, b)?,
+        (RuntimeValue::Set(a), RuntimeValue::Set(b)) => a.len() == b.len() && subset(a, b)?,
         (RuntimeValue::Callable(_), RuntimeValue::Callable(_))
         | (RuntimeValue::NDArray(_), RuntimeValue::NDArray(_)) => Rc::ptr_eq(a, b),
         _ => false,
-    }
+    })
 }
-fn subset(a: &[Value], b: &[Value]) -> bool {
-    a.iter().all(|x| b.iter().any(|y| item_eq(x, y)))
+fn subset(a: &[Value], b: &[Value]) -> Result<bool> {
+    for x in a {
+        if !contains(b, x)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 fn compare(a: &Value, b: &Value) -> Result<Option<Ordering>> {
     if let (Some(a), Some(b)) = (a.number(), b.number()) {
         return Ok(a.compare(&b));
     }
+    if let (Some(a), Some(b)) = (a.array_cells(), b.array_cells()) {
+        return compare_sequence(&a.borrow(), &b.borrow());
+    }
     match (&**a, &**b) {
         (RuntimeValue::String(a), RuntimeValue::String(b)) => Ok(Some(a.cmp(b))),
-        (RuntimeValue::Array(a), RuntimeValue::Array(b)) => {
-            compare_sequence(&a.borrow(), &b.borrow())
-        }
         (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b)) => compare_sequence(a, b),
         _ => Err(RuntimeError::TypeError),
     }
 }
 fn compare_sequence(a: &[Value], b: &[Value]) -> Result<Option<Ordering>> {
     for (x, y) in a.iter().zip(b) {
-        if !item_eq(x, y) {
+        if !item_eq(x, y)? {
             return compare(x, y);
         }
     }
@@ -871,15 +962,15 @@ impl<'a> Evaluator<'a> {
                     "&&" => Ok(if a.truth()? { b } else { a }.clone()),
                     "||" => Ok(if a.truth()? { a } else { b }.clone()),
                     "-->" => Ok(if a.truth()? { b.clone() } else { boolean(true) }),
-                    "==" => Ok(boolean(equal(a, b))),
-                    "!=" => Ok(boolean(!equal(a, b))),
+                    "==" => Ok(boolean(equal(a, b)?)),
+                    "!=" => Ok(boolean(!equal(a, b)?)),
                     "<" | "<=" | ">" | ">=" => {
                         if let (Set(x), Set(y)) = (&**a, &**b) {
                             return Ok(boolean(match op {
-                                "<" => x.len() < y.len() && subset(x, y),
-                                "<=" => subset(x, y),
-                                ">" => x.len() > y.len() && subset(y, x),
-                                _ => subset(y, x),
+                                "<" => x.len() < y.len() && subset(x, y)?,
+                                "<=" => subset(x, y)?,
+                                ">" => x.len() > y.len() && subset(y, x)?,
+                                _ => subset(y, x)?,
                             }));
                         }
                         let c = compare(a, b)?;
@@ -897,9 +988,8 @@ impl<'a> Evaluator<'a> {
                             }
                             Ok(val(String(format!("{x}{y}"))))
                         }
-                        (Array(x), Array(y)) => {
-                            let (x, y) = (x.borrow(), y.borrow());
-                            Ok(val(Array(RefCell::new(concat(&x, &y)?))))
+                        _ if a.array_cells().is_some() && b.array_cells().is_some() => {
+                            runtime_array::concat_arrays(a, b)
                         }
                         (Tuple(x), Tuple(y)) => Ok(val(Tuple(concat(x, y)?))),
                         _ => numeric(op, a, b),
@@ -910,7 +1000,7 @@ impl<'a> Evaluator<'a> {
                             if !a.hashable() {
                                 Err(RuntimeError::TypeError)
                             } else {
-                                Ok(boolean(s.iter().any(|x| item_eq(a, x))))
+                                Ok(boolean(contains(s, a)?))
                             }
                         } else {
                             Err(RuntimeError::TypeError)
@@ -921,28 +1011,30 @@ impl<'a> Evaluator<'a> {
                             return Err(RuntimeError::TypeError);
                         };
                         if op == "Set_sub" {
-                            return Ok(boolean(subset(x, y)));
+                            return Ok(boolean(subset(x, y)?));
                         }
                         // CPython intersection iterates the smaller operand
                         // (right on ties), preserving that operand's equal
                         // representative, e.g. +0.0 versus -0.0.
                         if op == "Set_cap" {
                             let (small, large) = if x.len() < y.len() { (x, y) } else { (y, x) };
-                            return Ok(val(Set(small
-                                .iter()
-                                .filter(|v| large.iter().any(|w| item_eq(v, w)))
-                                .cloned()
-                                .collect())));
+                            let mut result = Vec::new();
+                            for v in small {
+                                if contains(large, v)? {
+                                    result.push(v.clone());
+                                }
+                            }
+                            return Ok(val(Set(result)));
                         }
                         let mut out = vec![];
                         for v in x {
-                            if op == "Set_cup" || !y.iter().any(|w| item_eq(v, w)) {
+                            if op == "Set_cup" || !contains(y, v)? {
                                 out.push(v.clone());
                             }
                         }
                         if op == "Set_cup" {
                             for v in y {
-                                if !out.iter().any(|w| item_eq(v, w)) {
+                                if !contains(&out, v)? {
                                     out.push(v.clone());
                                 }
                             }
@@ -954,9 +1046,8 @@ impl<'a> Evaluator<'a> {
                             return Err(RuntimeError::TypeError);
                         };
                         match &**a {
-                            Array(xs) => {
-                                let xs = xs.borrow();
-                                Ok(xs[index(i, xs.len())?].clone())
+                            Array(_) | ManagedArray(_) | ReadOnlyBuffer(_) | BorrowedBuffer(_) => {
+                                runtime_array::array_at(a, i)
                             }
                             Tuple(xs) => Ok(xs[index(i, xs.len())?].clone()),
                             String(s) => {
@@ -1193,12 +1284,15 @@ mod tests {
     fn arithmetic_floor_and_mixed_numeric() {
         let a = int(-7);
         let b = int(-3);
-        assert!(equal(&numeric("/", &a, &b).unwrap(), &int(2)));
-        assert!(equal(&numeric("%", &int(7), &b).unwrap(), &int(-2)));
-        assert!(!equal(
-            &int(BigInt::from(1u64 << 53) + 1),
-            &val(RuntimeValue::Float((1u64 << 53) as f64))
-        ));
+        assert!(equal(&numeric("/", &a, &b).unwrap(), &int(2)).unwrap());
+        assert!(equal(&numeric("%", &int(7), &b).unwrap(), &int(-2)).unwrap());
+        assert!(
+            !equal(
+                &int(BigInt::from(1u64 << 53) + 1),
+                &val(RuntimeValue::Float((1u64 << 53) as f64))
+            )
+            .unwrap()
+        );
         assert_eq!(
             numeric("/", &a, &int(0)).unwrap_err(),
             RuntimeError::ZeroDivision
@@ -1212,7 +1306,7 @@ mod tests {
             e.generated("abs(-3)", 0, 0),
             Err(RuntimeError::UnsupportedNative(_))
         ));
-        assert!(equal(&e.generated("1 + 2", 0, 0).unwrap(), &int(3)));
+        assert!(equal(&e.generated("1 + 2", 0, 0).unwrap(), &int(3)).unwrap());
         assert!(matches!(
             e.generated("('D_nil', )", 0, 0),
             Err(RuntimeError::UnsupportedNative(_))
@@ -1264,9 +1358,9 @@ mod tests {
     #[test]
     fn container_identity_and_set_membership() {
         let nan = val(RuntimeValue::Float(f64::NAN));
-        assert!(!equal(&nan, &nan));
-        assert!(item_eq(&nan, &nan));
-        assert!(subset(&[int(1)], &[boolean(true)]));
+        assert!(!equal(&nan, &nan).unwrap());
+        assert!(item_eq(&nan, &nan).unwrap());
+        assert!(subset(&[int(1)], &[boolean(true)]).unwrap());
         assert!(!val(RuntimeValue::Array(RefCell::new(vec![]))).hashable());
     }
 }

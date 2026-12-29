@@ -77,13 +77,13 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native Array runtime ABI (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/array_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
-      - name: Native NDArray host storage (Python absent from PATH)
+      - name: Native NDArray host storage, managed ownership and snapshots (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/ndarray_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native scalar expressions and runtime contracts (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/contract_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native real LLVM scalar CPU JIT (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/llvm_cpu_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
-      - name: Native LLVM Array staging, allocation, filter ownership and real loop JIT (Python absent from PATH)
+      - name: Native LLVM Array staging, managed write-back, allocation and real loop JIT (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/llvm_arrays_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native machine-safe LLVM refinements (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/llvm_refinements_smoke.py --probe rust-compiler/target/debug/aeon-port-probe

@@ -2322,3 +2322,78 @@ comparison contracts matched. All-target/all-feature build, fmt,
 Clippy -D warnings, 13 previous native PATH-absent smoke suites,
 three generator checks and precommit pass. Actual LLVM 19.1.7 vs
 reference 22.1.0; native Z3 5.4.1.0.
+
+### Managed host storage, persistent read-only snapshot and CPU Array staging (checkpoint 45)
+
+Native ManagedArray is distinct from ordinary Array, with mutable host
+cells and shared storage metadata. Metadata does not own its host;
+native NDArray wrappers built over the same managed list share the same
+metadata even when the wrappers are distinct. Reshape and rank-one
+to_array preserve the original list owner. Managed exposure does not
+mark the list exposed; ordinary-list exposure does. Equal storage
+replacement preserves objects and version; managed list assignment
+increments version even for an invalid index, as source. Exact bundled
+Array length/index/assignment/copy/reversal/concatenation and
+callback/iteration operations accept managed lists. Slice reversal and
+list addition with either managed operand create managed lists; the
+bundled explicitly 'list(arr)' copy, map/filter comprehensions and
+allocating ordinary results are plain lists. Their content, subtype,
+aliasing and version are tested separately. General Python list methods
+outside bundled native snippets are not a generic Python evaluator.
+
+Native reduce_axis retains rank, reduces the chosen axis to length one,
+left-folds in row-major order, returns fresh ManagedArray storage and
+does not invalidate the original raw host handle (checked linear source
+consumes the argument). Zero-length reduced axes emit the initial value
+per surviving coordinate, whereas zero nonreduced dimensions give
+empty results. Shape/product, axis and resource guards precede allocation.
+A managed map_rows takes managed row slices and increments parent
+version per completed row, plus the initial source version increment.
+Persistent ReadOnlyBuffer snapshot consumes the NDArray handle while
+sharing the original host, not copying it or expiring it. ReadOnly.read
+reads the persistent and callback-scoped views; expired borrows still
+fail. Sequence equality follows source list conversion (ordinary and
+managed lists, tuple, string and read-only views); comparison errors
+propagate even inside nested sequences. Exact trusted snapshot method
+is ported for internal provider use, not arbitrary host Python.
+
+Real LLVM Array staging accepts distinct managed and read-only inputs.
+Each argument stages independently; after successful machine execution,
+every managed buffer writes back in argument order, even for scalar or
+fresh allocation results. Exact managed input pointer/element return
+preserves the original list identity and full actual length before
+legacy ordinary-list extent inference. Direct filter publishes the
+staged full managed buffer, then truncates to validated selected length
+with the separate source version increment. Ordinary list copy and
+filter ownership behavior are unchanged. Read-only input stages a
+plain copy, never registers for managed write-back, and cannot be an
+owned selected filter target (the raw bridge witness does not imply
+all checked ReadOnly LLVM type lowering). For forged/invalid machine outputs,
+native checks prevent unsafe reads and pointer leakage; in particular
+an unchecked read-only pointer result with no inferred extent is not
+returned as a raw address. No GPU-current synchronization or actual
+LLVM NDArray descriptor is claimed.
+
+Validation: **66,590 aggregate independent differential requests,
+zero mismatches**; 183 additional direct ordinary/managed/snapshot host
+requests (332 total including checkpoint 44), zero mismatches;
+11 new checked source host reduce_axis → actual LLVM Array CPU calls
+(native/actual reference) including Int/Float identity, dynamic set,
+fresh map, direct filter all/none/empty (80 total checked Array cases:
+78 actual machine and two host-only branch controls). Separate raw source and native
+metadata/owner/scalar-writeback/snapshot/cycle witnesses outside the
+denominator. Actual original array_pipeline example with @gpu
+decorators removed (as frozen interpreted source test) prints 15426
+on both host runtimes. **218 Rust tests** with actual LLVM required;
+42 focused source tests passed (six warnings). Installed normal CLI
+57 invocations (49 exact, one error class, five guard, two cache);
+LLVM CLI 32 exact successes, one contract, three each
+unsupported/resource/library guard; check 43 invocations (30 exact,
+three binder normalized, three assertion-message); artifact 46/14,
+contracts 40/40. Zero mismatches in stated comparison contracts.
+All-target/all-feature build, fmt, Clippy -D warnings, 13 previous
+native PATH-absent smoke suites, three generators and precommit pass.
+Native LLVM 19.1.7 vs source 22.1.0; Z3 5.4.1.0. Remaining:
+native NDArray CPU descriptor ABI and real machine operations, general
+collective plans, device/provider coherency, GPU, broader bindings,
+native synthesis, LSP and full product parity.

@@ -9,9 +9,84 @@ const LIMIT: u64 = i32::MAX as u64;
 #[derive(Debug)]
 struct Storage {
     host: Value,
+    meta: Rc<StorageMeta>,
+}
+#[derive(Debug, Default)]
+struct StorageMeta {
     version: Cell<u64>,
     exposed: Cell<bool>,
     zero_version: Cell<Option<u64>>,
+}
+impl StorageMeta {
+    fn changed(&self) {
+        self.version.set(self.version.get().wrapping_add(1));
+    }
+}
+
+/// A host list with metadata shared independently of any owning NDArray.
+/// The metadata never owns the list, avoiding the Python self-reference.
+#[derive(Clone, Debug)]
+pub struct ManagedArray {
+    pub(crate) cells: RefCell<Vec<Value>>,
+    meta: Rc<StorageMeta>,
+}
+impl ManagedArray {
+    pub(crate) fn new(items: Vec<Value>) -> Self {
+        Self {
+            cells: RefCell::new(items),
+            meta: Rc::new(StorageMeta::default()),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn version(&self) -> u64 {
+        self.meta.version.get()
+    }
+    pub(crate) fn changed(&self) {
+        self.meta.changed();
+    }
+    pub(crate) fn replace(&self, values: Vec<Value>) -> Result<()> {
+        write_cells(&self.cells, &self.meta, values)
+    }
+    pub(crate) fn truncate_filter(&self, count: usize) -> Result<()> {
+        let mut cells = self.cells.borrow_mut();
+        if count > cells.len() {
+            return Err(RuntimeError::FilterLength);
+        }
+        cells.truncate(count);
+        self.changed();
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ReadOnlyBuffer(Rc<Storage>);
+impl ReadOnlyBuffer {
+    pub fn values(&self) -> Result<Vec<Value>> {
+        self.0.read()
+    }
+    pub(super) fn host_for_cycle(&self) -> Value {
+        self.0.host.clone()
+    }
+    pub(super) fn managed_host(&self) -> bool {
+        matches!(&*self.0.host, RuntimeValue::ManagedArray(_))
+    }
+    pub(super) fn is_nonempty(&self) -> Result<bool> {
+        self.0.host.truth()
+    }
+}
+
+pub(super) fn managed(items: Vec<Value>) -> Value {
+    val(RuntimeValue::ManagedArray(ManagedArray::new(items)))
+}
+
+fn write_cells(cells: &RefCell<Vec<Value>>, meta: &StorageMeta, values: Vec<Value>) -> Result<()> {
+    let mut target = cells.borrow_mut();
+    if sequence_equal(&target, &values)? {
+        return Ok(());
+    }
+    *target = values;
+    meta.changed();
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -59,20 +134,15 @@ fn shape_info(shape: &[u64]) -> Result<(Vec<u64>, usize)> {
 }
 
 fn host_cells(value: &Value) -> Result<&RefCell<Vec<Value>>> {
-    if let RuntimeValue::Array(items) = &**value {
-        Ok(items)
-    } else {
-        Err(RuntimeError::NDArrayValue)
-    }
+    value.array_cells().ok_or(RuntimeError::NDArrayValue)
 }
 
 fn new_storage(host: Value) -> Rc<Storage> {
-    Rc::new(Storage {
-        host,
-        version: Cell::new(0),
-        exposed: Cell::new(false),
-        zero_version: Cell::new(None),
-    })
+    let meta = match &*host {
+        RuntimeValue::ManagedArray(a) => a.meta.clone(),
+        _ => Rc::new(StorageMeta::default()),
+    };
+    Rc::new(Storage { host, meta })
 }
 
 impl Storage {
@@ -84,30 +154,31 @@ impl Storage {
         Ok(v.clone())
     }
     fn changed(&self) {
-        self.version.set(self.version.get().wrapping_add(1));
+        self.meta.changed();
     }
     fn write(&self, values: Vec<Value>) -> Result<()> {
-        // Compare Python list elements, including object identity and +/-0.
-        let mut target = host_cells(&self.host)?.borrow_mut();
-        if target.len() == values.len() && target.iter().zip(&values).all(|(a, b)| item_eq(a, b)) {
-            return Ok(());
+        write_cells(host_cells(&self.host)?, &self.meta, values)
+    }
+    fn expose(&self) {
+        if !matches!(&*self.host, RuntimeValue::ManagedArray(_)) {
+            self.meta.exposed.set(true);
         }
-        *target = values;
-        self.changed();
-        Ok(())
+    }
+    fn same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.meta, &other.meta)
     }
     fn mark_zero(&self, value: &Value) {
         if let Some(n) = value.number()
             && n.compare(&HostNumber::Int(0.into())) == Some(Ordering::Equal)
             && !matches!(&**value, RuntimeValue::Float(f) if f.is_sign_negative())
         {
-            self.zero_version.set(Some(self.version.get()));
+            self.meta.zero_version.set(Some(self.meta.version.get()));
         }
     }
 }
 
 impl NDArray {
-    fn from_host(host: Value, shape: Vec<u64>) -> Result<Value> {
+    pub(crate) fn from_host(host: Value, shape: Vec<u64>) -> Result<Value> {
         let (strides, count) = shape_info(&shape)?;
         if host_cells(&host)?.borrow().len() != count {
             return Err(RuntimeError::NDArrayValue);
@@ -131,6 +202,11 @@ impl NDArray {
         self.0.borrow().clone().ok_or(RuntimeError::NDArrayValue)
     }
 
+    pub(crate) fn snapshot(&self) -> Result<Value> {
+        Ok(val(RuntimeValue::ReadOnlyBuffer(ReadOnlyBuffer(
+            self.consume()?.storage,
+        ))))
+    }
     fn consume(&self) -> Result<Owned> {
         self.0.borrow_mut().take().ok_or(RuntimeError::NDArrayValue)
     }
@@ -181,6 +257,11 @@ impl NDArray {
         self.state().ok().map(|a| a.storage.host.clone())
     }
 
+    pub fn is_managed(&self) -> bool {
+        self.state()
+            .is_ok_and(|a| matches!(&*a.storage.host, RuntimeValue::ManagedArray(_)))
+    }
+
     pub fn snapshot_values(&self) -> Option<(Vec<u64>, Vec<Value>)> {
         let a = self.state().ok()?;
         Some((a.shape, a.storage.read().ok()?))
@@ -199,6 +280,12 @@ impl BorrowedBuffer {
     }
     pub(super) fn host_for_cycle(&self) -> Option<Value> {
         self.storage().ok().map(|s| s.host.clone())
+    }
+    pub(super) fn managed_host(&self) -> Result<bool> {
+        Ok(matches!(
+            &*self.storage()?.host,
+            RuntimeValue::ManagedArray(_)
+        ))
     }
     pub fn values(&self) -> Result<Vec<Value>> {
         self.storage()?.read()
@@ -258,6 +345,8 @@ impl Evaluator<'_> {
             "arr.scan(f, z, exclusive=True)",
             "arr.iterate(steps, value, f)",
             "arr.map_rows(f)",
+            "arr.reduce_axis(axis, f, z)",
+            "arr.snapshot()",
             "xs[i]",
         ];
         PATTERNS
@@ -282,15 +371,16 @@ impl Evaluator<'_> {
         }
         if s == "xs[i]" {
             let xs = bare("xs")?;
-            let RuntimeValue::BorrowedBuffer(xs) = &*xs else {
-                return Err(RuntimeError::TypeError);
+            let host = match &*xs {
+                RuntimeValue::BorrowedBuffer(xs) => xs.storage()?.host.clone(),
+                RuntimeValue::ReadOnlyBuffer(xs) => xs.0.host.clone(),
+                _ => return Err(RuntimeError::TypeError),
             };
             let i = match bare("i")?.number() {
                 Some(HostNumber::Int(i)) => i,
                 _ => return Err(RuntimeError::TypeError),
             };
-            let storage = xs.storage()?;
-            let items = host_cells(&storage.host)?.borrow();
+            let items = host_cells(&host)?.borrow();
             return Ok(items[index(i, items.len())?].clone());
         }
         let owner = bare("arr")?;
@@ -306,7 +396,7 @@ impl Evaluator<'_> {
                 if current.shape.len() != 1 {
                     return Err(RuntimeError::NDArrayValue);
                 }
-                storage.exposed.set(true);
+                storage.expose();
                 Ok(a.consume()?.storage.host.clone())
             }
             "arr.to_1d()" => a.reshape(vec![current.count as u64]),
@@ -328,6 +418,7 @@ impl Evaluator<'_> {
                 let axis = usize::try_from(axis).map_err(|_| RuntimeError::Index)?;
                 Ok(int(*current.shape.get(axis).ok_or(RuntimeError::Index)?))
             }
+            "arr.snapshot()" => a.snapshot(),
             "arr.discard()" => {
                 a.consume()?;
                 Ok(unit())
@@ -426,6 +517,45 @@ impl Evaluator<'_> {
                 }
                 Ok(owner)
             }
+            "arr.reduce_axis(axis, f, z)" => {
+                let RuntimeValue::Int(axis) = &*bare("axis")? else {
+                    return Err(RuntimeError::Index);
+                };
+                let axis = usize::try_from(axis).map_err(|_| RuntimeError::Index)?;
+                let length = *current.shape.get(axis).ok_or(RuntimeError::Index)?;
+                let stride = current.strides[axis];
+                let mut shape = current.shape.clone();
+                shape[axis] = 1;
+                let (_, count) = shape_info(&shape)?;
+                if count > MAX_ELEMENTS {
+                    return Err(RuntimeError::ResourceLimit);
+                }
+                let data = storage.read()?;
+                let f = bare("f")?;
+                let initial = bare("z")?;
+                let mut out = Vec::with_capacity(count);
+                for i in 0..count {
+                    self.tick(depth)?;
+                    // When a suffix dimension is zero, count is zero as well.
+                    if stride == 0 {
+                        return Err(RuntimeError::NDArrayValue);
+                    }
+                    let i = i as u64;
+                    let start = (i / stride) * length * stride + i % stride;
+                    let mut acc = initial.clone();
+                    for j in 0..length {
+                        self.tick(depth)?;
+                        let x = data
+                            .get((start + j * stride) as usize)
+                            .ok_or(RuntimeError::Index)?
+                            .clone();
+                        let h = self.apply(f.clone(), acc, env, depth + 1)?;
+                        acc = self.apply(h, x, env, depth + 1)?;
+                    }
+                    out.push(acc);
+                }
+                NDArray::from_host(managed(out), shape)
+            }
             "arr.map_rows(f)" => {
                 if current.shape.len() != 2 {
                     return Err(RuntimeError::NDArrayValue);
@@ -447,7 +577,11 @@ impl Evaluator<'_> {
                         .ok_or(RuntimeError::Index)?
                         .to_vec();
                     let row = NDArray::from_host(
-                        val(RuntimeValue::Array(RefCell::new(row))),
+                        if matches!(&*storage.host, RuntimeValue::ManagedArray(_)) {
+                            managed(row)
+                        } else {
+                            val(RuntimeValue::Array(RefCell::new(row)))
+                        },
                         vec![cols as u64],
                     )?;
                     let h = self.apply(f.clone(), int(i), env, depth + 1)?;
@@ -457,7 +591,7 @@ impl Evaluator<'_> {
                     if state.shape != [cols as u64] {
                         return Err(RuntimeError::NDArrayValue);
                     }
-                    state.storage.exposed.set(true);
+                    state.storage.expose();
                     let values = result.consume()?.storage.read()?;
                     for value in &values {
                         runtime_array::reject_cycle(&storage.host, value)?;
@@ -467,6 +601,9 @@ impl Evaluator<'_> {
                         return Err(RuntimeError::Index);
                     }
                     cells.splice(start..start + cols, values);
+                    if let RuntimeValue::ManagedArray(a) = &*storage.host {
+                        a.changed();
+                    }
                 }
                 Ok(owner)
             }
@@ -506,9 +643,7 @@ impl Evaluator<'_> {
                             let state = NDArray::as_nd(&result)
                                 .map_err(|_| RuntimeError::NDArrayValue)?
                                 .state()?;
-                            if state.shape != shape
-                                || !Rc::ptr_eq(&state.storage, &dest_state.storage)
-                            {
+                            if state.shape != shape || !state.storage.same(&dest_state.storage) {
                                 return Err(RuntimeError::NDArrayValue);
                             }
                             Ok(result)
@@ -596,19 +731,22 @@ mod tests {
         let owner = full(vec![2], int(0)).unwrap();
         let state = NDArray::as_nd(&owner).unwrap().state().unwrap();
         let storage = state.storage;
-        assert_eq!(storage.zero_version.get(), Some(0));
+        assert_eq!(storage.meta.zero_version.get(), Some(0));
         storage
             .write(vec![int(0), val(RuntimeValue::Float(-0.0))])
             .unwrap();
-        assert_eq!(storage.version.get(), 0);
+        assert_eq!(storage.meta.version.get(), 0);
         // Equal replacement preserves old objects, including positive zero.
         assert!(matches!(&*storage.read().unwrap()[1], RuntimeValue::Int(_)));
         storage.write(vec![int(2), int(3)]).unwrap();
-        assert_eq!(storage.version.get(), 1);
-        assert_ne!(storage.zero_version.get(), Some(storage.version.get()));
+        assert_eq!(storage.meta.version.get(), 1);
+        assert_ne!(
+            storage.meta.zero_version.get(),
+            Some(storage.meta.version.get())
+        );
         storage.write(vec![int(0), int(0)]).unwrap();
         storage.mark_zero(&int(0));
-        assert_eq!(storage.zero_version.get(), Some(2));
+        assert_eq!(storage.meta.zero_version.get(), Some(2));
         let host = storage.host.clone();
         let nested = val(RuntimeValue::Array(RefCell::new(vec![owner])));
         assert!(runtime_array::reject_cycle(&host, &nested).is_err());
@@ -624,5 +762,77 @@ mod tests {
         view.expire();
         assert_eq!(alias.values().unwrap_err(), RuntimeError::NDArrayValue);
         assert_eq!(storage.read().unwrap().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod managed_tests {
+    use super::*;
+    #[test]
+    fn managed_metadata_shared_without_owner_cycle_and_snapshot_persists() {
+        let host = managed(vec![int(1), int(2), int(3)]);
+        let weak = Rc::downgrade(&host);
+        let x = NDArray::from_host(host.clone(), vec![3]).unwrap();
+        let other = NDArray::from_host(host.clone(), vec![1, 3]).unwrap();
+        let a = NDArray::as_nd(&x).unwrap().state().unwrap().storage;
+        let b = NDArray::as_nd(&other).unwrap().state().unwrap().storage;
+        assert!(a.same(&b));
+        assert!(!Rc::ptr_eq(&a, &b));
+        let RuntimeValue::ManagedArray(m) = &*host else {
+            unreachable!()
+        };
+        m.replace(vec![int(1), int(2), int(3)]).unwrap();
+        assert_eq!(m.version(), 0);
+        b.write(vec![int(7), int(2), int(3)]).unwrap();
+        assert_eq!(m.version(), 1);
+        assert!(equal(&a.read().unwrap()[0], &int(7)).unwrap());
+        b.expose();
+        assert!(!m.meta.exposed.get());
+        let snapshot = NDArray::as_nd(&x).unwrap().snapshot().unwrap();
+        assert!(NDArray::as_nd(&x).unwrap().state().is_err());
+        let RuntimeValue::ReadOnlyBuffer(view) = &*snapshot else {
+            unreachable!()
+        };
+        m.replace(vec![int(8), int(2), int(3)]).unwrap();
+        assert_eq!(m.version(), 2);
+        assert!(equal(&view.values().unwrap()[0], &int(8)).unwrap());
+        assert!(equal(&snapshot, &host).unwrap());
+        assert!(runtime_array::reject_cycle(&host, &snapshot).is_err());
+        drop((a, b, other, x, snapshot, host));
+        assert!(
+            weak.upgrade().is_none(),
+            "metadata must not retain its own host"
+        );
+    }
+
+    #[test]
+    fn managed_list_mutation_version_and_failed_index() {
+        let registry = ConstructorRegistry::default();
+        let e = &mut Evaluator::new(&registry);
+        let owner =
+            NDArray::from_host(managed(vec![int(1), int(2), int(3), int(4)]), vec![2, 2]).unwrap();
+        let st = NDArray::as_nd(&owner).unwrap().state().unwrap();
+        let RuntimeValue::ManagedArray(m) = &*st.storage.host else {
+            unreachable!()
+        };
+        // Direct Array.set increments before indexing, even on invalid index.
+        let env = e
+            .child(0, Name::new("arr", 1), st.storage.host.clone())
+            .unwrap();
+        let env = e.child(env, Name::new("i", 2), int(9)).unwrap();
+        let env = e.child(env, Name::new("x", 3), int(7)).unwrap();
+        assert_eq!(
+            e.generated("(arr.__setitem__(i, x), arr)[1]", env, 0)
+                .unwrap_err(),
+            RuntimeError::Index
+        );
+        assert_eq!(m.version(), 1);
+        let index = e.child(env, Name::new("i", 4), int(0)).unwrap();
+        let v = e
+            .generated("(arr.__setitem__(i, x), arr)[1]", index, 0)
+            .unwrap();
+        assert!(Rc::ptr_eq(&v, &st.storage.host));
+        assert_eq!(m.version(), 2);
+        assert!(equal(&st.storage.read().unwrap()[0], &int(7)).unwrap());
     }
 }

@@ -23,16 +23,33 @@ pub(super) fn wire(v: &RuntimeValue) -> Value {
     if let Some(s) = v.scalar() {
         return json!(s);
     }
-    if let RuntimeValue::Array(items) = v {
+    if let Some(items) = v.array_cells() {
         let items = items.borrow().iter().map(|x| wire(x)).collect::<Vec<_>>();
-        return json!({"tag":"array","value":items});
+        let tag = if matches!(v, RuntimeValue::ManagedArray(_)) {
+            "managed_array"
+        } else {
+            "array"
+        };
+        return json!({"tag":tag,"value":items});
     }
     if let RuntimeValue::NDArray(a) = v {
         return match a.snapshot_values() {
             Some((shape, values)) => {
-                json!({"tag":"ndarray","shape":shape,"value":values.iter().map(|x| wire(x)).collect::<Vec<_>>()})
+                let mut out = json!({"tag":"ndarray","shape":shape,"value":values.iter().map(|x| wire(x)).collect::<Vec<_>>()});
+                if a.is_managed() {
+                    out["managed"] = json!(true);
+                }
+                out
             }
             None => json!({"tag":"ndarray_consumed"}),
+        };
+    }
+    if let RuntimeValue::ReadOnlyBuffer(b) = v {
+        return match b.values() {
+            Ok(values) => {
+                json!({"tag":"readonly_buffer","value":values.iter().map(|x| wire(x)).collect::<Vec<_>>()})
+            }
+            Err(_) => json!({"tag":"readonly_unavailable"}),
         };
     }
     if let RuntimeValue::BorrowedBuffer(b) = v {

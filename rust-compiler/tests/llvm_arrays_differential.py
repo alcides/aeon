@@ -2,8 +2,9 @@
 
 The CPU reference stages ordinary Python lists without writing them back,
 and returns new lists for pointer results using its historical last-Int
-extent convention. ManagedArray is a distinct source representation;
-we do not count raw ManagedArray or unsafe pointer cases as parity.
+extent convention. Checked host reduce_axis now also produces a
+distinct ManagedArray that enters the actual CPU machine call.
+Raw storage identity/version witnesses are outside this denominator.
 """
 
 from llvm_cpu_differential import request, arg, float_arg
@@ -195,3 +196,50 @@ def corpus():
         base + "@llvm\ndef nested(1 arr:(Array Int))(n:{k:Int|k=size arr})(extent:Int):(Array Int):=filtered arr n; "
         "def main(u:Int):(Array Int):=nested #[-1,2,3,-4] 4 2;"
     )
+
+    # Checked host reduction produces real ManagedArray, then the original
+    # CPU executor stages it and returns its identity instead of inferring
+    # an ordinary-list prefix from the last scalar argument.
+    managed_base = """import Array;
+open NDArray
+open ArrayKernels
+"""
+
+    def managed_data(rows=2, cols=3, value="2", initial="0"):
+        return (
+            f"let 1 matrix:=full2 {rows} {cols} {value} in "
+            f"let 1 reduced:=reduce_axis matrix 0 (fun acc=>fun x=>acc+x) {initial} in "
+            "let 1 vector:=to_1d reduced in let 1 values:=to_array vector in "
+        )
+
+    for extent in (0, 1, 99):
+        yield request(
+            managed_base + "@llvm\ndef identity(1 arr:(Array Int))(extent:Int):(Array Int):=arr; "
+            "def main(u:Int):(Array Int):=" + managed_data() + f"identity values {extent};"
+        )
+    for index in (0, 1, 2):
+        yield request(
+            managed_base + "@llvm\ndef change(1 arr:(Array Int))(i:{v:Int|v>=0 && v<Array.size arr}):"
+            "{r:(Array Int)|Array.size r=Array.size arr}:=Array.set arr i 42; "
+            "def main(u:Int):(Array Int):="
+            + managed_data()
+            + f"let n:=Array.length values in if n>{index} then change values {index} else values;"
+        )
+    yield request(
+        managed_base + "@llvm\ndef identity(1 arr:(Array Float))(extent:Int):(Array Float):=arr; "
+        "def main(u:Int):(Array Float):=" + managed_data(value="0.1", initial="0.0") + "identity values 0;"
+    )
+    yield request(
+        managed_base + "@llvm\ndef inc(x:Int):Int:=x+1; "
+        "@llvm\ndef mapped(1 arr:(Array Int))(n:{k:Int|k=Array.size arr}):"
+        "{r:(Array Int)|Array.size r=n}:=map_n_int inc arr n; "
+        "def main(u:Int):(Array Int):=" + managed_data() + "let n:=Array.length values in mapped values n;"
+    )
+    for threshold, cols in ((0, 3), (5, 3), (0, 0)):
+        yield request(
+            managed_base + f"@llvm\ndef pred(x:Int):Bool:=x>{threshold}; "
+            "@llvm\ndef filtered(1 arr:(Array Int))(n:{k:Int|k=Array.size arr}):(Array Int):=filter_n_int pred arr n; "
+            "def main(u:Int):(Array Int):="
+            + managed_data(cols=cols)
+            + "let n:=Array.length values in filtered values n;"
+        )

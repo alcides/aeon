@@ -213,6 +213,12 @@ def main (u:Int):Unit :=
             (),
             "6\n",
         ),
+        (
+            "ndarray-host-pipeline",
+            (REPO / "examples/llvm/gpu/array_pipeline.ae").read_text().replace("@gpu\n", ""),
+            (),
+            "15426\n",
+        ),
     ]
     for name, source, flags, output in programs:
         path = project / f"{name}.ae"

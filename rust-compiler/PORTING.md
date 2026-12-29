@@ -3107,3 +3107,55 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   162472069196: 32 failed / 7,551 passed / 302 skipped, with 31
   established cvc5 API incompatibilities and one sklearn-removed classifier; optional RL_MCTS 162472069152
   one cvc5 failure / 42 passed. No source production changes.
+
+## 45. ManagedArray, persistent snapshot, axis fold and managed CPU stage
+
+- **Storage seam:** managed list cells hold shared metadata separately
+  from any owning NDArray, so the source self-reference is not an Rc
+  cycle. Multiple NDArray wrappers over one managed host share metadata
+  identity; reshape/to_array retain exact owner. Managed list mutations
+  and equal storage writes have distinct source version rules, including
+  invalid managed assignment. Bundled list operations preserve managed
+  or plain result subtype as source. No generic Python list API.
+- **Host operations:** reduce_axis retains rank and returns a fresh
+  managed list; row-major left-fold and zero-axis cases independently
+  tested. Managed map_rows uses managed row slices and source version
+  increments. Persistent snapshot consumes NDArray, shares storage with
+  original host alias, does not expire. Read-only indexing/list equality
+  and errors (including nested sequence comparison) propagate natively.
+- **Real CPU Array bridge:** managed argument staging writes back all
+  managed buffers after successful execution, including a scalar/fresh
+  result. Matching managed result pointer preserves original identity
+  before ordinary extent inference. Direct selected managed filter
+  writes full staged buffer then truncates to validated prefix, retaining
+  separate version increment. Read-only views stage a plain copy with no
+  managed registration; owned filters reject views. Unsafe raw pointer
+  behavior remains explicitly guarded. Actual checked-source ordinary
+  NDArray axis reduction supplies managed input to real Int/Float Array
+  LLVM machine calls; no native NDArray LLVM descriptor or GPU claim.
+- **Validation:** **66,590 aggregate independent requests, zero
+  mismatches**; 183 new direct host comparisons (332 total NDArray
+  host requests); 11 actual checked-source machine comparisons (80
+  total Array cases: 78 real machine, two host-only branch controls). Separate reference and native witnesses include managed
+  storage metadata sharing, rank/shape, raw invalid mutation, alias and
+  snapshot identity, callback order, scalar write-back, selected filter
+  version and unmanaged snapshot staging. 218 Rust tests with LLVM
+  required; 42 focused source tests passed (six warnings). Interpreted
+  original array_pipeline (decorators removed as in source test) prints
+  15426 natively and in Python. Normal CLI 57 invocations (49 exact,
+  one error class, five guards, two cache); LLVM CLI 32 exact successes,
+  one contract, three each unsupported/resource/library guard; check
+  43 invocations (30 exact, three normalized binder, three assertion
+  message); artifact 46/14, contracts 40/40. All-target/all-feature build,
+  fmt, Clippy -D warnings, 13 prior PATH-absent smoke suites, three
+  generator checks and precommit pass. Actual LLVM 19.1.7 vs source
+  22.1.0; native Z3 5.4.1.0.
+- **Prior exact CI:** checkpoint 44 Rust 52525663640 and Docs
+  52525663658 passed. Python application 52525663588 full-suite job
+  162506014674: 32 failed/7,551 passed/302 skipped (31 known cvc5 API
+  incompatibilities, one sklearn-removed classifier); optional RL_MCTS
+  162506014891 one cvc5 failure/42 passed. No source production changes.
+- **Remaining:** actual CPU NDArray descriptors and machine operations,
+  general collective normalization/fusion/plan, host-device storage
+  coherency and GPU, broader providers, native synthesis and full
+  public CLI/LSP/packaging. Python remains authoritative.

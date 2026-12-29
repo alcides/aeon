@@ -71,14 +71,14 @@ def main():
         f"Native LLVM Array CPU: {len(requests)} checked source comparisons ({machine_count} actual machine, 2 host-only branch controls), zero mismatches; LLVM {version}"
     )
     print(
-        "Separate controls: native get versus known source generation failure; reference ordinary-list copy vs ManagedArray write-back/identity; fresh map/zip storage; direct-filter ownership, raw prefix/length and nested fresh storage; conditional host-plan ownership"
+        "Separate controls: native get versus known source generation failure; reference ordinary-list copy vs ManagedArray write-back/identity/version and snapshot isolation; fresh map/zip storage; direct-filter ownership, raw prefix/length and nested fresh storage; conditional host-plan ownership"
     )
 
 
 def characterize_source_storage():
     from aeon.facade.driver import AeonConfig, AeonDriver
     from aeon.synthesis.uis.api import SilentSynthesisUI
-    from aeon.bindings.ndarray import ManagedArray
+    from aeon.bindings.ndarray import ManagedArray, from_array
 
     driver = AeonDriver(AeonConfig("none", SilentSynthesisUI(), 0, no_main=True))
     assert not driver.parse(
@@ -95,6 +95,28 @@ def characterize_source_storage():
     managed = ManagedArray([1, 2, 3])
     updated = pipeline.invoke(name, [managed])
     assert updated is managed and list(managed) == [1, 42, 3]
+    assert managed._storage.version == 1
+    assert pipeline.invoke(name, [managed]) is managed
+    assert managed._storage.version == 1
+    assert pipeline.backends["cpu"].executor._engine is not None
+
+    driver = AeonDriver(AeonConfig("none", SilentSynthesisUI(), 0, no_main=True))
+    assert not driver.parse(
+        aeon_code=(
+            "open Array\nopen ArrayKernels\n@llvm\ndef add(a:Int)(b:Int):Int:=a+b; "
+            "@llvm\ndef write_scalar(1 arr:(Array Int))(n:{k:Int|k=size arr && k>0}):Int:="
+            "reduce_n_int add 0 (Array.set arr 0 99) n; def main(u:Int):Int:=0;"
+        )
+    )
+    pipeline = driver.evaluation_ctx.pipeline
+    name = next(n for n in pipeline.function_targets if n.name == "write_scalar")
+    managed = ManagedArray([1, 2, 3])
+    assert pipeline.invoke(name, [managed, 3]) == 104
+    assert managed == [99, 2, 3] and managed._storage.version == 1
+    view_host = ManagedArray([1, 2, 3])
+    view = from_array(view_host).snapshot()
+    assert pipeline.invoke(name, [view, 3]) == 104
+    assert list(view_host) == [1, 2, 3] and view_host._storage.version == 0
     assert pipeline.backends["cpu"].executor._engine is not None
 
     # Actual allocating source kernels must return different ordinary
@@ -141,6 +163,11 @@ def characterize_source_storage():
     selected = next(n for n in pipeline.function_targets if n.name == "filtered")
     selected_f = next(n for n in pipeline.function_targets if n.name == "filteredf")
     nested = next(n for n in pipeline.function_targets if n.name == "nested")
+    managed = ManagedArray([5, -2, 3, 7])
+    assert pipeline.invoke(selected, [managed, 3]) is managed
+    assert managed == [5, 3] and managed._storage.version == 2
+    assert pipeline.invoke(selected, [managed, 2]) is managed
+    assert managed._storage.version == 3
     for data, n, expected in [
         ([5, -2, 3, 7], 3, [5, 3]),
         ([1, 2], 2, [1, 2]),

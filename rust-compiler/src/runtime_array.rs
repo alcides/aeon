@@ -8,14 +8,23 @@ fn array(items: Vec<Value>) -> Value {
     val(RuntimeValue::Array(RefCell::new(items)))
 }
 fn items(v: &Value) -> Result<Vec<Value>> {
-    if let RuntimeValue::Array(xs) = &**v {
-        let xs = xs.borrow();
-        if xs.len() <= MAX_ARRAY {
-            return Ok(xs.clone());
-        }
+    let items = v.array_values()?;
+    if items.len() > MAX_ARRAY {
         return Err(RuntimeError::ResourceLimit);
     }
-    Err(RuntimeError::TypeError)
+    Ok(items)
+}
+pub(super) fn concat_arrays(a: &Value, b: &Value) -> Result<Value> {
+    let x = a.array_cells().ok_or(RuntimeError::TypeError)?;
+    let y = b.array_cells().ok_or(RuntimeError::TypeError)?;
+    let values = concat(&x.borrow(), &y.borrow())?;
+    if matches!(&**a, RuntimeValue::ManagedArray(_))
+        || matches!(&**b, RuntimeValue::ManagedArray(_))
+    {
+        Ok(runtime_ndarray::managed(values))
+    } else {
+        Ok(array(values))
+    }
 }
 fn integer(v: &Value) -> Result<BigInt> {
     match v.number() {
@@ -23,11 +32,12 @@ fn integer(v: &Value) -> Result<BigInt> {
         _ => Err(RuntimeError::TypeError),
     }
 }
-fn array_at(v: &Value, i: BigInt) -> Result<Value> {
-    let RuntimeValue::Array(xs) = &**v else {
-        return Err(RuntimeError::TypeError);
-    };
-    let xs = xs.borrow();
+pub(super) fn array_at(v: &Value, i: BigInt) -> Result<Value> {
+    if let Some(xs) = v.array_cells() {
+        let xs = xs.borrow();
+        return Ok(xs[index(i, xs.len())?].clone());
+    }
+    let xs = items(v)?;
     Ok(xs[index(i, xs.len())?].clone())
 }
 fn tuple_at(v: &Value, i: usize) -> Result<Value> {
@@ -57,6 +67,8 @@ pub(super) fn reject_cycle(target: &Value, proposed: &Value) -> Result<()> {
         }
         match &*v {
             RuntimeValue::Array(xs) => pending.extend(xs.borrow().iter().cloned()),
+            RuntimeValue::ManagedArray(xs) => pending.extend(xs.cells.borrow().iter().cloned()),
+            RuntimeValue::ReadOnlyBuffer(xs) => pending.push(xs.host_for_cycle()),
             RuntimeValue::NDArray(a) => pending.extend(a.host_for_cycle()),
             RuntimeValue::BorrowedBuffer(b) => pending.extend(b.host_for_cycle()),
             RuntimeValue::Tuple(xs) | RuntimeValue::Set(xs) => pending.extend(xs.iter().cloned()),
@@ -153,10 +165,10 @@ impl Evaluator<'_> {
             "[]" => Ok(array(vec![])),
             "len(arr)" => {
                 let arr = self.bare(env, "arr")?;
-                let Array(xs) = &*arr else {
-                    return Err(RuntimeError::TypeError);
-                };
-                Ok(int(xs.borrow().len()))
+                if let Some(xs) = arr.array_cells() {
+                    return Ok(int(xs.borrow().len()));
+                }
+                Ok(int(items(&arr)?.len()))
             }
             "[v] * n" => {
                 let v = self.bare(env, "v")?;
@@ -173,10 +185,7 @@ impl Evaluator<'_> {
             }
             "xs + ys" => {
                 let (x, y) = (self.bare(env, "xs")?, self.bare(env, "ys")?);
-                let (Array(x), Array(y)) = (&*x, &*y) else {
-                    return Err(RuntimeError::TypeError);
-                };
-                Ok(array(concat(&x.borrow(), &y.borrow())?))
+                concat_arrays(&x, &y)
             }
             "(arr, list(arr))" => {
                 let arr = self.bare(env, "arr")?;
@@ -201,18 +210,30 @@ impl Evaluator<'_> {
                 let arr = self.bare(env, "arr")?;
                 let i = integer(&self.bare(env, "i")?)?;
                 let v = self.bare(env, "x")?;
-                let Array(xs) = &*arr else {
-                    return Err(RuntimeError::TypeError);
-                };
+                let xs = arr.array_cells().ok_or(RuntimeError::TypeError)?;
+                if let ManagedArray(a) = &*arr {
+                    a.changed();
+                }
                 let i = index(i, xs.borrow().len())?;
                 reject_cycle(&arr, &v)?;
                 xs.borrow_mut()[i] = v;
                 Ok(arr)
             }
             "arr[::-1]" => {
-                let mut xs = items(&self.bare(env, "arr")?)?;
+                let arr = self.bare(env, "arr")?;
+                let mut xs = items(&arr)?;
                 xs.reverse();
-                Ok(array(xs))
+                let managed = match &*arr {
+                    ManagedArray(_) => true,
+                    ReadOnlyBuffer(view) => view.managed_host(),
+                    BorrowedBuffer(view) => view.managed_host()?,
+                    _ => false,
+                };
+                Ok(if managed {
+                    runtime_ndarray::managed(xs)
+                } else {
+                    array(xs)
+                })
             }
             "consume(token[0])(token[1])" => {
                 let f = self.bare(env, "consume")?;

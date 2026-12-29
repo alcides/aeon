@@ -214,9 +214,9 @@ impl FilterLaunch {
     }
 
     pub(super) fn requested(&self, args: &[Rc<RuntimeValue>]) -> Result<usize, RuntimeError> {
-        let RuntimeValue::Array(items) = &*args[self.array_index] else {
-            return Err(RuntimeError::TypeError);
-        };
+        let items = args[self.array_index]
+            .array_cells()
+            .ok_or(RuntimeError::TypeError)?;
         // Use the original host Int before machine-width narrowing; Bool
         // is not an Int for the source FilterLaunch.count boundary.
         let n = match &self.count {
@@ -258,15 +258,14 @@ impl FilterLaunch {
         if !buffer.matches(output[0], elem) || count > requested {
             return Err(bad());
         }
-        let copied = buffer.copy(count)?;
-        let RuntimeValue::Array(values) = &*copied else {
-            unreachable!("checked staging result");
-        };
+        writeback_managed(sig, args, buffers)?;
         let owner = &args[self.array_index];
-        let RuntimeValue::Array(target) = &**owner else {
-            return Err(RuntimeError::TypeError);
-        };
-        target.replace(values.take());
+        if let RuntimeValue::ManagedArray(target) = &**owner {
+            target.truncate_filter(count)?;
+        } else {
+            let target = owner.array_cells().ok_or(RuntimeError::TypeError)?;
+            target.replace(buffer.values(count)?);
+        }
         Ok(owner.clone())
     }
 }
@@ -346,7 +345,7 @@ impl FilterEntry {
         if selected == filter_when {
             return Ok(None);
         }
-        if !matches!(&*args[owner], RuntimeValue::Array(_)) {
+        if args[owner].array_cells().is_none() {
             return Err(RuntimeError::TypeError);
         }
         Ok(Some(args[owner].clone()))
@@ -869,10 +868,7 @@ pub(super) enum Buffer {
 }
 impl Buffer {
     pub(super) fn stage(v: &RuntimeValue, element: Scalar) -> Result<Self, RuntimeError> {
-        let RuntimeValue::Array(items) = v else {
-            return Err(RuntimeError::TypeError);
-        };
-        let items = items.borrow();
+        let items = v.array_values()?;
         if items.len() > MAX_ARRAY {
             return Err(RuntimeError::ResourceLimit);
         }
@@ -906,8 +902,14 @@ impl Buffer {
             Self::Float(v) => element == Scalar::F32 && addr == v.as_ptr() as usize as u64,
         }
     }
-    fn copy(&self, n: usize) -> Result<Rc<RuntimeValue>, RuntimeError> {
-        let elements = match self {
+    fn len(&self) -> usize {
+        match self {
+            Self::Int(v) => v.len(),
+            Self::Float(v) => v.len(),
+        }
+    }
+    fn values(&self, n: usize) -> Result<Vec<Rc<RuntimeValue>>, RuntimeError> {
+        Ok(match self {
             Self::Int(v) => v
                 .get(..n)
                 .ok_or(RuntimeError::Index)?
@@ -920,9 +922,31 @@ impl Buffer {
                 .iter()
                 .map(|&x| Rc::new(RuntimeValue::Float(f64::from(x))))
                 .collect(),
-        };
-        Ok(Rc::new(RuntimeValue::Array(RefCell::new(elements))))
+        })
     }
+    fn copy(&self, n: usize) -> Result<Rc<RuntimeValue>, RuntimeError> {
+        Ok(Rc::new(RuntimeValue::Array(RefCell::new(self.values(n)?))))
+    }
+}
+
+/// Source stages every argument independently and publishes managed
+/// copies in argument order, even when the result is a scalar.
+pub(super) fn writeback_managed(
+    sig: &Signature,
+    args: &[Rc<RuntimeValue>],
+    buffers: &[Buffer],
+) -> Result<(), RuntimeError> {
+    let staged = args
+        .iter()
+        .zip(&sig.args)
+        .filter(|(_, ty)| ty.array_element().is_some())
+        .zip(buffers);
+    for ((arg, _), buffer) in staged {
+        if let RuntimeValue::ManagedArray(a) = &**arg {
+            a.replace(buffer.values(buffer.len())?)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn copy_result(
@@ -935,6 +959,22 @@ pub(super) fn copy_result(
     let [addr, length, used] = output;
     let logical = usize::try_from(length).map_err(|_| RuntimeError::Index)?;
     let elem = sig.result.array_element().ok_or(RuntimeError::TypeError)?;
+    for ((arg, ty), buffer) in args
+        .iter()
+        .zip(&sig.args)
+        .filter(|(_, t)| t.array_element().is_some())
+        .zip(buffers)
+    {
+        if matches!(&**arg, RuntimeValue::ManagedArray(_))
+            && ty.array_element() == Some(elem)
+            && buffer.matches(addr, elem)
+        {
+            // The source returns the managed list by exact staged pointer
+            // before applying legacy size inference. Its real list length
+            // survives any unrelated scalar argument.
+            return Ok(arg.clone());
+        }
+    }
     // Source _infer_result_size uses the last host Int (not narrowed to
     // i32), otherwise length of the first ordinary list. An oversized
     // inferred extent would read unowned storage in the source; fail
@@ -956,13 +996,9 @@ pub(super) fn copy_result(
         }
     }
     if extent.is_none() {
-        extent = args.iter().find_map(|arg| {
-            if let RuntimeValue::Array(v) = &**arg {
-                Some(v.borrow().len())
-            } else {
-                None
-            }
-        });
+        extent = args
+            .iter()
+            .find_map(|arg| arg.array_cells().map(|v| v.borrow().len()));
     }
     let n = extent.ok_or(RuntimeError::TypeError)?;
     if n > logical {
@@ -1091,9 +1127,7 @@ mod tests {
         )))
     }
     fn values(v: &RuntimeValue) -> Vec<i64> {
-        let RuntimeValue::Array(xs) = v else {
-            panic!("Array expected")
-        };
+        let xs = v.array_cells().expect("Array expected");
         xs.borrow()
             .iter()
             .map(|x| {
@@ -1103,6 +1137,81 @@ mod tests {
                 i64::try_from(n).unwrap()
             })
             .collect()
+    }
+
+    #[test]
+    fn actual_managed_stage_identity_scalar_writeback_and_snapshot_read() {
+        let arr = Name::new("arr", 1);
+        let n = Name::new("n", 2);
+        let set = Name::new("Array_set", 3);
+        let get = Name::new("Array_get", 4);
+        let ops = HashMap::from([(set.clone(), ArrayOp::Set), (get.clone(), ArrayOp::Get)]);
+        let write = def(
+            "write",
+            5,
+            vec![arr.clone(), n.clone()],
+            vec![Scalar::ArrayI32, Scalar::I32],
+            Scalar::ArrayI32,
+            app(&set, vec![var(&arr), int(1), int(42)]),
+        );
+        let scalar = def(
+            "scalar",
+            6,
+            vec![arr.clone()],
+            vec![Scalar::ArrayI32],
+            Scalar::I32,
+            app(
+                &get,
+                vec![app(&set, vec![var(&arr), int(0), int(99)]), int(1)],
+            ),
+        );
+        let read = def(
+            "read",
+            7,
+            vec![arr.clone()],
+            vec![Scalar::ArrayI32],
+            Scalar::I32,
+            app(&get, vec![var(&arr), int(0)]),
+        );
+        let Some(program) = machine(vec![write, scalar, read], &ops) else {
+            return;
+        };
+        let host = Rc::new(RuntimeValue::ManagedArray(
+            crate::runtime::ManagedArray::new(vec![host_int(1), host_int(2), host_int(3)]),
+        ));
+        let RuntimeValue::ManagedArray(m) = &*host else {
+            unreachable!()
+        };
+        let result = program.invoke(0, &[host.clone(), host_int(0)]).unwrap();
+        assert!(Rc::ptr_eq(&result, &host));
+        assert_eq!(values(&host), [1, 42, 3]);
+        assert_eq!(m.version(), 1);
+        let result = program.invoke(0, &[host.clone(), host_int(99)]).unwrap();
+        assert!(Rc::ptr_eq(&result, &host));
+        assert_eq!(m.version(), 1);
+        let scalar = program.invoke(1, std::slice::from_ref(&host)).unwrap();
+        assert!(matches!(&*scalar,RuntimeValue::Int(n) if *n==42.into()));
+        assert_eq!(values(&host), [99, 42, 3]);
+        assert_eq!(m.version(), 2);
+        // ReadOnlyBuffer is staged as an ordinary list copy, not owned
+        // managed storage; no writeback even when an unchecked caller
+        // supplies a view to a writing machine target.
+        let fresh = Rc::new(RuntimeValue::ManagedArray(
+            crate::runtime::ManagedArray::new(vec![host_int(1), host_int(2), host_int(3)]),
+        ));
+        let RuntimeValue::ManagedArray(fresh_meta) = &*fresh else {
+            unreachable!()
+        };
+        let nd = crate::runtime::NDArray::from_host(fresh.clone(), vec![3]).unwrap();
+        let RuntimeValue::NDArray(nd) = &*nd else {
+            unreachable!()
+        };
+        let view = nd.snapshot().unwrap();
+        let result = program.invoke(2, std::slice::from_ref(&view)).unwrap();
+        assert!(matches!(&*result,RuntimeValue::Int(n) if *n==1.into()));
+        let _ = program.invoke(1, std::slice::from_ref(&view)).unwrap();
+        assert_eq!(values(&fresh), [1, 2, 3]);
+        assert_eq!(fresh_meta.version(), 0);
     }
 
     #[test]
@@ -1517,6 +1626,25 @@ mod tests {
         let result = program.invoke(2, &[xs.clone(), host_int(3)]).unwrap();
         assert!(Rc::ptr_eq(&xs, &result));
         assert_eq!(values(&xs), [5, 3]);
+        let managed = Rc::new(RuntimeValue::ManagedArray(
+            crate::runtime::ManagedArray::new(vec![
+                host_int(5),
+                host_int(-2),
+                host_int(3),
+                host_int(7),
+            ]),
+        ));
+        let RuntimeValue::ManagedArray(m) = &*managed else {
+            unreachable!()
+        };
+        let result = program.invoke(2, &[managed.clone(), host_int(3)]).unwrap();
+        assert!(Rc::ptr_eq(&managed, &result));
+        assert_eq!(values(&managed), [5, 3]);
+        // Source writes staged full extent, then finish_filter truncates.
+        assert_eq!(m.version(), 2);
+        let result = program.invoke(2, &[managed.clone(), host_int(2)]).unwrap();
+        assert!(Rc::ptr_eq(&managed, &result));
+        assert_eq!(m.version(), 3);
         for (initial, expected) in [
             (&[1, 2][..], &[1, 2][..]),
             (&[-1, -2][..], &[][..]),

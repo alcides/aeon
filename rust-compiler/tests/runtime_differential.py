@@ -20,16 +20,23 @@ from ast_differential import encode, decode, encode_literal, encode_location
 
 
 def wire(value):
-    from aeon.bindings.ndarray import BorrowedBuffer, NDArray
+    from aeon.bindings.ndarray import BorrowedBuffer, ManagedArray, NDArray, ReadOnlyBuffer
 
     if isinstance(value, NDArray):
         if not value._owned:
             return {"tag": "ndarray_consumed"}
-        return {"tag": "ndarray", "shape": list(value.shape), "value": [wire(x) for x in value._read_data()]}
+        result = {"tag": "ndarray", "shape": list(value.shape), "value": [wire(x) for x in value._read_data()]}
+        if isinstance(value._storage.host, ManagedArray):
+            result["managed"] = True
+        return result
     if isinstance(value, BorrowedBuffer):
         if value._borrowed_storage is None:
             return {"tag": "borrowed_expired"}
         return {"tag": "borrowed_buffer", "value": [wire(x) for x in value]}
+    if isinstance(value, ReadOnlyBuffer):
+        return {"tag": "readonly_buffer", "value": [wire(x) for x in value]}
+    if isinstance(value, ManagedArray):
+        return {"tag": "managed_array", "value": [wire(x) for x in value]}
     if isinstance(value, tuple):
         return {"tag": "tuple", "value": [wire(x) for x in value]}
     if isinstance(value, set):
@@ -789,3 +796,150 @@ def ndarray_corpus():
                 app("escaped", lit(0)),
             )
         )
+
+
+def managed_ndarray_corpus():
+    """Actual source reduce_axis, snapshot and list-compatible ManagedArray
+    behavior. No generic host Python program execution is added.
+    """
+    import math
+
+    def native(text):
+        return app("native", lit(text))
+
+    def bindings(values, term):
+        for name, value in reversed(values):
+            term = let(name, value, term)
+        return term
+
+    bridge = native("__import__('aeon.bindings.ndarray', fromlist=['from_array']).from_array(arr)")
+
+    def shape_bind(shape, data):
+        values = [("arr", lit(data)), ("arr", bridge)]
+        if len(shape) == 2:
+            values += [("rows", lit(shape[0])), ("cols", lit(shape[1])), ("arr", native("arr.from_1d2(rows, cols)"))]
+        if len(shape) == 3:
+            values += [
+                ("depth", lit(shape[0])),
+                ("rows", lit(shape[1])),
+                ("cols", lit(shape[2])),
+                ("arr", native("arr.from_1d3(depth, rows, cols)")),
+            ]
+        return values
+
+    fold = lam("acc", lam("x", app("-", v("acc"), v("x"))))
+    for shape in [(0,), (1,), (4,), (2, 3), (3, 2), (0, 3), (3, 0), (2, 3, 4), (2, 0, 3), (0, 2, 3), (2, 3, 0)]:
+        data = list(range(1, math.prod(shape) + 1))
+        for axis in list(range(len(shape))) + [-1, len(shape), True, 2**80]:
+            base = shape_bind(shape, data) + [("axis", lit(axis)), ("f", fold), ("z", lit(7))]
+            yield request(bindings(base, native("arr.reduce_axis(axis, f, z)")))
+        for axis in range(len(shape)):
+            base = shape_bind(shape, data) + [
+                ("axis", lit(axis)),
+                ("f", fold),
+                ("z", lit(7)),
+                ("arr", native("arr.reduce_axis(axis, f, z)")),
+                ("arr", native("arr.to_1d()")),
+            ]
+            yield request(bindings(base, native("arr.to_array()")))
+
+    # A rank-two actual reduction returns a fresh managed list [1,2,3].
+    def managed():
+        return shape_bind((1, 3), [1, 2, 3]) + [
+            ("axis", lit(0)),
+            ("f", lam("acc", lam("x", app("+", v("acc"), v("x"))))),
+            ("z", lit(0)),
+            ("arr", native("arr.reduce_axis(axis, f, z)")),
+            ("arr", native("arr.to_1d()")),
+            ("arr", native("arr.to_array()")),
+        ]
+
+    for expr in (
+        "arr[::-1]",
+        "(arr, list(arr))",
+        "len(arr)",
+        "arr[0]",
+        "sum(arr)",
+        "arr[i]",
+        "(arr[i], arr)",
+        "(arr.__setitem__(i, x), arr)[1]",
+        "list(map(f, arr))",
+        "list(filter(f, arr))",
+    ):
+        base = managed() + [("i", lit(-1)), ("x", lit(42)), ("f", lam("x", app("+", v("x"), lit(1))))]
+        yield request(bindings(base, native(expr)))
+    for i in [-5, -1, 0, 3, True]:
+        yield request(bindings(managed() + [("i", lit(i)), ("x", lit(9))], native("(arr.__setitem__(i, x), arr)[1]")))
+    for reverse in (False, True):
+        base = managed() + [("xs", lit([99]) if reverse else v("arr")), ("ys", v("arr") if reverse else lit([99]))]
+        yield request(bindings(base, native("xs + ys")))
+        yield request(bindings(base, app("+", v("xs"), v("ys"))))
+    for other in ([1, 2, 3], [1, 2, 4], [], [True, 2, 3]):
+        for op in ("==", "!=", "<", ">", "<=", ">="):
+            yield request(bindings(managed(), app(op, v("arr"), lit(other))))
+    # Managed list mutation through an original alias is visible in the
+    # consuming bridge; snapshot creates a persistent view of the same host.
+    for make in (managed(), [("arr", lit([1, 2, 3]))]):
+        yield request(
+            bindings(
+                make
+                + [
+                    ("alias", v("arr")),
+                    ("arr", bridge),
+                    ("arr", native("arr.to_1d()")),
+                    ("arr", native("arr.to_array()")),
+                    ("i", lit(0)),
+                    ("x", lit(99)),
+                    ("unused", native("(arr.__setitem__(i, x), arr)[1]")),
+                ],
+                v("alias"),
+            )
+        )
+        base = make + [("alias", v("arr")), ("arr", bridge), ("owner", v("arr")), ("xs", native("arr.snapshot()"))]
+        yield request(bindings(base, v("xs")))
+        yield request(bindings(base, v("owner")))
+        for i in (-4, -1, 0, 2, 3, False, 1.5):
+            yield request(bindings(base + [("i", lit(i))], native("xs[i]")))
+        for other in ([1, 2, 3], [1, 2, 4], [], "abc", 9):
+            yield request(bindings(base, app("==", v("xs"), lit(other))))
+            yield request(bindings(base, app("==", lit(other), v("xs"))))
+        yield request(
+            bindings(
+                base
+                + [
+                    ("arr", v("alias")),
+                    ("i", lit(1)),
+                    ("x", lit(99)),
+                    ("ignored", native("(arr.__setitem__(i, x), arr)[1]")),
+                ],
+                v("xs"),
+            )
+        )
+        yield request(bindings(base, app("print", v("xs"))))
+        yield request(bindings(base + [("arr", v("owner"))], native("arr.snapshot()")))
+    # Reduction callback order, original alias retained in raw host API.
+    for axis in (0, 1):
+        callback = lam("acc", lam("x", let("ignored", app("print", v("x")), app("-", v("acc"), v("x")))))
+        yield request(
+            bindings(
+                shape_bind((2, 3), [1, 2, 3, 4, 5, 6]) + [("axis", lit(axis)), ("f", callback), ("z", lit(0))],
+                native("arr.reduce_axis(axis, f, z)"),
+            )
+        )
+    yield request(
+        bindings(
+            shape_bind((2, 3), [1, 2, 3, 4, 5, 6])
+            + [("axis", lit(0)), ("f", lam("acc", lam("x", app("/", lit(1), lit(0))))), ("z", lit(0))],
+            native("arr.reduce_axis(axis, f, z)"),
+        )
+    )
+    # map_rows must preserve managed slice subtype in its callback and
+    # continue using the same parent managed list.
+    cb = lam("row_index", lam("arr", let("value", app("+", v("row_index"), lit(7)), native("arr.fill(value)"))))
+    yield request(
+        bindings(
+            shape_bind((2, 3), [1, 2, 3, 4, 5, 6])
+            + [("axis", lit(1)), ("f", fold), ("z", lit(0)), ("arr", native("arr.reduce_axis(axis, f, z)")), ("f", cb)],
+            native("arr.map_rows(f)"),
+        )
+    )
