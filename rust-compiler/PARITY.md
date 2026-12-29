@@ -2466,3 +2466,40 @@ unsupported, resource and library controls pass. Six relevant earlier
 PATH-absent smoke suites (LLVM scalar, Array, refinements, NDArray host,
 Array host, contracts) and three generator checks passed; precommit
 passed. CI now runs the integrated 66,631-request corpus.
+
+### Checkpoint 47: CPU NDArray map_rows
+
+The real machine compiler recognizes the exact linked NDArray map_rows
+native implementation and erases optional static Copy evidence. It
+requires the inline index/row lambda and a rank-two matrix. The row
+descriptor is private stack storage hoisted to function entry, reset
+for each row, and points into the same staged contiguous allocation
+at the original matrix offset plus row index times width. Scalar
+captures remain lexical; outer owned NDArray captures are excluded.
+The callback must return the same rank-one descriptor, with the
+original data pointer, offset, width and unit stride. Result identity
+is compared without dereferencing any unknown pointer. The parent
+descriptor retains its shape and storage. Fill now respects the
+descriptor offset and works even in nested subviews. The same
+shared invocation state reports row bounds errors, metadata failures
+and explicit fuel exhaustion. Fuel bounds work on zero-width matrices,
+where the source's unchecked loop can otherwise run arbitrarily long.
+
+The existing source/target contract allows explicit resource limits
+and first-error guards on unverified raw input, not fabricated
+successful calls. A row bounds failure prevents publication of the
+failed parent storage; subsequent callbacks are not executed. Other
+source raw later side effects after an initial failure remain outside
+the claimed parity. No parallel/GPU launch, arbitrary higher-order
+callable, or new general NDArray collective execution plan is claimed.
+
+Final validation: **66,645 independent comparisons, zero mismatches**
+(66,631 previous aggregate re-run and 14 new checked-source CPU row
+cases), **227 Rust tests** with actual LLVM required, 12 focused Python
+CPU row cases (four warnings), 55 total actual checked-source NDArray
+CPU comparisons in the PATH-absent smoke, separate raw nested row
+offset and result identity witnesses. Installed CLI 35 exact source
+comparisons and 35 native-only successes; contract and three each of
+unsupported/resource/library guard controls passed. All-target,
+all-feature build, fmt, Clippy -D warnings, three generator checks and
+precommit passed. No source production changes.

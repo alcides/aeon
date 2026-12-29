@@ -57,6 +57,7 @@ pub(super) enum Op {
     Count,
     Dimension,
     Fill,
+    MapRows,
     Reshape(u8),
 }
 pub(super) fn pattern(name: &str) -> Option<(Op, &'static str, &'static [&'static str])> {
@@ -96,6 +97,7 @@ pub(super) fn pattern(name: &str) -> Option<(Op, &'static str, &'static [&'stati
         ),
         "NDArray_count" => (Op::Count, "arr.elements", &["arr"]),
         "NDArray_dimension" => (Op::Dimension, "arr.dimension(axis)", &["arr", "axis"]),
+        "NDArray_map_rows" => (Op::MapRows, "arr.map_rows(f)", &["_evidence", "arr", "f"]),
         "NDArray_fill" => (Op::Fill, "arr.fill(value)", &["arr", "value"]),
         "NDArray_to_1d" => (Op::Reshape(1), "arr.to_1d()", &["arr"]),
         "NDArray_from_1d2" => (
@@ -349,6 +351,148 @@ impl Emitter<'_> {
         self.line(format!("store {typed}, ptr {}, align {align}", p.text));
     }
 
+    /// Inline a sequential row callback using a private, non-escaping
+    /// descriptor. Its allocation is hoisted to the function entry so an
+    /// inline nested map_rows cannot grow the machine stack on each row.
+    fn nd_map_rows(
+        &mut self,
+        a: &Value,
+        element: Element,
+        callback: &Term,
+        env: &HashMap<Name, Value>,
+        depth: usize,
+    ) -> Result<Value, String> {
+        let TermNode::Abstraction {
+            var_name: index_name,
+            body,
+        } = &*peel(callback)?.node
+        else {
+            return Err("LLVM NDArray map_rows requires inline two-argument lambda".into());
+        };
+        let TermNode::Abstraction {
+            var_name: row_name,
+            body,
+        } = &*peel(body)?.node
+        else {
+            return Err("LLVM NDArray map_rows requires inline two-argument lambda".into());
+        };
+        // Remove all outer owned descriptors from the callback's lexical
+        // environment. Its locally bound row and any derived local value
+        // remain available, including during nested inline callbacks.
+        let mut row_env = env.clone();
+        row_env.retain(|_, v| !matches!(v.logical, Scalar::NDArray(..)));
+        let name = format!("%v{}", self.next);
+        self.next += 1;
+        let entry = self
+            .code
+            .rfind("entry:\n")
+            .ok_or("LLVM map_rows missing function entry")?
+            + "entry:\n".len();
+        self.code.insert_str(
+            entry,
+            &format!("  {name} = alloca {{ ptr, i64, i64, [3 x i64], [3 x i64], i64 }}, align 8\n"),
+        );
+        let row = Value::new(Scalar::NDArray(element, 1), name);
+        let zero = Value::new(Scalar::I64, "0");
+        let one = Value::new(Scalar::I64, "1");
+        let rows = self.nd_load(a, 3, Some(&zero));
+        let cols = self.nd_load(a, 3, Some(&one));
+        let base = self.nd_load(a, 1, None);
+        let data = self.nd_load(a, 0, None);
+        let fuel_ptr = self.reg(Scalar::Ptr, "getelementptr i64, ptr %state, i64 1");
+        let from = self.block.clone();
+        let test = self.label_name();
+        let check_fuel = self.label_name();
+        let body_label = self.label_name();
+        let exhausted = self.label_name();
+        let latch = self.label_name();
+        let failed = self.label_name();
+        let done = self.label_name();
+        self.branch(&test);
+        self.start(&test);
+        let next = format!("%row_next{}", self.next);
+        let idx = self.reg(
+            Scalar::I64,
+            format!("phi i64 [ 0, %{from} ], [ {next}, %{latch} ]"),
+        );
+        let within = self.op("icmp ult", &idx, &rows, Scalar::Bool);
+        self.cond(&within, &check_fuel, &done);
+        self.start(check_fuel);
+        let fuel = self.reg(
+            Scalar::I64,
+            format!("load i64, ptr {}, align 8", fuel_ptr.text),
+        );
+        let has_fuel = self.op("icmp ne", &fuel, &zero, Scalar::Bool);
+        self.cond(&has_fuel, &body_label, &exhausted);
+        self.start(exhausted);
+        self.line("store i64 3, ptr %state, align 8");
+        self.branch(&done);
+        self.start(body_label);
+        let remaining = self.op("sub", &fuel, &one, Scalar::I64);
+        self.line(format!(
+            "store {}, ptr {}, align 8",
+            remaining.typed(),
+            fuel_ptr.text
+        ));
+        let delta = self.op("mul", &idx, &cols, Scalar::I64);
+        let offset = self.op("add", &base, &delta, Scalar::I64);
+        self.nd_store(&row, 0, None, &data);
+        self.nd_store(&row, 1, None, &offset);
+        self.nd_store(&row, 2, None, &one);
+        self.nd_store(&row, 5, None, &zero);
+        for axis in 0..3 {
+            let at = Value::new(Scalar::I64, axis.to_string());
+            self.nd_store(&row, 3, Some(&at), if axis == 0 { &cols } else { &one });
+            self.nd_store(&row, 4, Some(&at), &one);
+        }
+        let idx32 = self.cast(idx.clone(), Scalar::I32)?;
+        row_env.insert(index_name.clone(), idx32);
+        row_env.insert(row_name.clone(), row.clone());
+        let result = self.expr(body, &mut row_env, depth + 1)?;
+        if result.logical != row.logical {
+            return Err("LLVM NDArray map_rows callback must return its rank-one row".into());
+        }
+        let mut valid = self.op("icmp eq", &result, &row, Scalar::Bool);
+        for (field, axis, expected) in [
+            (0, None, &data),
+            (1, None, &offset),
+            (2, None, &one),
+            (3, Some(&zero), &cols),
+            (4, Some(&zero), &one),
+        ] {
+            let actual = self.nd_load(&row, field, axis);
+            let equal = self.op("icmp eq", &actual, expected, Scalar::Bool);
+            valid = self.op("and", &valid, &equal, Scalar::Bool);
+        }
+        // Never dereference the callback result. Only the known local
+        // descriptor is inspected. Preserve a local bounds error even
+        // if first-error guarding returned a null result.
+        let local = self.nd_load(&row, 5, None);
+        let state = self.reg(Scalar::I64, "load i64, ptr %state, align 8");
+        let clean = self.op("icmp eq", &state, &zero, Scalar::Bool);
+        let local_ok = self.op("icmp eq", &local, &zero, Scalar::Bool);
+        let valid = self.op("and", &valid, &local_ok, Scalar::Bool);
+        let good = self.op("and", &clean, &valid, Scalar::Bool);
+        self.cond(&good, &latch, &failed);
+        self.start(failed);
+        let error = self.reg(
+            Scalar::I64,
+            format!("select i1 {}, i64 2, i64 {}", local_ok.text, local.text),
+        );
+        self.nd_store(a, 5, None, &error);
+        let new_state = self.reg(
+            Scalar::I64,
+            format!("select i1 {}, i64 6, i64 {}", clean.text, state.text),
+        );
+        self.line(format!("store {}, ptr %state, align 8", new_state.typed()));
+        self.branch(&done);
+        self.start(&latch);
+        self.line(format!("{next} = add i64 {}, 1", idx.text));
+        self.branch(&test);
+        self.start(done);
+        Ok(a.clone())
+    }
+
     pub(super) fn ndarray_access(
         &mut self,
         op: Op,
@@ -356,7 +500,16 @@ impl Emitter<'_> {
         env: &mut HashMap<Name, Value>,
         depth: usize,
     ) -> Result<Value, String> {
-        let raw = if let Op::Get(rank, true) = op {
+        let raw = if matches!(op, Op::MapRows) {
+            if raw.len() == 3 {
+                if !matches!(&*peel(raw[0])?.node, TermNode::Var { .. }) {
+                    return Err("LLVM NDArray map_rows requires static Copy evidence".into());
+                }
+                &raw[1..]
+            } else {
+                raw
+            }
+        } else if let Op::Get(rank, true) = op {
             if raw.len() == usize::from(rank) + 2 {
                 if !matches!(&*peel(raw[0])?.node, TermNode::Var { .. }) {
                     return Err("LLVM NDArray get requires static Copy evidence".into());
@@ -367,6 +520,14 @@ impl Emitter<'_> {
             }
         } else {
             raw
+        };
+        let (raw, callback) = if matches!(op, Op::MapRows) {
+            match raw {
+                [_, cb] => (&raw[..1], Some(*cb)),
+                _ => return Err("LLVM NDArray map_rows arity mismatch".into()),
+            }
+        } else {
+            (raw, None)
         };
         let args = raw
             .iter()
@@ -383,6 +544,7 @@ impl Emitter<'_> {
             Op::Dimension => (1, Scalar::I32),
             Op::Count => (0, Scalar::I32),
             Op::Fill => (1, a.logical),
+            Op::MapRows if rank == 2 => (0, a.logical),
             Op::Reshape(1) => (0, Scalar::NDArray(element, 1)),
             Op::Reshape(r) if rank == 1 => (usize::from(r), Scalar::NDArray(element, r)),
             _ => return Err("LLVM NDArray operation rank mismatch".into()),
@@ -427,6 +589,7 @@ impl Emitter<'_> {
             Op::Fill => {
                 let v = self.cast(rest[0].clone(), element.scalar())?;
                 let count = self.nd_count(&a, rank);
+                let offset = self.nd_load(&a, 1, None);
                 let from = self.block.clone();
                 let loop_label = self.label_name();
                 let body = self.label_name();
@@ -441,13 +604,21 @@ impl Emitter<'_> {
                 let within = self.op("icmp ult", &idx, &count, Scalar::Bool);
                 self.cond(&within, &body, &end);
                 self.start(body);
-                let ptr = self.nd_element_ptr(&a, element, &idx);
+                let position = self.op("add", &offset, &idx, Scalar::I64);
+                let ptr = self.nd_element_ptr(&a, element, &position);
                 self.nd_write(&ptr, element, &v);
                 self.line(format!("{next_name} = add i64 {}, 1", idx.text));
                 self.branch(&loop_label);
                 self.start(end);
                 a.clone()
             }
+            Op::MapRows => self.nd_map_rows(
+                &a,
+                element,
+                callback.ok_or("LLVM NDArray map_rows callback missing")?,
+                env,
+                depth + 1,
+            )?,
             Op::Get(..) | Op::Set(..) | Op::Dimension => {
                 let dimension = matches!(op, Op::Dimension);
                 let n = if dimension { 1 } else { usize::from(rank) };

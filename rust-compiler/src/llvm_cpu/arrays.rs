@@ -1148,6 +1148,280 @@ mod tests {
             .collect()
     }
 
+    fn lambda(name: &Name, body: Term) -> Term {
+        Term::new(
+            TermNode::Abstraction {
+                var_name: name.clone(),
+                body,
+            },
+            default_location(),
+        )
+    }
+
+    #[test]
+    fn actual_ndarray_rows_disjoint_and_capture_scalar() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("matrix", 1);
+        let salt = Name::new("salt", 2);
+        let i = Name::new("index", 3);
+        let row = Name::new("row", 4);
+        let map = Name::new("NDArray_map_rows", 5);
+        let fill = Name::new("NDArray_fill", 6);
+        let ops = HashMap::from([
+            (map.clone(), ArrayOp::ND(Op::MapRows)),
+            (fill.clone(), ArrayOp::ND(Op::Fill)),
+        ]);
+        let two = Scalar::NDArray(Element::Int, 2);
+        let callback = lambda(
+            &i,
+            lambda(
+                &row,
+                app(
+                    &fill,
+                    vec![
+                        var(&row),
+                        app(&Name::new("+", 0), vec![var(&i), var(&salt)]),
+                    ],
+                ),
+            ),
+        );
+        let Some(program) = machine(
+            vec![def(
+                "rows",
+                10,
+                vec![a.clone(), salt.clone()],
+                vec![two, Scalar::I32],
+                two,
+                app(&map, vec![var(&a), callback]),
+            )],
+            &ops,
+        ) else {
+            return;
+        };
+        for (r, c) in [(0, 7), (5, 0), (1, 3), (256, 1), (257, 7), (513, 3)] {
+            let storage = array(&vec![-1; r * c]);
+            let owner = NDArray::from_host(storage.clone(), vec![r as u64, c as u64]).unwrap();
+            let result = program.invoke(0, &[owner.clone(), host_int(11)]).unwrap();
+            assert!(Rc::ptr_eq(&owner, &result));
+            assert_eq!(
+                values(&storage),
+                (0..r)
+                    .flat_map(|j| std::iter::repeat_n(j as i64 + 11, c))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let huge = NDArray::from_host(array(&[]), vec![i32::MAX as u64, 0]).unwrap();
+        assert!(matches!(
+            program.invoke(0, &[huge, host_int(11)]),
+            Err(RuntimeError::ResourceLimit)
+        ));
+    }
+
+    #[test]
+    fn actual_ndarray_rows_all_scalar_widths() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("matrix", 1);
+        let v = Name::new("value", 2);
+        let i = Name::new("index", 3);
+        let row = Name::new("row", 4);
+        let map = Name::new("NDArray_map_rows", 5);
+        let fill = Name::new("NDArray_fill", 6);
+        let ops = HashMap::from([
+            (map.clone(), ArrayOp::ND(Op::MapRows)),
+            (fill.clone(), ArrayOp::ND(Op::Fill)),
+        ]);
+        for (element, scalar, value) in [
+            (Element::Int, Scalar::I32, host_int(42)),
+            (Element::Long, Scalar::I64, host_int(1 << 40)),
+            (
+                Element::Float,
+                Scalar::F32,
+                Rc::new(RuntimeValue::Float(1.25)),
+            ),
+            (
+                Element::Double,
+                Scalar::F64,
+                Rc::new(RuntimeValue::Float(1e100)),
+            ),
+            (
+                Element::Bool,
+                Scalar::Bool,
+                Rc::new(RuntimeValue::Bool(true)),
+            ),
+        ] {
+            let two = Scalar::NDArray(element, 2);
+            let callback = lambda(&i, lambda(&row, app(&fill, vec![var(&row), var(&v)])));
+            let Some(program) = machine(
+                vec![def(
+                    "rows",
+                    10,
+                    vec![a.clone(), v.clone()],
+                    vec![two, scalar],
+                    two,
+                    app(&map, vec![var(&a), callback]),
+                )],
+                &ops,
+            ) else {
+                return;
+            };
+            let storage = array(&vec![0; 257 * 3]);
+            let owner = NDArray::from_host(storage.clone(), vec![257, 3]).unwrap();
+            let result = program.invoke(0, &[owner.clone(), value.clone()]).unwrap();
+            assert!(Rc::ptr_eq(&owner, &result));
+            assert!(
+                storage
+                    .array_cells()
+                    .unwrap()
+                    .borrow()
+                    .iter()
+                    .all(|v| slot(v, scalar).unwrap() == slot(&value, scalar).unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn actual_ndarray_rows_bounds_and_no_owned_capture() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("matrix", 1);
+        let col = Name::new("column", 2);
+        let i = Name::new("index", 3);
+        let row = Name::new("row", 4);
+        let map = Name::new("NDArray_map_rows", 5);
+        let set = Name::new("NDArray_set1", 6);
+        let fill = Name::new("NDArray_fill", 7);
+        let other = Name::new("other", 8);
+        let ops = HashMap::from([
+            (map.clone(), ArrayOp::ND(Op::MapRows)),
+            (set.clone(), ArrayOp::ND(Op::Set(1))),
+            (fill.clone(), ArrayOp::ND(Op::Fill)),
+        ]);
+        let two = Scalar::NDArray(Element::Int, 2);
+        let one = Scalar::NDArray(Element::Int, 1);
+        let bad_capture = def(
+            "bad",
+            10,
+            vec![a.clone(), other.clone()],
+            vec![two, one],
+            two,
+            app(
+                &map,
+                vec![
+                    var(&a),
+                    lambda(&i, lambda(&row, app(&fill, vec![var(&other), var(&i)]))),
+                ],
+            ),
+        );
+        assert!(module_ir_with_arrays(&[bad_capture], &ops).is_err());
+        let callback = lambda(
+            &i,
+            lambda(&row, app(&set, vec![var(&row), var(&col), var(&i)])),
+        );
+        let Some(program) = machine(
+            vec![def(
+                "rows",
+                10,
+                vec![a.clone(), col.clone()],
+                vec![two, Scalar::I32],
+                two,
+                app(&map, vec![var(&a), callback]),
+            )],
+            &ops,
+        ) else {
+            return;
+        };
+        for c in [-1, 3] {
+            let storage = array(&vec![7; 257 * 3]);
+            let owner = NDArray::from_host(storage.clone(), vec![257, 3]).unwrap();
+            assert!(matches!(
+                program.invoke(0, &[owner, host_int(c)]),
+                Err(RuntimeError::Index)
+            ));
+            assert_eq!(values(&storage), vec![7; 257 * 3]);
+        }
+        let storage = array(&[7; 12]);
+        let owner = NDArray::from_host(storage.clone(), vec![4, 3]).unwrap();
+        assert!(Rc::ptr_eq(
+            &owner,
+            &program.invoke(0, &[owner.clone(), host_int(2)]).unwrap()
+        ));
+        assert_eq!(values(&storage), vec![7, 7, 0, 7, 7, 1, 7, 7, 2, 7, 7, 3]);
+    }
+
+    #[test]
+    fn actual_ndarray_nested_rows_preserve_parent_offset() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("matrix", 1);
+        let i = Name::new("index", 2);
+        let row = Name::new("row", 3);
+        let j = Name::new("inner_index", 4);
+        let inner = Name::new("inner_row", 5);
+        let map = Name::new("NDArray_map_rows", 6);
+        let fill = Name::new("NDArray_fill", 7);
+        let reshape = Name::new("NDArray_from_1d2", 8);
+        let flatten = Name::new("NDArray_to_1d", 9);
+        let plus = Name::new("+", 0);
+        let ops = HashMap::from([
+            (map.clone(), ArrayOp::ND(Op::MapRows)),
+            (fill.clone(), ArrayOp::ND(Op::Fill)),
+            (reshape.clone(), ArrayOp::ND(Op::Reshape(2))),
+            (flatten.clone(), ArrayOp::ND(Op::Reshape(1))),
+        ]);
+        let two = Scalar::NDArray(Element::Int, 2);
+        let nested = lambda(
+            &j,
+            lambda(
+                &inner,
+                app(
+                    &fill,
+                    vec![
+                        var(&inner),
+                        app(&plus, vec![app(&plus, vec![var(&i), var(&j)]), int(20)]),
+                    ],
+                ),
+            ),
+        );
+        let cb = lambda(
+            &i,
+            lambda(
+                &row,
+                app(
+                    &flatten,
+                    vec![app(
+                        &map,
+                        vec![app(&reshape, vec![var(&row), int(1), int(3)]), nested],
+                    )],
+                ),
+            ),
+        );
+        let Some(program) = machine(
+            vec![def(
+                "nested",
+                10,
+                vec![a.clone()],
+                vec![two],
+                two,
+                app(&map, vec![var(&a), cb]),
+            )],
+            &ops,
+        ) else {
+            return;
+        };
+        let storage = array(&[0; 12]);
+        let owner = NDArray::from_host(storage.clone(), vec![4, 3]).unwrap();
+        assert!(Rc::ptr_eq(
+            &owner,
+            &program.invoke(0, std::slice::from_ref(&owner)).unwrap()
+        ));
+        assert_eq!(
+            values(&storage),
+            vec![20, 20, 20, 21, 21, 21, 22, 22, 22, 23, 23, 23]
+        );
+    }
+
     #[test]
     fn actual_ndarray_descriptor_identity_reshape_and_bounds() {
         use super::ndarrays::{Element, Op};

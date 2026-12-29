@@ -3218,3 +3218,60 @@ compared across the prior CLI and two new CPU examples. Contract and
 three each of unsupported/resource/library controls passed. Six
 relevant previous PATH-absent smoke suites and three generator checks
 passed; precommit passed. CI includes new NDArray smoke and corpus.
+
+### Checkpoint 47: real CPU private NDArray row callbacks
+
+- **Source seam:** `aeon/llvm/cpu/lowerer.py` and
+  `aeon/llvm/ndarray.py` lower `map_rows` using an inline two-argument
+  callback over an indexed private rank-one descriptor. Native lookup
+  requires the exact linked `arr.map_rows(f)` body and binder
+  identities, with optional erased static Copy evidence.
+- **Machine lowering:** a per-call-site fixed-size descriptor allocated
+  in the function entry is initialized each iteration from the actual
+  matrix data pointer, offset and width. Its index is Int, rank one,
+  and contiguous unit stride. Inline callback lexical scope preserves
+  scalar captures and excludes outer owned NDArrays. The callback
+  result must be the identical local descriptor with the original
+  data pointer, offset, width, rank and stride; never dereference an
+  unknown result address. Return the original matrix descriptor.
+  Fuel is charged per row, including empty-width matrices, to bound
+  zero-storage work. Nested map_rows and reshape preserve the parent
+  offset, including fill which now indexes relative to it.
+- **Failure:** bounds errors propagate from the private row to the
+  parent descriptor with the shared first-error state; invalid
+  returned metadata rejects the result. Resource exhaustion is
+  explicit, and the same staged host writeback checks apply. No
+  unverified partial effects after a failed raw callback are promised.
+- **Tests:** actual source CPU focused row tests encompass disjoint
+  updates, zero axes, scalar capture, float/double/bool widths, bad
+  column and rejection of owned captures. Native raw tests mirror
+  these and verify original owner identity, all five scalar widths,
+  nested private subdescriptors with nonzero parent offset and explicit
+  fuel exhaustion. Separate actual source nested-row witness confirms
+  the nested shape/offset behavior. Fourteen new checked surface
+  witnesses exercise scalar capture, conditional callback CFGs, zero
+  axes, shapes spanning the source CUDA block boundary (CPU execution
+  only), Float/Bool and disjoint indexed updates. No CUDA execution
+  is claimed. Installed CLI also exercises the row callback path.
+- **Prior exact CI:** checkpoint 46 Rust 52545419001 and Docs
+  52545418971 passed. Python application 52545419031 full-suite job
+  162573750680: 32 failed/7,551 passed/302 skipped (31 pre-existing cvc5
+  API errors, one sklearn-removed classifier); optional RL_MCTS
+  162573751145 one cvc5 failure/42 passed. No source production changes.
+- **Remaining:** Unit/discard and runtime rank witnesses;
+  NDArray scalar reduction and filter, general collective ArrayPlan
+  normalization/fusion and execution, host-device coherence and GPU,
+  broader providers, native synthesis, full public CLI/LSP/packaging.
+  Python remains authoritative; no merge or cutover.
+
+Validation: **66,645 independent requests, zero mismatches** (66,631
+prior corpus re-run + 14 new checked-source actual machine row
+comparisons). The NDArray PATH-absent smoke covers 55 exact actual
+machine comparisons, including the 14 new row cases, plus independent
+raw nested row/descriptor witnesses. 227 Rust tests passed with LLVM
+required; 12 focused Python CPU row tests passed (four warnings).
+Installed CLI 35 exact comparisons and 35 native-only successes, one
+contract and three each unsupported/resource/library guard controls.
+All-target/all-feature build, formatting, Clippy -D warnings, three
+generator checks and precommit pass. Actual LLVM 19.1.7 vs source 22.1.0.
+No Python runtime dependency in the native executable.

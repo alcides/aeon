@@ -45,6 +45,34 @@ def reference_raw_witness():
     assert executor._engine is not None
 
 
+def reference_nested_rows_witness():
+    """Reference private nested subdescriptors retain their parent offset."""
+    import llvmlite.binding as llvm
+    from aeon.bindings.ndarray import full
+    from aeon.core.parser import parse_term
+    from aeon.llvm.cpu.converter import CPULLVMIRGenerator
+    from aeon.llvm.cpu.executor import CPULLVMExecutionEngine
+    from aeon.llvm.cpu.lowerer import CPULLVMLowerer
+    from aeon.llvm.llvm_ast import LLVMInt, LLVMNDArrayType, LLVMFunctionType
+    from aeon.utils.name import Name
+
+    two = LLVMNDArrayType(LLVMInt, 2)
+    a = full((4, 3), 0)
+    body = (
+        "fun m => NDArray_map_rows m (fun i => fun row => NDArray_to_1d "
+        "(NDArray_map_rows (NDArray_from_1d2 row 1 3) "
+        "(fun j => fun sub => NDArray_fill sub (i + j + 20))))"
+    )
+    f = CPULLVMLowerer().lower(parse_term(body), expected_type=LLVMFunctionType([two], two))
+    f.name = Name("nd_witness", 0)
+    code = CPULLVMIRGenerator().generate_ir([f])
+    llvm.parse_assembly(code).verify()
+    executor = CPULLVMExecutionEngine()
+    result = executor.execute(code, "nd_witness", [a], [two], two)
+    assert result is a and a.data == [20, 20, 20, 21, 21, 21, 22, 22, 22, 23, 23, 23]
+    assert executor._engine is not None
+
+
 def main():
     from loguru import logger
 
@@ -73,11 +101,12 @@ def main():
         expected = oracle(q)
         assert actual == expected and actual["compiled"], (Path(q["request"]["path"]).read_text(), actual, expected)
     reference_raw_witness()
+    reference_nested_rows_witness()
     print(
         f"Native LLVM NDArray CPU: {len(requests)} actual checked-source machine comparisons, zero mismatches; LLVM {version}"
     )
     print(
-        "Separate reference raw descriptor ordering and scalar reshape witness; native counterparts exercised in Rust tests."
+        "Separate reference raw descriptor ordering, scalar reshape and nested row witnesses; native counterparts exercised in Rust tests."
     )
 
 

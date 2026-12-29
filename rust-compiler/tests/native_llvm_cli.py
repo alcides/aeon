@@ -172,6 +172,15 @@ def cases():
             "0.0\n",
         ),
         (
+            "ndarray-row-callback",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef rows_it(1 m:(NDArray Int Rank2))(salt:Int):(NDArray Int Rank2):="
+            "map_rows m (fun i => fun row => fill row (i+salt)); "
+            "def main(u:Int):Unit:=let 1 a:=to_array (to_1d (rows_it (full2 3 2 0) 1)) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "12\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",
