@@ -6,7 +6,7 @@ use crate::{
     compilation_artifact::{ArtifactKey, ArtifactStore, CacheStats, Candidate, DependencyInput},
     core_bind::{bind_ids, populate_mutual_companions},
     core_typing::TypingContext,
-    decorators::{DecoratorError, Metadata},
+    decorators::{DecoratorError, Metadata, apply_core_decorators, complete_core_metadata},
     desugar::{DependencyInterfaces, DesugarError, DesugarOptions, DesugarSession},
     elaborate_term::{Elaborator, Error as ElabError, Scope as ElabScope},
     elaboration_remove::Elaborated,
@@ -437,6 +437,7 @@ pub struct CompilationSession {
     work: usize,
     artifacts: Option<ArtifactStore>,
     persist_this_request: bool,
+    compile_output: String,
 }
 impl CompilationSession {
     pub fn new(source: SourceSession) -> Self {
@@ -450,6 +451,7 @@ impl CompilationSession {
             work: 0,
             artifacts: None,
             persist_this_request: false,
+            compile_output: String::new(),
         }
     }
     /// Use explicitly designated, private and trusted local native cache
@@ -460,6 +462,25 @@ impl CompilationSession {
     pub fn artifact_stats(&self) -> Option<CacheStats> {
         self.artifacts.as_ref().map(ArtifactStore::stats)
     }
+    /// Observed compile-time stdout for the latest public request, in
+    /// actual recursive compilation order. A memory or disk cache hit
+    /// contributes no historical output; main fold still runs normally.
+    pub fn compile_output(&self) -> &str {
+        &self.compile_output
+    }
+    fn record_output(&mut self, output: &str) -> Result<(), Issue> {
+        const MAX_OUTPUT: usize = 4 * 1024 * 1024;
+        if output.len() > MAX_OUTPUT.saturating_sub(self.compile_output.len()) {
+            return Err(Issue::new(
+                "refinement_execution",
+                "ResourceLimit",
+                "compile-time output exceeds session limit",
+                None,
+            ));
+        }
+        self.compile_output.push_str(output);
+        Ok(())
+    }
     pub fn clear_units(&mut self) {
         self.modules.clear();
         self.source.clear_import_cache();
@@ -468,6 +489,7 @@ impl CompilationSession {
         self.modules.get(name).map(Rc::as_ref)
     }
     fn begin(&mut self, options: &CompileOptions, from_file: bool) {
+        self.compile_output.clear();
         self.persist_this_request = from_file
             && options.use_cache
             && !self.source.options.package_only_imports
@@ -955,19 +977,30 @@ impl CompilationSession {
             .filter_map(|n| units.iter().find(|(k, _)| k == n).map(|(_, u)| u))
             .collect();
         let dep_terms: Vec<_> = direct.iter().map(|u| u.core_spine.clone()).collect();
-        let (term, output, mut deferred) = match has_user_hole(&term) {
+        let (term, output, deferred) = match has_user_hole(&term) {
             Ok(true) if !options.is_main && theorem_names.is_empty() => {
                 return CompileOutcome::issue(hole_issue(filename));
             }
             Ok(true) => (term, String::new(), vec![]),
             Ok(false) => {
-                match Folder::new(&term, &dep_terms, &self.constructors, &mut self.fresh).run() {
+                let folded = Folder::new(&term, &dep_terms, &self.constructors, &mut self.fresh)
+                    .run_observed();
+                let observed = match &folded {
+                    Ok(r) => &r.output,
+                    Err(e) => &e.output,
+                };
+                if let Err(issue) = self.record_output(observed) {
+                    return CompileOutcome::issue(issue);
+                }
+                match folded {
                     Ok(r) => (r.term, r.output, r.deferred),
-                    Err(FoldError::OpenHole) => return CompileOutcome::issue(hole_issue(filename)),
+                    Err(e) if matches!(e.error, FoldError::OpenHole) => {
+                        return CompileOutcome::issue(hole_issue(filename));
+                    }
                     Err(e) => {
                         return CompileOutcome::issue(Issue::unsupported(
                             "refinement_execution",
-                            e,
+                            e.error,
                         ));
                     }
                 }
@@ -1126,18 +1159,22 @@ impl CompilationSession {
             &desugared.constructor_defs,
             prefix.as_deref(),
         );
-        if options.is_main
-            && desugared
-                .metadata
-                .core_queue
-                .as_ref()
-                .is_some_and(|q| !q.is_empty())
-        {
-            deferred.push("core decorator execution is not yet ported".into());
-        }
-        let metadata = if options.is_main {
-            desugared.metadata.clone()
+        let mut source_metadata = desugared.metadata;
+        let metadata = if options.is_main && diagnostics.is_empty() {
+            match complete_core_metadata(&mut source_metadata) {
+                Ok(metadata) => metadata,
+                Err(e) => {
+                    return CompileOutcome::issue(Issue::new(
+                        "core_decorators",
+                        e.category,
+                        e.message,
+                        e.loc,
+                    ));
+                }
+            }
         } else {
+            // The source library and failed main units publish no final
+            // metadata. Preserve the source queue for tooling/real linking.
             Metadata::default()
         };
         let unit = Rc::new(CompiledUnit {
@@ -1145,7 +1182,7 @@ impl CompilationSession {
             source: identity.clone(),
             core_spine: core,
             typing_ctx: ctx,
-            source_metadata: desugared.metadata,
+            source_metadata,
             metadata,
             type_decls: p.type_decls,
             inductive_decls: desugared.local_inductive_decls,
@@ -1186,6 +1223,27 @@ impl CompilationSession {
             false_parameter_warnings,
         }
     }
+    /// New independent display allocator seeded after real checking. It
+    /// cannot reserve names in the authoritative compiler or affect proofs.
+    pub fn display_counter(&self) -> FreshCounter {
+        let mut display = FreshCounter::default();
+        let _ = display.advance_to(self.fresh.count());
+        display
+    }
+    /// Read only a source file tracked by this compilation. SourceSession
+    /// resolves the same current editor overlay and newline behavior as
+    /// compilation; an unrelated diagnostic path cannot trigger a read.
+    pub fn diagnostic_excerpt(&mut self, location: &Location) -> Option<String> {
+        let Location::File { file, .. } = location else {
+            return None;
+        };
+        let path = Path::new(file);
+        if !self.source.source_paths.contains(path) {
+            return None;
+        }
+        let source = self.source.read_source(path).ok()?;
+        crate::vc_display::source_excerpt(location, &source, file)
+    }
     fn order(&self, roots: &[String]) -> Vec<String> {
         let graph = self
             .modules
@@ -1196,10 +1254,17 @@ impl CompilationSession {
     }
     pub fn link_unit(&self, unit: &CompiledUnit) -> Result<LinkedProgram, LinkError> {
         if unit.is_main {
+            // Source _link_compiled_unit applies from its source metadata
+            // again, including error-path main units used by tooling.
+            let mut metadata = unit.source_metadata.clone();
+            apply_core_decorators(&mut metadata).map_err(|e| LinkError::CoreDecorator {
+                category: e.category,
+                message: e.message,
+            })?;
             return Ok(LinkedProgram {
                 core: unit.core_spine.clone(),
                 context: unit.typing_ctx.snapshot(),
-                metadata: unit.metadata.clone(),
+                metadata,
                 dependency_order: self.order(&unit.dependencies),
             });
         }
@@ -1262,13 +1327,20 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "aeon-compiler-unit-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir(&path).unwrap();
-            Self(path)
+            // PID reuse after an interrupted test process can leave an
+            // old fixture behind. Never delete or reuse an existing path.
+            loop {
+                let path = std::env::temp_dir().join(format!(
+                    "aeon-compiler-unit-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("test fixture: {e}"),
+                }
+            }
         }
         fn write(&self, name: &str, text: &str) -> PathBuf {
             let path = self.0.join(name);
@@ -1294,6 +1366,75 @@ mod tests {
             is_main: false,
             ..CompileOptions::default()
         }
+    }
+    #[test]
+    fn real_core_decorators_run_only_at_source_main_and_tooling_seams() {
+        use crate::ast::Literal;
+        let f = Fixture::new();
+        let library_path = f.write(
+            "Lib.ae",
+            "@doc(\"library\")\n@llvm(debug:=true)\ndef inc(n:Int):Int:=n+1;",
+        );
+        let main_path = f.write("Main.ae", "import Lib as L; def main(u:Int):Int:=L.inc 41;");
+        let mut s = f.session();
+        let lib = s.compile_file(&library_path, library()).unit.unwrap();
+        assert!(lib.metadata.functions.is_empty());
+        assert!(
+            lib.source_metadata
+                .core_queue
+                .as_ref()
+                .is_some_and(|q| q.len() == 1)
+        );
+        assert!(!lib.artifact_eligible);
+        let main = s.compile_file(&main_path, CompileOptions::default());
+        assert!(main.accepted());
+        let u = main.unit.unwrap();
+        assert!(u.body_checked && u.deferred.is_empty());
+        assert!(u.metadata.core_queue.is_none());
+        assert!(u.metadata.functions.iter().any(
+            |(n, m)| n.pretty().ends_with("_inc") && m.llvm_debug == Some(Literal::Bool(true))
+        ));
+        assert_eq!(s.link_unit(&u).unwrap().metadata, u.metadata);
+        let bad = f.write(
+            "Bad.ae",
+            "@after_typecheck(1)\ndef f(x:Int):{r:Int | r>x}:=x; def main(u:Int):Int:=f u;",
+        );
+        let invalid = s.compile_file(&bad, CompileOptions::default());
+        assert!(!invalid.accepted());
+        let unit = invalid.unit.unwrap();
+        assert!(unit.metadata.functions.is_empty());
+        assert!(
+            matches!(s.link_unit(&unit),Err(LinkError::CoreDecorator{category,..}) if category=="AssertionError")
+        );
+    }
+    #[test]
+    fn actual_recursive_fold_stdout_is_per_request_and_never_replayed_from_memory() {
+        let f = Fixture::new();
+        f.write(
+            "A.ae",
+            "def effect:{v:Unit | print 7=unit}:=unit; def value:Int:=41;",
+        );
+        f.write(
+            "B.ae",
+            "import A; def effectB:{v:Unit | print 8=unit}:=unit; def value:Int:=A.value+1;",
+        );
+        let main = f.write("Main.ae", "import B; def main(u:Int):Int:=B.value;");
+        let mut s = f.session();
+        let cold = s.compile_file(&main, CompileOptions::default());
+        assert!(cold.accepted());
+        assert_eq!(cold.unit.unwrap().output, "7\n8\n");
+        assert_eq!(s.compile_output(), "7\n7\n8\n");
+        assert!(s.compile_file(&main, CompileOptions::default()).accepted());
+        assert_eq!(s.compile_output(), "7\n8\n");
+        let bad = f.write(
+            "Bad.ae",
+            "import A; @after_typecheck(1)\ndef f(x:Int):Int:=x; def main(u:Int):Int:=f u;",
+        );
+        let mut cold = f.session();
+        let invalid = cold.compile_file(&bad, CompileOptions::default());
+        assert!(!invalid.accepted());
+        assert!(invalid.unit.is_none());
+        assert_eq!(cold.compile_output(), "7\n7\n");
     }
     #[test]
     fn actual_cache_reuses_same_unit_and_invalidates_transitive_source() {

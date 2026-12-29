@@ -90,6 +90,7 @@ pub mod lowering;
 pub mod refinement_instantiation;
 pub mod subtyping;
 pub mod termination;
+pub mod vc_display;
 pub mod vcs;
 pub mod well_formed;
 

@@ -43,6 +43,8 @@ mod provider_probe;
 mod subtyping_probe;
 #[path = "port_probe/surface_ops_probe.rs"]
 mod surface_ops_probe;
+#[path = "port_probe/vc_display_probe.rs"]
+mod vc_display_probe;
 
 #[path = "port_probe/smt_prepare_probe.rs"]
 mod smt_prepare_probe;
@@ -87,6 +89,9 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    VcDisplay {
+        request: vc_display_probe::Request,
+    },
     ModuleLink {
         request: compilation_probe::LinkRequest,
     },
@@ -270,6 +275,7 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::VcDisplay { request } => vc_display_probe::run(request),
         Request::ModuleLink { request } => compilation_probe::run_link(request),
         Request::Compilation { request } => compilation_probe::run(request),
         Request::VerificationDriver { request } => verification_driver_probe::run(request),

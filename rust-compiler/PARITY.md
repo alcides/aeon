@@ -1733,3 +1733,89 @@ real installed native cache process invocations (12 independently
 compared with the original source CLI), and source/graph invalidation,
 wire roundtrip and authentication safety tests. macOS filesystem
 behavior has not been run in this checkpoint.
+
+## Stage 36: core metadata, diagnostic presentation and compile output
+
+The three actual registered core decorator actions now execute natively at
+the source phase boundary. `after_typecheck` sets its flag and rejects a
+positional argument. The `@llvm` and `@gpu` hooks publish the source's
+literal-valued options (including defaults, positional order, named
+aliases/full keys, and named-over-positional precedence). The source
+ignores nonliteral, unknown and excess arguments; repeated hooks reset
+their own defaults, preserve other metadata and update the exact
+function name. Preserve the source's shallow-dictionary snapshot
+behavior: a pre-existing sugar metadata record sees updated core fields,
+whereas a new core-only key and consuming the queue affect only the final
+record. A successful main applies the metadata phase following actual
+core verification. Ordinary libraries and a failed main's compile unit
+retain source metadata with the ordered queue and empty final metadata;
+the separate main linking/tooling seam applies from the snapshot as the
+original driver does. A source `after_typecheck(1)` assertion has exit
+code 1 and the same assertion message, not a Python stack traceback.
+The check-only entrypoint also invokes this real link metadata seam.
+These are **pure metadata hooks**, not completed LLVM/GPU compilation,
+runtime fitness or evaluation.
+
+Refinement diagnostic presentation is a separate, non-authoritative
+operation on the **actual raw rejected obligation**. Native
+`vc_display.rs` ports the source's expression folding, variable and
+term equality elimination with usage-site locations, fixpoint,
+goal-preserving mode, inert facts and unrelated context pruning,
+source text and labeled simplification history. It preserves the
+source comparator's prefix behavior and its historical signed integer
+division/remainder truncation and context-pruning quirks **only for
+display**. The resulting constraint is never used for proof, Horn
+assignment, solver cache or a fresh satisfiability claim. The actual
+raw obligation and validity remain available unchanged, and an
+unsupported/over-limit display falls back to the real raw diagnostic.
+The display uses a distinct allocator seeded after real checking;
+it does not affect authoritative name allocation. Input depth and
+expanded-work/constant-size bounds protect ordinary library-thread
+stacks; a deeper or unsupported display does not turn an invalid/unknown
+obligation into a successful check.
+
+The file checker uses actual raw-goal source location, Unicode scalar
+excerpt from the tracked source file (including imported files and
+available editor overlay), the source's scalar clipping rule, the
+simplified failed predicate and facts. For a real invalid clause it
+can show the compact actual binder witness: collect live arity-zero
+interpretations from the precise SAT model of the authoritative
+clause during diagnostic verification, filter to actual scope binders
+that remain in the displayed VC, preserve exact arbitrary integer and
+rational numerals and Boolean values, and retain the actual solver
+representation for other values. No completed defaults, printed-model
+parsing, unrelated helper/constructor entries or model invented from a
+new query on the simplified display. The source re-solves the prepared
+display to render a witness; a native witness may differ in its chosen
+values or available bindings, since it is grounded in the original
+authoritative check. Unknown/unported solver results remain
+unverified, not invalid with a fabricated witness. Source and native
+generated binder IDs sometimes differ; comparisons of selected
+symbolic installed diagnostics explicitly normalize only the repeated
+numeric binder suffixes, retaining actual aliases, values, messages and
+coordinates. Direct display AST comparisons retain exact IDs and
+locations. The native CLI does not implement full source elaboration,
+ownership/other error prose or LSP transport yet.
+
+The compilation session exposes actual compile-time output for its
+latest public file/program request. This accumulates actual local
+refinement-fold stdout in recursive source compilation order, even
+when later checking or core metadata fails. The unit's local output
+remains local. A validated disk/memory module hit never replays old
+output; the main's actual fold still executes. Cold real dependency
+graph, changed importer order, warm in-memory graph and independent
+source/natively authenticated warm disk graph have been characterized.
+A per-request output bound explicitly rejects over-limit execution,
+rather than pretending an incomplete output/effect completed. The
+native normal evaluation command and actual backend/contract/synthesis
+execution still remain to be implemented; no default cutover is implied.
+
+Validation: 64,762 aggregate native/source differential requests,
+zero mismatches; 639 independent new actual metadata, display/excerpt
+and compile-output comparisons. 193 native unit tests and 175 frozen
+focused source tests passed. 43 installed native check file invocations
+with 30 exact stream comparisons, three binder-only normalized and
+three assertion-message comparisons, and 46 installed native cache
+process invocations with 14 independent source comparisons all passed.
+No normal-runtime, LLVM/GPU, full diagnostic/LSP or synthesis parity
+claim.

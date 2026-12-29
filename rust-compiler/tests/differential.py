@@ -53,6 +53,7 @@ import theorem_completion_differential  # noqa: E402
 import tactic_state_differential  # noqa: E402
 import literal_models_differential  # noqa: E402
 import compilation_differential  # noqa: E402
+import vc_display_differential  # noqa: E402
 
 
 def kind(value):
@@ -66,6 +67,8 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "vc_display":
+        return vc_display_differential.oracle(r)
     if op == "module_link":
         return compilation_differential.link_oracle(r)
     if op == "compilation":
@@ -249,6 +252,7 @@ def main():
         desugar_types_differential.corpus(),
         desugar_proofs_differential.corpus(),
         decorator_differential.corpus(),
+        decorator_differential.core_corpus(),
         provider_differential.corpus(),
         desugar_differential.corpus(),
         inference_differential.corpus(),
@@ -286,6 +290,7 @@ def main():
         refinement_exec_differential.connected_corpus(),
         verification_driver_differential.corpus(),
         verification_driver_differential.direct_corpus(),
+        vc_display_differential.corpus(),
         theorem_completion_differential.corpus(),
         theorem_completion_differential.direct_corpus(),
         tactic_state_differential.corpus(),
@@ -294,6 +299,8 @@ def main():
         literal_models_differential.connected_corpus(),
         compilation_differential.corpus(),
         compilation_differential.artifact_corpus(),
+        compilation_differential.core_metadata_corpus(),
+        compilation_differential.compile_output_corpus(),
         compilation_differential.link_corpus(),
         smt_prepare_differential.connected_set_corpus(),
         smt_prepare_differential.connected_datatype_corpus(),

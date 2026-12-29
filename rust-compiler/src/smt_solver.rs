@@ -29,9 +29,19 @@ use z3::{
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Verdict {
     Valid,
-    Invalid { model: Option<String> },
-    Unknown { reason: String },
-    Unsupported { reason: String },
+    Invalid {
+        model: Option<String>,
+        // Live arity-0 values from the actual falsifying model of the
+        // authoritative clause; not reparsed from a printed model.
+        #[serde(skip)]
+        bindings: Vec<(String, String)>,
+    },
+    Unknown {
+        reason: String,
+    },
+    Unsupported {
+        reason: String,
+    },
 }
 impl Verdict {
     pub fn proved(&self) -> bool {
@@ -44,7 +54,10 @@ pub fn solver_version() -> String {
 fn classify(result: SatResult, model: Option<String>, reason: Option<String>) -> Verdict {
     match result {
         SatResult::Unsat => Verdict::Valid,
-        SatResult::Sat => Verdict::Invalid { model },
+        SatResult::Sat => Verdict::Invalid {
+            model,
+            bindings: vec![],
+        },
         SatResult::Unknown => Verdict::Unknown {
             reason: reason.unwrap_or_else(|| "unknown".into()),
         },
@@ -988,15 +1001,20 @@ fn counterexample_formula<'a>(t: &mut Translator<'a>, clause: &'a ExpandedClause
     facts.push(c.as_bool()?.not());
     Ok(Bool::and(&facts.iter().collect::<Vec<_>>()))
 }
-fn solve_clause(clause: &Clause, registry: &ConstructorRegistry, timeout_ms: u32) -> Verdict {
+fn solve_clause(
+    clause: &Clause,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+    capture_bindings: bool,
+) -> Verdict {
     // One fresh native context and solver per independent proof clause.
     z3::with_z3_config(&Config::new(), || {
-        let formula = (|| {
-            let expanded = expand_clause(clause)?;
-            let mut t = Translator::new(&expanded.scope, registry);
-            counterexample_formula(&mut t, &expanded)
-        })();
-        let formula = match formula {
+        let expanded = match expand_clause(clause) {
+            Ok(c) => c,
+            Err(reason) => return Verdict::Unsupported { reason },
+        };
+        let mut t = Translator::new(&expanded.scope, registry);
+        let formula = match counterexample_formula(&mut t, &expanded) {
             Ok(f) => f,
             Err(reason) => return Verdict::Unsupported { reason },
         };
@@ -1014,7 +1032,7 @@ fn solve_clause(clause: &Clause, registry: &ConstructorRegistry, timeout_ms: u32
         solver.assert(&formula);
         let r = solver.check();
         let model = if r == SatResult::Sat {
-            solver.get_model().map(|m| m.to_string())
+            solver.get_model()
         } else {
             None
         };
@@ -1023,7 +1041,27 @@ fn solve_clause(clause: &Clause, registry: &ConstructorRegistry, timeout_ms: u32
         } else {
             None
         };
-        classify(r, model, reason)
+        let mut verdict = classify(r, model.as_ref().map(ToString::to_string), reason);
+        if capture_bindings
+            && let (Some(model), Verdict::Invalid { bindings, .. }) = (model, &mut verdict)
+        {
+            // Match actual named variables in the authoritative clause.
+            // Ignore uninterpreted functions, constructors, helper symbols
+            // and unconstrained values not supplied by the existing model.
+            for decl in model.iter() {
+                if decl.arity() != 0 {
+                    continue;
+                }
+                let name = decl.name();
+                if !expanded.scope.variables.contains_key(&name) {
+                    continue;
+                }
+                if let Some(z3::Interp::Const(value)) = model.get_interp(&decl) {
+                    bindings.push((name, crate::smt_model_values::diagnostic_value(&value)));
+                }
+            }
+        }
+        verdict
     })
 }
 /// Native validity of the explicitly supported SMT fragment only. Any
@@ -1042,6 +1080,7 @@ fn decide_guard(
         },
         registry,
         timeout_ms,
+        false,
     );
     if pos.proved() {
         return GuardDecision::True;
@@ -1053,6 +1092,7 @@ fn decide_guard(
         },
         registry,
         timeout_ms,
+        false,
     );
     if neg.proved() {
         return GuardDecision::False;
@@ -1087,12 +1127,13 @@ fn verify_leaf(
     fresh: &mut FreshCounter,
     registry: &ConstructorRegistry,
     timeout_ms: u32,
+    capture_bindings: bool,
 ) -> Verdict {
     let (c, incomplete_guard) = match prepare_leaf(c, fresh, registry, timeout_ms) {
         Ok(v) => v,
         Err(reason) => return Verdict::Unsupported { reason },
     };
-    let v = solve_clause(&c, registry, timeout_ms);
+    let v = solve_clause(&c, registry, timeout_ms, capture_bindings);
     if incomplete_guard && matches!(v, Verdict::Invalid { .. }) {
         Verdict::Unsupported {
             reason: "incomplete guarded path translation".into(),
@@ -1241,9 +1282,30 @@ pub fn verify(
     registry: &ConstructorRegistry,
     timeout_ms: u32,
 ) -> Verdict {
+    verify_inner(vc, scope, fresh, registry, timeout_ms, false)
+}
+/// Diagnostic verification performs the same actual check as verify, but
+/// copies live binder interpretations from a SAT model for the error view.
+pub(crate) fn verify_diagnostic(
+    vc: &Constraint,
+    scope: Scope,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> Verdict {
+    verify_inner(vc, scope, fresh, registry, timeout_ms, true)
+}
+fn verify_inner(
+    vc: &Constraint,
+    scope: Scope,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+    capture_bindings: bool,
+) -> Verdict {
     let mut result = Verdict::Valid;
     if let Err(e) = walk_scoped(vc, scope, fresh, registry, |c, fresh| {
-        result = verify_leaf(c, fresh, registry, timeout_ms);
+        result = verify_leaf(c, fresh, registry, timeout_ms, capture_bindings);
         Ok(result.proved())
     }) {
         return Verdict::Unsupported {
@@ -1284,7 +1346,7 @@ mod tests {
         let invalid = call("==", vec![call("%", vec![li(7), li(-3)]), li(1)]);
         assert!(matches!(
             prove(invalid),
-            Verdict::Invalid { model: Some(_) }
+            Verdict::Invalid { model: Some(_), .. }
         ));
         assert_eq!(
             classify(
@@ -1297,6 +1359,83 @@ mod tests {
             }
         );
         assert!(!classify(SatResult::Unknown, None, None).proved());
+    }
+    #[test]
+    fn diagnostic_witness_uses_live_actual_bound_model_and_not_display_recheck() {
+        let x = Name::new("x", 77);
+        let v = Liquid::variable(x.clone());
+        let vc = Constraint::new(ConstraintNode::Implication {
+            name: x.clone(),
+            base: Type::builtin("Int"),
+            pred: call("==", vec![v.clone(), li(-7)]),
+            seq: Constraint::liquid(call("!=", vec![v, li(-7)]), None),
+            loc: None,
+        });
+        let raw = vc.clone();
+        let mut fresh = FreshCounter::default();
+        let registry = ConstructorRegistry::default();
+        let verdict = verify_diagnostic(&vc, Scope::default(), &mut fresh, &registry, 1000);
+        let Verdict::Invalid { bindings, .. } = verdict else {
+            panic!("real SAT falsifier required");
+        };
+        assert_eq!(bindings, vec![(x.to_string(), "-7".into())]);
+        let prepared = crate::vc_display::prepare_vc_for_display(&vc, true, &mut fresh).unwrap();
+        assert_eq!(
+            crate::vc_display::constraint_goal(&prepared)
+                .unwrap()
+                .to_string(),
+            "(-7 != -7)"
+        );
+        assert!(crate::vc_display::render_counterexample(&prepared, &bindings).is_none());
+        assert_eq!(vc, raw);
+        assert!(
+            !verify(
+                &vc,
+                Scope::default(),
+                &mut FreshCounter::default(),
+                &registry,
+                1000
+            )
+            .proved()
+        );
+    }
+    #[test]
+    fn diagnostic_witness_keeps_unbounded_and_exact_scalar_values() {
+        let cases = [
+            (
+                "Int",
+                Literal::Int(DecimalInt(
+                    "1267650600228229401496703205376".parse().unwrap(),
+                )),
+                "1267650600228229401496703205376",
+            ),
+            ("Float", Literal::from_float(0.125), "1/8"),
+            ("Bool", Literal::Bool(true), "True"),
+            ("String", Literal::String("warm".into()), "\"warm\""),
+        ];
+        for (sort, value, expected) in cases {
+            let name = Name::new("witness", 88);
+            let var = Liquid::variable(name.clone());
+            let lit = Liquid::literal(value);
+            let vc = Constraint::new(ConstraintNode::Implication {
+                name: name.clone(),
+                base: Type::builtin(sort),
+                pred: call("==", vec![var.clone(), lit.clone()]),
+                seq: Constraint::liquid(call("!=", vec![var, lit]), None),
+                loc: None,
+            });
+            let actual = verify_diagnostic(
+                &vc,
+                Scope::default(),
+                &mut FreshCounter::default(),
+                &ConstructorRegistry::default(),
+                1000,
+            );
+            let Verdict::Invalid { bindings, .. } = actual else {
+                panic!("expected real falsifying model for {sort}: {actual:?}");
+            };
+            assert_eq!(bindings, vec![(name.to_string(), expected.into())]);
+        }
     }
     #[test]
     fn first_counterexample_stops_before_unported_sibling() {

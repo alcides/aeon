@@ -8,6 +8,7 @@ contains the native executable and actual packaged .ae libraries only.
 import argparse
 import ast
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,6 +20,13 @@ REPO = Path(__file__).resolve().parents[2]
 
 def cases(project):
     (project / "Counter.ae").write_text("def inc(n:Int):Int:=n+1;")
+    (project / "Decorated.ae").write_text('@doc("library")\n@llvm\ndef inc(n:Int):Int:=n+1;')
+    (project / "BadProvider.ae").write_text("def bad:{r:Int | r > 0}:=0;")
+    (project / "EffectA.ae").write_text("def effect:{v:Unit | print 7=unit}:=unit; def value:Int:=41;")
+    (project / "EffectB.ae").write_text(
+        "import EffectA; def effectB:{v:Unit | print 8=unit}:=unit; def value:Int:=EffectA.value+1;"
+    )
+    (project / "EffectC.ae").write_text("def effectC:{v:Unit | print 9=unit}:=unit; def value:Int:=1;")
     external = project.parent / "external"
     external.mkdir()
     (external / "Extra.ae").write_text("def value:Int:=41;")
@@ -88,10 +96,135 @@ def cases(project):
             ),
         ]
     )
+    values.extend(
+        [
+            ("core-after", "@after_typecheck\ndef f(x:Int):Int:=x+1; def main(u:Int):Int:=f u;", [], 0, True),
+            (
+                "core-llvm-no-execution",
+                "@llvm(debug:=true,cache:=true)\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f u);",
+                [],
+                0,
+                True,
+            ),
+            (
+                "core-gpu",
+                '@gpu(target:="cuda",block_size:=128,thread_count:=32)\ndef f(x:Int):Int:=x+1; def main(u:Int):Int:=f u;',
+                [],
+                0,
+                True,
+            ),
+            ("core-import", "import Decorated as D; def main(u:Int):Int:=D.inc 41;", [], 0, True),
+            (
+                "core-assertion",
+                "@after_typecheck(1)\ndef f(x:Int):Int:=x+1; def main(u:Int):Int:=f u;",
+                [],
+                1,
+                "assertion",
+            ),
+            (
+                "core-assertion-on-link",
+                "@after_typecheck(1)\ndef f(x:Int):{r:Int | r>x}:=x; def main(u:Int):Int:=f u;",
+                [],
+                1,
+                "assertion",
+            ),
+            (
+                "comparison-zero",
+                "def divide (n:Int) (d:{v:Int | v != 0}):Int := n / d;\ndef main (_:Int):Int := divide 12 0;",
+                ["--no-main"],
+                13,
+                True,
+            ),
+            (
+                "comparison-range",
+                "def index (i:{v:Int | 0 <= v && v < 12}):Int := i;\ndef main (_:Int):Int := index 12;",
+                ["--no-main"],
+                13,
+                True,
+            ),
+            (
+                "comparison-float",
+                "def split (f:{v:Float | 0.0 < v && v < 1.0}):Float := f;\ndef main (_:Int):Float := split 1.0;",
+                ["--no-main"],
+                13,
+                True,
+            ),
+            (
+                "comparison-disjunction",
+                "def outside (x:{v:Int | v < 0 || v > 10}):Int := x; def test:Int := outside (5);",
+                ["--no-main"],
+                13,
+                True,
+            ),
+            (
+                "comparison-symbolic",
+                "def shift (input:{v:Int | v >= 4}):{r:Int | r >= input + 3} := input + 2;",
+                ["--no-main"],
+                13,
+                "alpha",
+            ),
+            (
+                "comparison-boolean",
+                "def need (b:{v:Bool | v}):Bool := b; def wrong:Bool := need false;",
+                ["--no-main"],
+                13,
+                "alpha",
+            ),
+            ("comparison-import", "import BadProvider; def main(u:Int):Int:=BadProvider.bad;", [], 13, True),
+            (
+                "comparison-unicode",
+                'def need(s:{v:String | v="ready"}):String:=s; def wrong:String:=need "é😀";',
+                ["--no-main"],
+                13,
+                "alpha",
+            ),
+            ("fold-deps", "import EffectB; def main(u:Int):Int:=EffectB.value;", [], 0, True),
+            (
+                "fold-order",
+                "import EffectA; import EffectC; def main(u:Int):Int:=EffectA.value+EffectC.value;",
+                [],
+                0,
+                True,
+            ),
+            (
+                "fold-order-reversed",
+                "import EffectC; import EffectA; def main(u:Int):Int:=EffectA.value+EffectC.value;",
+                [],
+                0,
+                True,
+            ),
+            (
+                "fold-assertion",
+                "import EffectA; @after_typecheck(1)\ndef f(x:Int):Int:=x; def main(u:Int):Int:=f u;",
+                [],
+                1,
+                "assertion",
+            ),
+        ]
+    )
     for name, text, flags, expected, exact in values:
         path = project / f"{name}.ae"
         path.write_text(text)
         yield name, path, flags, expected, exact
+
+
+def alpha_diagnostic(text):
+    """Normalize only generated numeric binder IDs on explicitly chosen
+    symbolic cases. Preserve distinct binders and every repeated occurrence,
+    goal/witness values, Unicode, whitespace, and actual file coordinates.
+    """
+    seen = {}
+    counts = {}
+
+    def rename(match):
+        base, ident = match.groups()
+        key = (base, ident)
+        if key not in seen:
+            counts[base] = counts.get(base, 0) + 1
+            seen[key] = counts[base]
+        return f"{base}<binder{seen[key]}>"
+
+    return re.sub(r"([A-Za-z_][A-Za-z0-9_]*)([⁰¹²³⁴⁵⁶⁷⁸⁹]+)", rename, text)
 
 
 def check(binary, compare=True):
@@ -111,7 +244,7 @@ def check(binary, compare=True):
         common = {**os.environ, "AEONPATH": str(base / "external")}
         common.pop("AEON_NATIVE_LIBRARIES", None)
         native_env = {**common, "PATH": "/nonexistent"}
-        count, streams, mismatches = 0, 0, []
+        count, streams, alpha_streams, assertion_streams, mismatches = 0, 0, 0, 0, []
         for name, path, flags, expected, exact in cases(project):
             args = [str(path), "--check", *flags]
             native = subprocess.run(
@@ -147,7 +280,25 @@ def check(binary, compare=True):
                             source.stderr[:500],
                         )
                     )
-                if exact:
+                if exact == "assertion":
+                    assertion_streams += 1
+                    # Source raises an uncaught Python assertion; the native
+                    # process returns the same exit class and actual message
+                    # without a Python runtime/traceback.
+                    if source.stdout != native.stdout or source.stderr.splitlines()[-1] != native.stderr.strip():
+                        mismatches.append(
+                            (name, "assertion", source.stdout, native.stdout, source.stderr[-500:], native.stderr)
+                        )
+                elif exact == "alpha":
+                    alpha_streams += 1
+                    if (alpha_diagnostic(source.stdout), source.stderr) != (
+                        alpha_diagnostic(native.stdout),
+                        native.stderr,
+                    ):
+                        mismatches.append(
+                            (name, "alpha streams", source.stdout, native.stdout, source.stderr, native.stderr)
+                        )
+                elif exact:
                     streams += 1
                     actual_stdout = native.stdout
                     if name == "missing-import":
@@ -175,7 +326,15 @@ def check(binary, compare=True):
                     native_header = next((x for x in native.stdout.splitlines() if x.startswith(">>> ")), None)
                     if src_header != native_header:
                         mismatches.append((name, "header", src_header, native_header))
-            if name == "no-execution" and (native.stdout or native.stderr):
+            expected_output = {
+                "fold-deps": "7\n7\n8\n",
+                "fold-order": "9\n7\n9\n7\n",
+                "fold-order-reversed": "7\n9\n7\n9\n",
+                "fold-assertion": "7\n7\n",
+            }
+            if name in expected_output and native.stdout != expected_output[name]:
+                mismatches.append((name, "observed compile-time output", expected_output[name], native.stdout))
+            if name in {"no-execution", "core-llvm-no-execution"} and (native.stdout or native.stderr):
                 mismatches.append((name, "native ran user main", native.stdout, native.stderr))
         # Non-check invocation is rejected rather than silently typechecking.
         denied = subprocess.run(
@@ -188,7 +347,8 @@ def check(binary, compare=True):
         )
         assert denied.returncode == 16 and "only --check" in denied.stderr
         print(
-            f"Native installed --check: {count} file invocations; {streams} exact stream comparisons; {len(mismatches)} mismatches"
+            f"Native installed --check: {count} file invocations; {streams} exact stream comparisons; "
+            f"{alpha_streams} binder-only normalized and {assertion_streams} assertion-message comparisons; {len(mismatches)} mismatches"
         )
         for m in mismatches:
             print(m)

@@ -12,7 +12,7 @@ import tempfile
 from dataclasses import replace
 from aeon.compilation.session import CompilationSession
 from aeon.verification.constructor_registry import register_constructors
-from aeon.decorators import collect_core_decorator_queue
+from aeon.decorators import collect_core_decorator_queue, apply_core_decorators_phase
 from aeon.decorators.api import CORE_DECORATOR_QUEUE_META_KEY
 from aeon.sugar import desugar as D
 from aeon.sugar.parser import parse_main_program, mk_parser
@@ -62,6 +62,18 @@ def metadata_wire(md):
                 obj[k] = str(v)
             elif k == "property":
                 obj[k] = {"samples": None if v["samples"] is None else literal(v["samples"])}
+            elif k in {
+                "llvm",
+                "llvm_debug",
+                "llvm_cache",
+                "gpu",
+                "gpu_device",
+                "gpu_debug",
+                "gpu_cache",
+                "gpu_block_size",
+                "gpu_thread_count",
+            }:
+                obj[k] = literal(v)
             elif k == "training_data":
                 obj[k] = [[literal(x) for x in row] for row in v]
             elif k in ("io_examples", "constructor_io_examples"):
@@ -128,6 +140,12 @@ def oracle(r):
                                 defs, md = D.lower_by_blocks_in_definitions(p.definitions, md)
                             elif phase == "queue":
                                 defs, md = collect_core_decorator_queue(p.definitions, md)
+                            elif phase == "core":
+                                # These registered hooks are pure metadata.
+                                # The actual full compiler cases separately
+                                # exercise post-typechecking invocation.
+                                defs = p.definitions
+                                md = apply_core_decorators_phase(None, None, md)
                             else:
                                 raise AssertionError(phase)
                         except (UnexpectedToken, UnexpectedCharacters, VisitError) as e:
@@ -369,3 +387,64 @@ def corpus():
                     "op": "decorators",
                     "request": {"kind": "print_term", "source": None, "term": t, "top_level": top},
                 }
+
+
+def core_corpus():
+    registry = {"groups": {}, "parameter_counts": {}, "fields": {}, "measures": {}, "structural_measures": {}}
+    fixtures = [
+        "",
+        "@after_typecheck",
+        "@after_typecheck(foo:=true)",
+        "@after_typecheck(1)",
+        "@llvm",
+        "@llvm(true)",
+        "@llvm(true,false)",
+        "@llvm(false,true,1,2)",
+        "@llvm(1,2.5)",
+        '@llvm("debug",cache:="cache",debug:=false)',
+        "@llvm(x,cache:=2+3)",
+        "@llvm(unknown:=true,llvm:=false)",
+        "@llvm(llvm_debug:=3,llvm_cache:=4,debug:=5)",
+        "@llvm(debug:=true)\n@llvm",
+        "@gpu",
+        '@gpu("cuda",true,true,256,128)',
+        '@gpu("metal",false,false,18446744073709551616,-1)',
+        '@gpu(target:="metal",device:="cuda",debug:=true,cache:=false,block_size:=128,thread_count:=64)',
+        '@gpu(gpu:=false,gpu_device:="cpu",gpu_debug:=7,gpu_cache:=0,gpu_block_size:=0,gpu_thread_count:=2.5)',
+        "@gpu(x,foo:=1,block_size:=x,cache:=1+2)",
+        '@gpu(target:="cpu",unknown:=false)\n@gpu',
+        '@doc("retained")\n@llvm(debug:=true)\n@gpu(cache:=true)\n@after_typecheck',
+        "@gpu\n@llvm\n@after_typecheck",
+    ]
+    for header in fixtures:
+        for bind in (False, True):
+            yield dict(
+                op="decorators",
+                request=dict(
+                    kind="decorators",
+                    source=f"{header}\ndef f(x:Int):Int:=x+1;",
+                    bind=bind,
+                    phases=["apply", "by", "queue", "core", "core"],
+                    registry=registry,
+                    files={},
+                    bodies=[],
+                ),
+            )
+    # Multiple functions and exact-key metadata; unrelated sugar metadata
+    # must survive the ordered queue.
+    for source in (
+        '@doc("f")\n@llvm(debug:=true)\ndef f(x:Int):Int:=x; @gpu\ndef g(x:Int):Int:=x;',
+        "@llvm(debug:=true)\ndef f(x:Int):Int:=x; @llvm(cache:=true)\ndef g(x:Int):Int:=x;",
+    ):
+        yield dict(
+            op="decorators",
+            request=dict(
+                kind="decorators",
+                source=source,
+                bind=True,
+                phases=["apply", "queue", "core"],
+                registry=registry,
+                files={},
+                bodies=[],
+            ),
+        )

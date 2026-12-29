@@ -15,7 +15,7 @@ use crate::{
     name::{FreshCounter, Name},
     qualifiers::extract_qualifier_atoms,
     smt_prepare::Scope,
-    smt_solver::{Verdict, verify},
+    smt_solver::{Verdict, verify_diagnostic},
     vcs::{Constraint, ConstraintNode},
     well_formed::wellformed,
 };
@@ -298,7 +298,7 @@ impl Proof<'_> {
         )
     }
     fn plain(&mut self, c: &Constraint) -> Verdict {
-        verify(
+        verify_diagnostic(
             c,
             Scope::default(),
             self.fresh,
@@ -316,7 +316,10 @@ impl Proof<'_> {
         // earlier fresh binders; do not attach it to the reprojected VC.
         let fallback = || {
             let verdict = match &whole {
-                Verdict::Invalid { .. } => Verdict::Invalid { model: None },
+                Verdict::Invalid { .. } => Verdict::Invalid {
+                    model: None,
+                    bindings: vec![],
+                },
                 other => other.clone(),
             };
             vec![failure(full.clone(), verdict, term_loc, true)]
@@ -594,7 +597,14 @@ mod tests {
             }]
         ));
         assert!(matches!(
-            &p.explain(&c, &loc, Verdict::Invalid { model: None })[..],
+            &p.explain(
+                &c,
+                &loc,
+                Verdict::Invalid {
+                    model: None,
+                    bindings: vec![]
+                }
+            )[..],
             [Diagnostic::Refinement {
                 verdict: Verdict::Invalid { .. },
                 ..

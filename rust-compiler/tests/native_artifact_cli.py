@@ -235,6 +235,50 @@ def verify(binary):
         reference(proof_main, proof, 13)
         assert run(proof_main, 13, (1, 0, 0)) == proof
 
+        # Genuine source and native persistent cache hits must not replay
+        # historical compile-time prints. Main checking still folds its
+        # inlined actual definitions. Seed the independent source cache
+        # explicitly via original compile_file, then compare the warm CLI.
+        effect_a = project / "EffectA.ae"
+        effect_a.write_text("def effect:{v:Unit | print 7=unit}:=unit; def value:Int:=41;")
+        effect_b = project / "EffectB.ae"
+        effect_b.write_text(
+            "import EffectA; def effectB:{v:Unit | print 8=unit}:=unit; def value:Int:=EffectA.value+1;"
+        )
+        effect_main = project / "EffectMain.ae"
+        effect_main.write_text("import EffectB; def main(u:Int):Int:=EffectB.value;")
+        effect_cache = base / "effect-cache"
+        effect_cold = run(effect_main, 0, (0, 2, 2), directory=effect_cache)
+        assert effect_cold[1] == "7\n7\n8\n"
+        reference(effect_main, effect_cold, 0)
+        seeded = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from aeon.compilation.compile import compile_file\n"
+                "from aeon.compilation.session import CompilationSession\n"
+                "import sys\n"
+                "with CompilationSession().activate():\n"
+                "    for path in sys.argv[1:]:\n"
+                "        u,e=compile_file(path,is_main=False,write_cache=True)\n"
+                "        assert not e\n",
+                str(effect_a),
+                str(effect_b),
+            ],
+            cwd=project,
+            env=source_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert seeded.returncode == 0, (seeded.stdout, seeded.stderr)
+        source_artifacts = [effect_a.with_suffix(".aec"), effect_b.with_suffix(".aec")]
+        before = [p.read_bytes() for p in source_artifacts]
+        effect_warm = run(effect_main, 0, (2, 0, 0), directory=effect_cache)
+        assert effect_warm[1] == "7\n8\n"
+        assert [p.read_bytes() for p in source_artifacts] == before
+        reference(effect_main, effect_warm, 0)
+
         # Opt-in cache initialization failures fall back to actual source.
         insecure = base / "insecure"
         insecure.mkdir(mode=0o755)

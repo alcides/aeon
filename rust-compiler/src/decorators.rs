@@ -1,5 +1,5 @@
-//! Surface decorator expansion and typed metadata. Core hooks are only queued;
-//! no runtime fitness, property, LLVM/GPU or proof check is executed here.
+//! Surface decorator expansion and typed metadata. Core hooks publish metadata
+//! after checking; no runtime fitness, property, LLVM/GPU codegen or proof check is executed here.
 use crate::{
     ast::{DecimalInt, Literal, default_location},
     desugar_proofs::{self, ProofPrepError, TacticScripts},
@@ -92,6 +92,28 @@ pub struct FunctionMetadata {
     pub example_io_miss: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tactic_scripts: Option<TacticScripts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ran_after_typecheck: Option<bool>,
+    // Source backend options are raw SLiteral values, not normalized
+    // booleans/integers: even unusual literal types are preserved here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llvm: Option<Literal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llvm_debug: Option<Literal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llvm_cache: Option<Literal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<Literal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_device: Option<Literal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_debug: Option<Literal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_cache: Option<Literal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_block_size: Option<Literal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_thread_count: Option<Literal>,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Metadata {
@@ -807,6 +829,116 @@ pub fn collect_core_queue(defs: &[Definition], md: &mut Metadata) -> Vec<Definit
         })
         .collect()
 }
+/// The registered source core hooks are metadata actions only. The caller
+/// is responsible for running this phase at the appropriate typechecking
+/// seam; an LLVM/GPU option here is not an executed backend or proof.
+pub fn apply_core_decorators(md: &mut Metadata) -> Result<()> {
+    for (name, dec) in md.core_queue.take().unwrap_or_default() {
+        match dec.name.pretty() {
+            "after_typecheck" => {
+                if !dec.macro_args.is_empty() {
+                    return Err(DecoratorError::new(
+                        "AssertionError",
+                        "after_typecheck expects no arguments",
+                    ));
+                }
+                md.entry(&name).ran_after_typecheck = Some(true);
+            }
+            "llvm" => {
+                let mut options = [
+                    ("llvm", Literal::Bool(true)),
+                    ("llvm_debug", Literal::Bool(false)),
+                    ("llvm_cache", Literal::Bool(false)),
+                ];
+                backend_options(
+                    &mut options,
+                    &dec,
+                    &[("debug", "llvm_debug"), ("cache", "llvm_cache")],
+                );
+                let [(_, enabled), (_, debug), (_, cache)] = options;
+                let entry = md.entry(&name);
+                entry.llvm = Some(enabled);
+                entry.llvm_debug = Some(debug);
+                entry.llvm_cache = Some(cache);
+            }
+            "gpu" => {
+                let mut options = [
+                    ("gpu", Literal::Bool(true)),
+                    ("gpu_device", Literal::String("cuda".into())),
+                    ("gpu_debug", Literal::Bool(false)),
+                    ("gpu_cache", Literal::Bool(false)),
+                    ("gpu_block_size", Literal::Int(DecimalInt(1.into()))),
+                    ("gpu_thread_count", Literal::Int(DecimalInt(1.into()))),
+                ];
+                backend_options(
+                    &mut options,
+                    &dec,
+                    &[
+                        ("target", "gpu_device"),
+                        ("device", "gpu_device"),
+                        ("debug", "gpu_debug"),
+                        ("cache", "gpu_cache"),
+                        ("block_size", "gpu_block_size"),
+                        ("thread_count", "gpu_thread_count"),
+                    ],
+                );
+                let [
+                    (_, enabled),
+                    (_, device),
+                    (_, debug),
+                    (_, cache),
+                    (_, block),
+                    (_, threads),
+                ] = options;
+                let entry = md.entry(&name);
+                entry.gpu = Some(enabled);
+                entry.gpu_device = Some(device);
+                entry.gpu_debug = Some(debug);
+                entry.gpu_cache = Some(cache);
+                entry.gpu_block_size = Some(block);
+                entry.gpu_thread_count = Some(threads);
+            }
+            other => return Err(DecoratorError::new("KeyError", format!("{other:?}"))),
+        }
+    }
+    Ok(())
+}
+fn backend_options(options: &mut [(&str, Literal)], dec: &Decorator, aliases: &[(&str, &str)]) {
+    // The enabled field has a default but no positional slot; named
+    // arguments may override it by its full source key.
+    for ((_, value), arg) in options.iter_mut().skip(1).zip(&dec.macro_args) {
+        if let Some(v) = literal(arg) {
+            *value = v.clone();
+        }
+    }
+    for (name, arg) in &dec.named_args {
+        let key = aliases
+            .iter()
+            .find(|(alias, _)| *alias == name.pretty())
+            .map_or(name.pretty(), |(_, key)| *key);
+        if let Some((_, value)) = options.iter_mut().find(|(k, _)| *k == key)
+            && let Some(v) = literal(arg)
+        {
+            *value = v.clone();
+        }
+    }
+}
+
+/// Source compilation makes a shallow dict copy before applying its core
+/// phase. Values for pre-existing function keys are shared dictionaries:
+/// their core fields become visible in source_metadata too, but fresh
+/// core-only entries and removal of the queue affect only final metadata.
+pub fn complete_core_metadata(source: &mut Metadata) -> Result<Metadata> {
+    let mut applied = source.clone();
+    apply_core_decorators(&mut applied)?;
+    for (name, record) in &mut source.functions {
+        if let Some(final_record) = applied.get(name) {
+            *record = final_record.clone();
+        }
+    }
+    Ok(applied)
+}
+
 pub fn lower_by_with_metadata(
     defs: &[Definition],
     md: &mut Metadata,
@@ -1207,6 +1339,32 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["after_typecheck", "llvm"]
         );
+    }
+    #[test]
+    fn core_actions_preserve_raw_literals_order_and_source_record_aliases() {
+        let mut m = Metadata::default();
+        let defs = expand(
+            "@doc(\"existing\")\n@llvm(true,false)\n@llvm(llvm:=false,cache:=2.5)\n@gpu(target:=\"metal\",device:=\"cuda\",block_size:=128)\n@after_typecheck\ndef f:Int:=0; @llvm\ndef g:Int:=1;",
+            &mut m,
+        ).unwrap();
+        let defs = collect_core_queue(&defs, &mut m);
+        assert!(m.get(&defs[0].name).unwrap().llvm.is_none());
+        let final_md = complete_core_metadata(&mut m).unwrap();
+        let f = final_md.get(&defs[0].name).unwrap();
+        assert_eq!(f.doc.as_deref(), Some("existing"));
+        assert_eq!(f.llvm, Some(Literal::Bool(false)));
+        assert_eq!(f.llvm_debug, Some(Literal::Bool(false)));
+        assert_eq!(f.llvm_cache, Some(Literal::from_float(2.5)));
+        assert_eq!(f.gpu_device, Some(Literal::String("cuda".into())));
+        assert_eq!(f.gpu_block_size, Some(Literal::Int(DecimalInt(128.into()))));
+        assert_eq!(f.ran_after_typecheck, Some(true));
+        assert!(final_md.core_queue.is_none());
+        assert_eq!(m.get(&defs[0].name), Some(f)); // source's shared old dictionary
+        assert!(m.get(&defs[1].name).is_none()); // newly added key not in source snapshot
+        assert!(m.core_queue.as_ref().is_some_and(|q| q.len() == 5));
+        let mut repeated = final_md.clone();
+        apply_core_decorators(&mut repeated).unwrap();
+        assert_eq!(repeated, final_md);
     }
     #[test]
     fn require_records_zero_dimension_and_not_a_proof() {

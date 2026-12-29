@@ -158,6 +158,9 @@ pub fn run(req: Request) -> Value {
                     }
                     "by" => d::lower_by_with_metadata(&p.definitions, &mut metadata, &mut fresh),
                     "queue" => Ok(d::collect_core_queue(&p.definitions, &mut metadata)),
+                    "core" => {
+                        d::apply_core_decorators(&mut metadata).map(|()| p.definitions.clone())
+                    }
                     _ => return json!({"error":"InvalidPhase"}),
                 };
                 match result {

@@ -15,6 +15,7 @@ pub enum LinkError {
     MissingDependency(String),
     StaleDependency(String),
     IncompleteDependencySet,
+    CoreDecorator { category: String, message: String },
 }
 
 /// Replace only the terminal body, preserving the original values, types,

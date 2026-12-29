@@ -30,6 +30,10 @@ pub struct Request {
     artifact_dir: Option<PathBuf>,
     #[serde(default)]
     minimum_artifact_hits: usize,
+    #[serde(default)]
+    metadata: bool,
+    #[serde(default)]
+    compile_output: bool,
 }
 fn spine(term: &Term, exact: bool) -> Vec<Value> {
     let mut names = vec![];
@@ -55,7 +59,24 @@ fn summarize(r: CompileOutcome, s: &CompilationSession, req: &Request) -> Value 
         })
         .collect();
     if !accepted {
-        return json!({"accepted":false,"errors":errors,"deferred":r.unit.as_ref().map(|u|u.deferred.clone()).unwrap_or_default()});
+        let mut result = json!({"accepted":false,"errors":errors,"deferred":r.unit.as_ref().map(|u|u.deferred.clone()).unwrap_or_default()});
+        if req.metadata
+            && let Some(u) = r.unit.as_ref()
+        {
+            result["source_metadata"] = json!(u.source_metadata);
+            result["unit_metadata"] = json!(u.metadata);
+            result["linked_metadata"] = match s.link_unit(u) {
+                Ok(p) => json!(p.metadata),
+                Err(aeon_compiler::module_link::LinkError::CoreDecorator { category, message }) => {
+                    json!({"error":category,"message":message})
+                }
+                Err(e) => json!({"error":format!("{e:?}")}),
+            };
+        }
+        if req.compile_output {
+            result["compile_output"] = json!(s.compile_output());
+        }
+        return result;
     }
     let u = r.unit.expect("accepted unit");
     let linked = match s.link_unit(&u) {
@@ -90,7 +111,7 @@ fn summarize(r: CompileOutcome, s: &CompilationSession, req: &Request) -> Value 
             })
         })
         .collect();
-    json!({
+    let mut result = json!({
         "accepted":true,"module":u.module_path,"source":u.source,
         "exports":exports,"dependencies":u.dependencies,"dependency_sources":u.dependency_sources,
         "dependency_order":linked.dependency_order,"cached":cached,
@@ -98,7 +119,16 @@ fn summarize(r: CompileOutcome, s: &CompilationSession, req: &Request) -> Value 
         "holes":u.remaining_holes.iter().map(|n|n.pretty()).collect::<Vec<_>>(),
         "false_parameter_warnings":r.false_parameter_warnings,"decidability_warnings":r.warnings,
         "runtime":if req.evaluate{super::runtime_probe::connected(&linked.core,&u.registry)}else{Value::Null}
-    })
+    });
+    if req.metadata {
+        result["source_metadata"] = json!(u.source_metadata);
+        result["unit_metadata"] = json!(u.metadata);
+        result["linked_metadata"] = json!(linked.metadata);
+    }
+    if req.compile_output {
+        result["compile_output"] = json!(s.compile_output());
+    }
+    result
 }
 fn session(req: &Request) -> CompilationSession {
     CompilationSession::new(SourceSession::new(

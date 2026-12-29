@@ -339,6 +339,74 @@ def artifact_corpus():
         yield fixture
 
 
+def core_metadata_corpus():
+    def marked(files, **kw):
+        fixture = request(files, **kw)
+        fixture["request"]["metadata"] = True
+        return fixture
+
+    for header in (
+        "",
+        "@after_typecheck",
+        "@after_typecheck(foo:=true)",
+        "@llvm",
+        "@llvm(true,false)",
+        "@llvm(llvm:=false,cache:=true)",
+        '@doc("function")\n@llvm(cache:=true)\n@after_typecheck',
+        "@llvm(debug:=true)\n@llvm",
+        "@gpu",
+        '@gpu(target:="cuda",debug:=true,block_size:=128,thread_count:=32)',
+        '@gpu("cpu",2,3,4,5)\n@llvm(debug:=true)',
+    ):
+        yield marked({"Main.ae": f"{header}\ndef f(x:Int):Int:=x+1; def main(u:Int):Int:=f u;"})
+    yield marked({"Main.ae": "@after_typecheck(1)\ndef f(x:Int):Int:=x+1; def main(u:Int):Int:=f u;"})
+    yield marked({"Main.ae": "@after_typecheck(1)\ndef f(x:Int):{r:Int | r>x}:=x; def main(u:Int):Int:=f u;"})
+    yield marked({"Main.ae": '@doc("bad")\n@llvm\ndef f(x:Int):{r:Int | r>x}:=x; def main(u:Int):Int:=f u;'})
+    for source in (
+        "@llvm\ndef f(x:Int):Int:=x+1;",
+        '@doc("function")\n@after_typecheck\ndef f(x:Int):Int:=x+1;',
+        "@after_typecheck(1)\ndef f(x:Int):Int:=x+1;",
+    ):
+        yield marked({"Lib.ae": source}, path="Lib.ae", library=True)
+        for directive, qual in (("import Lib;", "Lib."), ("import Lib as L;", "L."), ("open Lib;", "")):
+            yield marked({"Lib.ae": source, "Main.ae": f"{directive} def main(u:Int):Int:={qual}f u;"})
+    yield marked({"Main.ae": "@llvm\ndef f(x:Int)(y:Int):{r:Int | r=x*y}:=x*y;"}, strict=True, main_hole=False)
+    yield marked({"Main.ae": "@after_typecheck\ndef f(x:Int):Int:=?hole;"}, main_hole=False)
+
+
+def compile_output_corpus():
+    def marked(files, **kw):
+        fixture = request(files, **kw)
+        fixture["request"]["compile_output"] = True
+        return fixture
+
+    effect = "def effect:{v:Unit | print 7=unit}:=unit; def value:Int:=41;"
+    more = "import A; def effectB:{v:Unit | print 8=unit}:=unit; def value:Int:=A.value+1;"
+    other = "def effectC:{v:Unit | print 9=unit}:=unit; def value:Int:=1;"
+    yield marked({"A.ae": effect}, path="A.ae", library=True)
+    yield marked({"A.ae": effect, "B.ae": more}, path="B.ae", library=True)
+    yield marked({"A.ae": effect, "B.ae": more, "Main.ae": "import B; def main(u:Int):Int:=B.value;"})
+    yield marked(
+        {"A.ae": effect, "C.ae": other, "Main.ae": "import A; import C; def main(u:Int):Int:=A.value+C.value;"}
+    )
+    yield marked(
+        {"A.ae": effect, "C.ae": other, "Main.ae": "import C; import A; def main(u:Int):Int:=A.value+C.value;"}
+    )
+    yield marked(
+        {"A.ae": effect, "B.ae": more, "Main.ae": "import B; def main(u:Int):Int:=B.value;"}, overrides=[{}, {}]
+    )
+    yield marked(
+        {"A.ae": effect, "Main.ae": "import A; @after_typecheck(1)\ndef f(x:Int):Int:=x; def main(u:Int):Int:=f u;"}
+    )
+    yield marked(
+        {
+            "Main.ae": effect
+            + " def f(x:{x:Int | x>0}):Int:=x; def bad:{p:Unit | f 0>0}:=unit; def main(u:Int):Int:=?hole;"
+        }
+    )
+    yield marked({"Main.ae": effect + " def main(u:Int):Int:=0;"})
+
+
 def spine(t, exact=False):
     from aeon.core.terms import Rec
 
@@ -383,16 +451,51 @@ def oracle(r):
         return {"error": type(e).__name__, "loc": encode_location(e.position())}
 
     def compile_one():
-        unit, errors = compile_file(
-            q["path"],
-            is_main=not q["library"],
-            is_main_hole=q["main_hole"],
-            write_cache=False,
-            module_path=q.get("module_path"),
-        )
+        from decorator_differential import metadata_wire
+        from contextlib import redirect_stdout, nullcontext
+        import io
+
+        captured = io.StringIO()
+        context = redirect_stdout(captured) if q.get("compile_output") else nullcontext()
+        try:
+            with context:
+                unit, errors = compile_file(
+                    q["path"],
+                    is_main=not q["library"],
+                    is_main_hole=q["main_hole"],
+                    write_cache=False,
+                    module_path=q.get("module_path"),
+                )
+        except AssertionError as e:
+            if (q.get("metadata") or q.get("compile_output")) and str(e) == "after_typecheck expects no arguments":
+                result = {"accepted": False, "errors": [{"error": "AssertionError", "loc": None}], "deferred": []}
+                if q.get("compile_output"):
+                    result["compile_output"] = captured.getvalue()
+                return result
+            raise
+        snapshot = {}
+        if q.get("compile_output"):
+            snapshot["compile_output"] = captured.getvalue()
+        if q.get("metadata"):
+            snapshot.update(
+                source_metadata=metadata_wire(unit.source_metadata), unit_metadata=metadata_wire(unit.metadata)
+            )
         if errors:
-            return {"accepted": False, "errors": [error(e) for e in errors], "deferred": []}
+            result = {"accepted": False, "errors": [error(e) for e in errors], "deferred": []}
+            if q.get("metadata") and unit.source_metadata:
+                # Match the source driver's diagnostic/tooling seam, where
+                # metadata is recomputed for the invalid main core.
+                try:
+                    snapshot["linked_metadata"] = metadata_wire(_link_compiled_unit(unit, is_main=not q["library"])[2])
+                except AssertionError as e:
+                    snapshot["linked_metadata"] = {"error": "AssertionError", "message": str(e)}
+                result.update(snapshot)
+            if q.get("compile_output"):
+                result["compile_output"] = captured.getvalue()
+            return result
         core, ctx, meta, trust = _link_compiled_unit(unit, is_main=not q["library"])
+        if q.get("metadata"):
+            snapshot["linked_metadata"] = metadata_wire(meta)
         false, dec = [], []
         if not q["library"]:
             false = [warning(w) for w in collect_false_parameter_warnings(core, source_path=q["path"])]
@@ -410,6 +513,7 @@ def oracle(r):
                         for x in dec
                     ],
                     "deferred": [],
+                    **snapshot,
                 }
         deps = dependency_units_for(unit)
         return dict(
@@ -427,6 +531,7 @@ def oracle(r):
             false_parameter_warnings=false,
             decidability_warnings=dec,
             runtime=evaluate(core) if q["evaluate"] else None,
+            **snapshot,
         )
 
     try:

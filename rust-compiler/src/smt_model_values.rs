@@ -32,6 +32,20 @@ fn numeral(a: &dyn Ast) -> Result<String> {
         Ok(s.to_owned())
     }
 }
+/// A diagnostic rendering of a live exact solver value. Rational numerals
+/// remain mathematical rationals (never rounded to binary64); opaque
+/// algebraic/datatype/array values retain the solver AST rendering.
+pub(crate) fn diagnostic_value(value: &Dynamic) -> String {
+    if let Some(b) = value.as_bool().and_then(|b| b.as_bool()) {
+        return if b { "True" } else { "False" }.into();
+    }
+    if (value.as_int().is_some() || value.as_real().is_some())
+        && let Ok(n) = numeral(value)
+    {
+        return n;
+    }
+    value.to_string()
+}
 fn exact_ratio(a: &Real) -> Result<f64> {
     let s = numeral(a)?;
     let (n, d) = s.split_once('/').unwrap_or((&s, "1"));

@@ -142,6 +142,9 @@ fn header(label: &str, loc: Option<&Location>, message: &str, hint: Option<&str>
     }
 }
 fn issue_code(i: &Issue) -> u8 {
+    if i.stage == "core_decorators" {
+        return 1;
+    }
     match i.category.as_str() {
         "AeonSyntaxError" => 3,
         "ModuleNotFoundAeonError" | "CyclicImport" => 4,
@@ -158,6 +161,10 @@ fn issue_code(i: &Issue) -> u8 {
     }
 }
 fn issue(i: &Issue) {
+    if i.stage == "core_decorators" {
+        eprintln!("{}: {}", i.category, i.message);
+        return;
+    }
     if i.category == "AeonSyntaxError" {
         println!("{}", i.message);
         return;
@@ -233,7 +240,11 @@ fn goal(c: &Constraint) -> String {
         }
     }
 }
-fn diagnostic(d: &Diagnostic) {
+fn diagnostic(
+    d: &Diagnostic,
+    compiler: &mut CompilationSession,
+    display: &mut aeon_compiler::name::FreshCounter,
+) {
     match d {
         Diagnostic::Core { error, location } => header("Type error", Some(location), error, None),
         Diagnostic::Refinement {
@@ -241,8 +252,24 @@ fn diagnostic(d: &Diagnostic) {
             constraint,
             verdict,
         } => {
-            // Retain the actual failing obligation and genuine solver result.
-            // Full source display simplification/excerpts are a later seam.
+            // Simplify only for display after actual invalidity has been
+            // established. The verifier retains the original obligation
+            // and genuine SAT model, and unknown never becomes invalid.
+            if let Verdict::Invalid { bindings, .. } = verdict {
+                let excerpt = compiler.diagnostic_excerpt(location);
+                if let Ok(message) = aeon_compiler::vc_display::refinement_message(
+                    constraint,
+                    location,
+                    excerpt.as_deref(),
+                    bindings,
+                    display,
+                ) {
+                    header("Type error", Some(location), &message, None);
+                    return;
+                }
+            }
+            // Unsupported display or unknown solver result: retain the
+            // unsimplified actual VC and reason, never manufacture a proof.
             header(
                 "Type error",
                 Some(location),
@@ -253,7 +280,7 @@ fn diagnostic(d: &Diagnostic) {
                 None,
             );
             match verdict {
-                Verdict::Invalid { model: Some(m) } => {
+                Verdict::Invalid { model: Some(m), .. } => {
                     println!("    Counterexample (SMT model): {m}")
                 }
                 Verdict::Unknown { reason } => println!("    Solver returned unknown: {reason}"),
@@ -285,10 +312,9 @@ fn diagnostic(d: &Diagnostic) {
         ),
     }
 }
-fn report(out: CompileOutcome, strict: bool) -> u8 {
-    if let Some(u) = &out.unit {
-        print!("{}", u.output);
-    }
+fn report(out: CompileOutcome, strict: bool, compiler: &mut CompilationSession) -> u8 {
+    let mut display = compiler.display_counter();
+    print!("{}", compiler.compile_output());
     for w in &out.false_parameter_warnings {
         warning(w);
     }
@@ -313,7 +339,7 @@ fn report(out: CompileOutcome, strict: bool) -> u8 {
                 if i == 0 {
                     code = diagnostic_code(d);
                 }
-                diagnostic(d);
+                diagnostic(d, compiler, &mut display);
             }
         }
     }
@@ -356,18 +382,35 @@ fn run() -> u8 {
             Err(e) => eprintln!("Native artifact cache unavailable; compiling source: {e}"),
         }
     }
-    let status = report(
-        compiler.compile_file(
-            Path::new(&options.path),
-            CompileOptions {
-                is_main: true,
-                is_main_hole: Some(!options.no_main),
-                strict_decidable: options.strict,
-                ..CompileOptions::default()
-            },
-        ),
-        options.strict,
+    let out = compiler.compile_file(
+        Path::new(&options.path),
+        CompileOptions {
+            is_main: true,
+            is_main_hole: Some(!options.no_main),
+            strict_decidable: options.strict,
+            ..CompileOptions::default()
+        },
     );
+    // Source AeonDriver invokes compile_and_link: metadata is recomputed
+    // from the source snapshot even for a rejected main core used by
+    // tooling. Preserve the source hook error boundary; no backend runs.
+    let status = if let Some(unit) = &out.unit {
+        match compiler.link_unit(unit) {
+            Ok(_) => report(out, options.strict, &mut compiler),
+            Err(aeon_compiler::module_link::LinkError::CoreDecorator { category, message }) => {
+                print!("{}", compiler.compile_output());
+                eprintln!("{category}: {message}");
+                1
+            }
+            Err(e) => {
+                print!("{}", compiler.compile_output());
+                eprintln!("Native link failed: {e:?}");
+                16
+            }
+        }
+    } else {
+        report(out, options.strict, &mut compiler)
+    };
     if options.cache_stats {
         if let Some(s) = compiler.artifact_stats() {
             eprintln!(

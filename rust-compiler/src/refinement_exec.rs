@@ -143,6 +143,13 @@ pub struct FoldReport {
     pub deferred: Vec<String>,
 }
 
+/// A fold may have emitted real local output before failing later. Keep
+/// those observed effects without treating a failed fold as success.
+#[derive(Debug)]
+pub struct FoldFailure {
+    pub error: FoldError,
+    pub output: String,
+}
 pub struct Folder<'a> {
     original: &'a STerm,
     deps: &'a [Term],
@@ -195,16 +202,26 @@ impl<'a> Folder<'a> {
             deferred: vec![],
         }
     }
-    pub fn run(mut self) -> Result<FoldReport> {
-        if has_user_hole(self.original)? {
-            return Err(FoldError::OpenHole);
+    pub fn run(self) -> Result<FoldReport> {
+        self.run_observed().map_err(|e| e.error)
+    }
+    pub fn run_observed(mut self) -> std::result::Result<FoldReport, FoldFailure> {
+        let term = match has_user_hole(self.original) {
+            Ok(false) => self.term(self.original, Mode::Fold, 0),
+            Ok(true) => Err(FoldError::OpenHole),
+            Err(e) => Err(e),
+        };
+        match term {
+            Ok(term) => Ok(FoldReport {
+                term,
+                output: self.output,
+                deferred: self.deferred,
+            }),
+            Err(error) => Err(FoldFailure {
+                error,
+                output: self.output,
+            }),
         }
-        let term = self.term(self.original, Mode::Fold, 0)?;
-        Ok(FoldReport {
-            term,
-            output: self.output,
-            deferred: self.deferred,
-        })
     }
     fn tick(&mut self, depth: usize) -> Result<()> {
         self.work = self.work.checked_sub(1).ok_or(FoldError::ResourceLimit)?;

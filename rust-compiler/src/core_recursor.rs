@@ -599,7 +599,10 @@ mod tests {
             |_, _, _, _, _| Verdict::Unsupported {
                 reason: "injected projection failure".into(),
             },
-            |_, _, _, _, _| Verdict::Invalid { model: None },
+            |_, _, _, _, _| Verdict::Invalid {
+                model: None,
+                bindings: vec![],
+            },
         ];
         for prove in inconclusive {
             for (h, valid) in [(&good, true), (&bad, false)] {

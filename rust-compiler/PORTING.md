@@ -2456,3 +2456,84 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   failed, 7,551 passed, 302 skipped, and optional RL_MCTS cvc5 failure),
   consistent with the previously diagnosed fresh dependency API drift.
   No production Python changes, merger or default cutover.
+
+### 36. Actual core metadata, diagnostic display and recursive compilation output
+
+- Ported the source `apply_core_decorators_phase` and exactly three
+  registered pure hooks (`after_typecheck`, LLVM/GPU option metadata).
+  Source literal values, ordering, aliases, defaults, repeated action
+  reset, unknown/nonliteral/extra arguments, and source shallow-snapshot
+  function-record alias effect are explicitly represented. Core-only
+  fresh entries don't appear in source metadata; existing sugar records
+  acquire the action fields. Main applies following actual successful
+  verification, ordinary library/failed main compile unit retains
+  source queue and empty final metadata, actual main linking/tooling
+  phase recomputes from source metadata. Actual check CLI invokes that
+  link phase and rejects malformed `after_typecheck` with source exit 1
+  and assertion message, not a Python traceback. No LLVM/GPU backend
+  execution is implied. Actual independent direct/compiled source cases
+  include default/options/overrides/repeated, real implicit Gpu module,
+  prefixed imports, library and error-path metadata, strict policy/hole.
+- New non-authoritative `vc_display.rs` ports source simplify_expr,
+  variable and term equality substitution/location propagation,
+  constraint fixpoint, contradiction/inert preconditions and unrelated
+  context removal, preserve-goal rules, source CNF rendering, tabbed
+  assumptions and history labels. Exact direct source wire/locations
+  and fresh IDs, Unicode source excerpt and clipping. Intentionally
+  retain source display-only prefix comparison, integer quotient/
+  remainder truncation and context pruning quirks. Iterative structural
+  preflight depth bound, expanded work and constant size limits, raw
+  fallback for over-limit/unsupported display. Authoritative raw VCs,
+  proof verdicts and proof allocator never depend on presentation.
+- Actual invalid proof diagnostic capture in `verify_diagnostic`
+  obtains live scoped arity-zero interpretations from the exact SAT
+  model before leaving the native solver context (no parsing model
+  text, completion, or extra solve of a display-rewritten condition).
+  In error presentation select actual binder interpretations still
+  visible in the displayed VC; exact unbounded Int and Real rational
+  text, Boolean and actual other AST values; strip binder superscript
+  IDs for assignments as in source. Preserve actual raw model/VC when
+  display fails, never manufacture witnesses for unknown/unverified
+  results. File checker attaches real tracked-source Unicode scalar
+  excerpt, preserves failed comparison even constant false, emits
+  source-like assumptions and compact actual witness. Native symbolic
+  binder allocation IDs can differ from source, and an authoritative
+  raw-model witness need not equal a separately re-solved source display
+  model. Explicit symbolic installed comparisons normalize only
+  repeated binder IDs; direct typed helper comparisons retain them.
+- `Folder::run_observed`, compilation-session output buffer and CLI
+  report now carry actual compile-time fold stdout across recursive
+  imports (in source traversal order), including later-failing checked
+  core/metadata; no replay of a cached unit's old local effects. Cold
+  A/B graph prints 7,7,8; warm same-session and real authenticated cache
+  graph prints 7,8, matching original source cold and independently
+  seeded warm AEC process. Also compared reversed import order, source
+  precondition-before-fold no-output guard and later hook assertion.
+  Session bound is explicit resource failure not silently successful
+  dropped output. Unit local output is still available.
+- Next: actual native normal CLI execution and runtime contracts/
+  provider interop, LLVM/GPU compilation and execution, general
+  synthesis worklist/search orchestration and full CLI/LSP/packaging.
+  Check-only remains a real native stage; source Python is still
+  authoritative and unchanged during migration.
+- Final verification: **64,762 aggregate differential requests, zero
+  mismatches** (6m45.843s), including **639 new independent actual core
+  metadata, display/excerpt and compile-output comparisons** (48 direct
+  metadata, 28 actual compiled metadata, 554 display/excerpt and nine
+  actual compile-output cases). All-target/all-feature build,
+  **193 Rust tests**, fmt and Clippy -D warnings passed. All seven
+  previous PATH-absent smoke scripts, the new 639-case native smoke
+  and all three grammar/Unicode generation checks passed. Installed
+  native check CLI: **43 file invocations, 30 exact stream comparisons,
+  three binder-only normalized and three assertion-message
+  comparisons**, zero mismatches; installed cache CLI: **46 native OS
+  invocations, 14 independent source comparisons**, zero mismatches.
+  Neither native binary dynamically links Python or Z3. Frozen focused
+  source compilation/link/import/theorems/decorators/display and
+  counterexample/precondition tests **175 passed** (six warnings,
+  37.37s); all precommit hooks passed. Prior exact checkpoint 35 CI
+  Rust 52452492229 and Docs 52452492227 succeeded; independent Python
+  application 52452492226 failed (32 failed, 7,551 passed, 302 skipped;
+  RL_MCTS 1 failed, 42 passed), consistent with the previously diagnosed
+  fresh cvc5 and scikit-learn dependency drift. No production Python
+  change, merge, or cutover.
