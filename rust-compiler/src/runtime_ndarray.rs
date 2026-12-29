@@ -220,6 +220,24 @@ impl NDArray {
         }
         state.storage.write(values)
     }
+    /// Publish packed length *after* normal full machine writeback,
+    /// retaining the original NDArray owner and its backing storage.
+    /// The reference finish_filter increments version even when no
+    /// elements are removed (including an empty input).
+    pub(crate) fn machine_finish_filter(&self, count: usize) -> Result<()> {
+        let mut state = self.0.borrow_mut();
+        let state = state.as_mut().ok_or(RuntimeError::NDArrayValue)?;
+        let mut cells = host_cells(&state.storage.host)?.borrow_mut();
+        if count > state.count || count > cells.len() || cells.len() != state.count {
+            return Err(RuntimeError::FilterLength);
+        }
+        cells.truncate(count);
+        state.storage.changed();
+        state.shape = vec![count as u64];
+        state.strides = vec![1];
+        state.count = count;
+        Ok(())
+    }
     pub(crate) fn snapshot(&self) -> Result<Value> {
         Ok(val(RuntimeValue::ReadOnlyBuffer(ReadOnlyBuffer(
             self.consume()?.storage,
@@ -341,6 +359,7 @@ impl Evaluator<'_> {
             "__import__('aeon.bindings.ndarray', fromlist=['full']).full((rows, cols), value)",
             "__import__('aeon.bindings.ndarray', fromlist=['full']).full((depth, rows, cols), value)",
             "__import__('aeon.bindings.ndarray', fromlist=['from_array']).from_array(arr)",
+            "__import__('aeon.bindings.ndarray', fromlist=['NDArray']).NDArray(list(range(n)), (n,))",
             "arr.to_array()",
             "arr.to_1d()",
             "arr.from_1d2(rows, cols)",
@@ -377,6 +396,26 @@ impl Evaluator<'_> {
         let bare = |name: &str| self.bare(env, name);
         let shape_args =
             |names: &[&str]| dims(&names.iter().map(|n| bare(n)).collect::<Result<Vec<_>>>()?);
+        // Exact bundled reduction/filter example constructor, not a
+        // general Python import/evaluation escape. Bound before allocating.
+        if s == "__import__('aeon.bindings.ndarray', fromlist=['NDArray']).NDArray(list(range(n)), (n,))"
+        {
+            let n = bare("n")?;
+            if !matches!(&*n, RuntimeValue::Int(_) | RuntimeValue::Bool(_)) {
+                return Err(RuntimeError::TypeError);
+            }
+            let shape = dims(&[n])?;
+            let (_, count) = shape_info(&shape)?;
+            if count > MAX_ELEMENTS {
+                return Err(RuntimeError::ResourceLimit);
+            }
+            return NDArray::from_host(
+                val(RuntimeValue::Array(RefCell::new(
+                    (0..count).map(int).collect(),
+                ))),
+                shape,
+            );
+        }
         if s.contains("fromlist=['full']") {
             let names: &[&str] = if s.contains("depth,") {
                 &["depth", "rows", "cols"]

@@ -3275,3 +3275,81 @@ contract and three each unsupported/resource/library guard controls.
 All-target/all-feature build, formatting, Clippy -D warnings, three
 generator checks and precommit pass. Actual LLVM 19.1.7 vs source 22.1.0.
 No Python runtime dependency in the native executable.
+
+### Checkpoint 48: CPU NDArray sequential reduction and stable filter
+
+- **Source seam:** `aeon/llvm/cpu/lowerer.py`, `cpu/converter.py`,
+  `llvm/filter.py`, `cpu/executor.py` and
+  `aeon/bindings/ndarray.py finish_filter`. Match the exact linked
+  native bodies `arr.reduce(f, z)` and `arr.filter(f)` with optional
+  erased Copy evidence, rather than recognizing arbitrary function
+  names or evaluating native Python.
+- **Machine lowering:** real row-major sequential fold of a fixed
+  validated descriptor extent, evaluating the initial value first as
+  the CPU converter does, retaining the nonidentity seed exactly
+  once. Empty input returns that seed. Filter compacts the same
+  element buffer stably, selected index never exceeds the examined
+  input index. Both use the descriptor's base offset, concrete
+  scalar-width loads/stores and inline lexical callbacks or selected
+  compiled functions with the exact scalar signature. A guarded latch
+  independent of callback control flow checks shared failure state;
+  explicit per-element fuel bounds execution. Nested reduction inside
+  map_rows respects the private subdescriptor's offset.
+- **Host filter launch:** structural selection of direct input
+  parameter, actual original extent and separate selected compiled
+  entry. A dedicated trampoline count slot reports the selected
+  prefix without changing the full input descriptor. Check exact
+  registered descriptor and element type and bounded count before
+  publication; normal ordered descriptor writeback precedes logical
+  trim. The original owner and backing storage are retained,
+  shape/strides become rank1 (count)/(1), and storage version
+  increments for the final trim, even on all-keep or empty input.
+  Raw ordinary inner filter matches descriptor compaction, but
+  smaller descriptor counts cannot cross the full-storage host
+  validator. General nested ArrayPlan extraction is still absent.
+- **Provider:** narrowly support the actual bundled
+  reductions/filter examples' exact
+  `NDArray(list(range(n)), (n,))` native constructor. This checks
+  dimensions and explicit allocation limits before constructing
+  original plain storage, preserving normal and characterized
+  error cases; no arbitrary Python import or runtime is involved.
+- **Tests:** source CPU reduction/filter tests run with CPU fixture
+  only; actual checked surface programs separately exercise rank
+  1–3, zero axes, non-associative source CPU left fold, capture,
+  named callbacks and stable nonuniform compaction, row subview
+  reduction, and two separately compiled filter/reduce invocations.
+  Real machine raw tests include every scalar width, exact owner
+  and managed version behavior, and guard against foreign returned
+  descriptor or excessive count. Separate source raw witness confirms
+  same owner, managed host and version. Seven original runtime
+  requests characterize range constructor values and invalid
+  dimensions/types. Two original source examples with @llvm replacing
+  @gpu run through the installed CPU CLI. No CUDA execution claimed.
+- **Prior exact CI:** checkpoint 47 Rust 52556913513 and Docs
+  52556913517 passed. Python application 52556913544 full-suite job
+  162613683964: 32 failed/7,550 passed/303 skipped (31 pre-existing
+  cvc5 API incompatibilities, one sklearn-removed classifier);
+  optional RL_MCTS 162613683881 one cvc5 failure/42 passed. No source
+  production changes.
+- **Remaining:** Unit/discard, runtime ghost rank/extent operations;
+  collective ArrayPlan (map, zipWith, scan, reduce_axis),
+  normalization/fusion, host-device coherence and GPU, broader
+  providers, native synthesis, full public CLI/LSP/packaging. Python
+  remains authoritative; no merge or cutover.
+
+Final validation: **66,686 independent requests, zero mismatches**
+(66,645 previous complete corpus plus 34 new checked-source actual
+CPU and seven range-constructor runtime requests). A first expanded
+256-request transport batch exceeded its 180-second ceiling; all
+89 individual NDArray checked-machine comparisons passed and the
+entire unchanged corpus was then re-run using batches of 64 with
+the same transport ceiling, not weakened per-case expectations.
+232 Rust tests passed with LLVM required; 66 focused Python CPU
+tests passed (four warnings). The PATH-absent 89-case NDArray
+smoke also included separate raw reference filter identity/version
+and nested offset witnesses. Installed CLI 37 exact independent
+comparisons and 37 native-only successes (including both original
+CPU reduction/filter examples), contract1, unsupported3, resource3,
+library3. All-target/all-feature build, fmt, Clippy -D warnings,
+three generator checks and precommit pass. LLVM 19.1.7 vs source
+22.1.0; no linked Python runtime.

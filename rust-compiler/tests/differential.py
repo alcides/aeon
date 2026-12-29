@@ -330,7 +330,11 @@ def main():
     )
     count = 0
     mismatches = 0
-    for batch in itertools.batched(requests, 256):
+    # The expanded actual-machine corpus made one 256-request transport
+    # batch exceed the 180-second ceiling, despite individual CPU cases
+    # completing. Smaller batches retain every request and the same
+    # per-batch guard while bounding the aggregate JIT work per transport.
+    for batch in itertools.batched(requests, 64):
         proc = subprocess.run(
             [str(args.probe.resolve())],
             input="".join(json.dumps(r) + "\n" for r in batch),

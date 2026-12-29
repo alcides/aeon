@@ -73,6 +73,50 @@ def reference_nested_rows_witness():
     assert executor._engine is not None
 
 
+def reference_filter_owner_witness():
+    """The direct filter wrapper publishes packed length after writeback."""
+    import llvmlite.binding as llvm
+    from aeon.bindings.ndarray import NDArray, ManagedArray
+    from aeon.core.parser import parse_term
+    from aeon.llvm.cpu.converter import CPULLVMIRGenerator
+    from aeon.llvm.cpu.executor import CPULLVMExecutionEngine
+    from aeon.llvm.cpu.lowerer import CPULLVMLowerer
+    from aeon.llvm.llvm_ast import LLVMInt, LLVMNDArrayType, LLVMFunctionType
+    from aeon.utils.name import Name
+
+    two, one = LLVMNDArrayType(LLVMInt, 2), LLVMNDArrayType(LLVMInt, 1)
+    types = [two, LLVMInt, LLVMInt]
+    f = CPULLVMLowerer().lower(
+        parse_term("fun a => fun bound => fun unrelated => NDArray_filter a (fun x => x > bound)"),
+        expected_type=LLVMFunctionType(types, one),
+    )
+    f.name = Name("nd_witness", 0)
+    generator = CPULLVMIRGenerator()
+    code = generator.generate_ir([f])
+    llvm.parse_assembly(code).verify()
+    executor = CPULLVMExecutionEngine()
+    launch = generator.filter_launches["nd_witness"]
+    for cutoff, expected, version in [(2, [4, 6, 3, 7], 2), (-10, [4, 1, 6, 3, 2, 7], 1), (10, [], 1)]:
+        host = ManagedArray([4, 1, 6, 3, 2, 7])
+        a = NDArray(host, (2, 3))
+        before = a._storage.version
+        args = [a, cutoff, 999]
+        result = executor.execute(
+            code, "nd_witness", args, types, one, filter_input=(launch.array_index, launch.count(args))
+        )
+        assert result is a and a._storage.host is host
+        assert list(host) == expected and a.shape == (len(expected),) and a._storage.version - before == version
+    host = ManagedArray([])
+    a = NDArray(host, (0, 5))
+    before = a._storage.version
+    args = [a, 0, 999]
+    result = executor.execute(
+        code, "nd_witness", args, types, one, filter_input=(launch.array_index, launch.count(args))
+    )
+    assert result is a and a.shape == (0,) and a._storage.version - before == 1
+    assert executor._engine is not None
+
+
 def main():
     from loguru import logger
 
@@ -102,11 +146,12 @@ def main():
         assert actual == expected and actual["compiled"], (Path(q["request"]["path"]).read_text(), actual, expected)
     reference_raw_witness()
     reference_nested_rows_witness()
+    reference_filter_owner_witness()
     print(
         f"Native LLVM NDArray CPU: {len(requests)} actual checked-source machine comparisons, zero mismatches; LLVM {version}"
     )
     print(
-        "Separate reference raw descriptor ordering, scalar reshape and nested row witnesses; native counterparts exercised in Rust tests."
+        "Separate reference raw descriptor ordering, scalar reshape, nested rows and filter owner/version witnesses; native counterparts exercised in Rust tests."
     )
 
 

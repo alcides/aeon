@@ -181,6 +181,16 @@ def cases():
             "12\n",
         ),
         (
+            "ndarray-original-reduction",
+            (REPO / "examples/llvm/gpu/reductions.ae").read_text().replace("@gpu", "@llvm"),
+            "524800\n0\n1024\n",
+        ),
+        (
+            "ndarray-original-filter-reduction",
+            (REPO / "examples/llvm/gpu/filter.ae").read_text().replace("@gpu", "@llvm"),
+            "262656\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

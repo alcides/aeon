@@ -157,6 +157,7 @@ fn native_body(mut t: &Term, expected: &str, params: &[&str]) -> bool {
 pub(super) enum FilterCount {
     Arg(usize),
     Literal(BigInt),
+    Elements,
 }
 
 #[derive(Clone, Debug)]
@@ -167,9 +168,10 @@ pub(super) struct FilterLaunch {
 
 impl FilterLaunch {
     /// Source wrapper selection is structural: a direct filter whose
-    /// vector is a parameter and whose count is a parameter or literal.
-    /// A nested filter or a call to another selected filter uses the
-    /// ordinary allocating function, never the owning host wrapper.
+    /// vector is a parameter and whose count is a parameter or literal
+    /// (ordinary Array), or the actual descriptor extent (NDArray).
+    /// Nested calls use the ordinary machine body, never the selected
+    /// owning host wrapper (allocating Array or descriptor compaction).
     pub(super) fn select(def: &Definition, ops: &HashMap<Name, ArrayOp>) -> Option<Self> {
         let mut root = peel(&def.body).ok()?;
         let mut raw = Vec::new();
@@ -183,7 +185,30 @@ impl FilterLaunch {
         let TermNode::Var { name } = &*root.node else {
             return None;
         };
-        let ArrayOp::Filter(element) = ops.get(name)? else {
+        let op = ops.get(name)?;
+        if matches!(op, ArrayOp::ND(ndarrays::Op::Filter)) {
+            // The core spine is reversed; Copy evidence, when present,
+            // follows the array in this representation.
+            let arr = match raw.as_slice() {
+                [_, arr] | [_, arr, _] => arr,
+                _ => return None,
+            };
+            let TermNode::Var { name } = &*peel(arr).ok()?.node else {
+                return None;
+            };
+            let array_index = def.params.iter().position(|p| p == name)?;
+            let Scalar::NDArray(element, _) = def.sig.args[array_index] else {
+                return None;
+            };
+            if def.sig.result != Scalar::NDArray(element, 1) {
+                return None;
+            }
+            return Some(Self {
+                array_index,
+                count: FilterCount::Elements,
+            });
+        }
+        let ArrayOp::Filter(element) = op else {
             return None;
         };
         let [n, arr, _cb] = raw.as_slice() else {
@@ -216,6 +241,13 @@ impl FilterLaunch {
     }
 
     pub(super) fn requested(&self, args: &[Rc<RuntimeValue>]) -> Result<usize, RuntimeError> {
+        if matches!(self.count, FilterCount::Elements) {
+            let RuntimeValue::NDArray(a) = &*args[self.array_index] else {
+                return Err(RuntimeError::FilterLength);
+            };
+            let (_, count) = crate::runtime::ndarray_shape_info(&a.machine_shape()?)?;
+            return Ok(count);
+        }
         let items = args[self.array_index]
             .array_cells()
             .ok_or(RuntimeError::TypeError)?;
@@ -227,6 +259,7 @@ impl FilterLaunch {
                 _ => return Err(RuntimeError::FilterLength),
             },
             FilterCount::Literal(n) => n,
+            FilterCount::Elements => unreachable!("NDArray handled above"),
         };
         let n = usize::try_from(n).map_err(|_| RuntimeError::FilterLength)?;
         if n > items.borrow().len().min(i32::MAX as usize) {
@@ -244,6 +277,33 @@ impl FilterLaunch {
         buffers: &[Buffer],
         descriptors: &mut [ndarrays::Staged],
     ) -> Result<Rc<RuntimeValue>, RuntimeError> {
+        if matches!(self.count, FilterCount::Elements) {
+            let Scalar::NDArray(element, 1) = sig.result else {
+                return Err(RuntimeError::TypeError);
+            };
+            let staged_index = sig.args[..self.array_index]
+                .iter()
+                .filter(|t| matches!(t, Scalar::NDArray(..)))
+                .count();
+            let descriptor = &descriptors[staged_index];
+            let count = usize::try_from(output[1]).map_err(|_| RuntimeError::FilterLength)?;
+            if !descriptor.matches(output[0], element) || count > requested {
+                return Err(RuntimeError::BackendRuntime(
+                    "LLVM NDArray filter result must be the selected input with a bounded count"
+                        .into(),
+                ));
+            }
+            writeback_managed(sig, args, buffers)?;
+            for descriptor in descriptors {
+                descriptor.writeback()?;
+            }
+            let owner = &args[self.array_index];
+            let RuntimeValue::NDArray(a) = &**owner else {
+                return Err(RuntimeError::TypeError);
+            };
+            a.machine_finish_filter(count)?;
+            return Ok(owner.clone());
+        }
         let elem = sig.result.array_element().ok_or(RuntimeError::TypeError)?;
         let staged_index = sig.args[..self.array_index]
             .iter()
@@ -1420,6 +1480,404 @@ mod tests {
             values(&storage),
             vec![20, 20, 20, 21, 21, 21, 22, 22, 22, 23, 23, 23]
         );
+    }
+
+    #[test]
+    fn actual_ndarray_reduce_row_major_order_and_empty() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("matrix", 1);
+        let seed = Name::new("seed", 2);
+        let acc = Name::new("acc", 3);
+        let x = Name::new("x", 4);
+        let reduce = Name::new("NDArray_reduce", 5);
+        let sub = Name::new("-", 0);
+        let ops = HashMap::from([(reduce.clone(), ArrayOp::ND(Op::Reduce))]);
+        let callback = lambda(&acc, lambda(&x, app(&sub, vec![var(&acc), var(&x)])));
+        let Some(program) = machine(
+            (1..=3)
+                .map(|rank| {
+                    let ty = Scalar::NDArray(Element::Int, rank);
+                    def(
+                        "fold",
+                        10 + u32::from(rank),
+                        vec![a.clone(), seed.clone()],
+                        vec![ty, Scalar::I32],
+                        Scalar::I32,
+                        app(&reduce, vec![var(&a), callback.clone(), var(&seed)]),
+                    )
+                })
+                .collect(),
+            &ops,
+        ) else {
+            return;
+        };
+        for (index, shape) in [
+            (0, vec![6]),
+            (1, vec![2, 3]),
+            (2, vec![1, 2, 3]),
+            (0, vec![0]),
+            (1, vec![5, 0]),
+            (2, vec![0, 7, 3]),
+        ] {
+            let source = if shape.contains(&0) {
+                vec![]
+            } else {
+                vec![1, 2, 3, 4, 5, 6]
+            };
+            let storage = array(&source);
+            let owner = NDArray::from_host(storage.clone(), shape.clone()).unwrap();
+            let result = program
+                .invoke(index, &[owner.clone(), host_int(100)])
+                .unwrap();
+            assert!(
+                matches!(&*result, RuntimeValue::Int(n) if *n == (100 - source.iter().sum::<i64>()).into())
+            );
+            assert_eq!(values(&storage), source);
+            let RuntimeValue::NDArray(a) = &*owner else {
+                panic!()
+            };
+            assert_eq!(a.machine_shape().unwrap(), shape);
+        }
+    }
+
+    #[test]
+    fn actual_ndarray_collective_scalar_widths_and_named_callback() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("matrix", 1);
+        let seed = Name::new("seed", 2);
+        let acc = Name::new("acc", 3);
+        let x = Name::new("x", 4);
+        let reduce = Name::new("NDArray_reduce", 5);
+        let filter = Name::new("NDArray_filter", 6);
+        let flag = Name::new("keep", 7);
+        let ops = HashMap::from([
+            (reduce.clone(), ArrayOp::ND(Op::Reduce)),
+            (filter.clone(), ArrayOp::ND(Op::Filter)),
+        ]);
+        for (element, scalar, value) in [
+            (Element::Int, Scalar::I32, host_int(42)),
+            (Element::Long, Scalar::I64, host_int(1 << 40)),
+            (
+                Element::Float,
+                Scalar::F32,
+                Rc::new(RuntimeValue::Float(1.25)),
+            ),
+            (
+                Element::Double,
+                Scalar::F64,
+                Rc::new(RuntimeValue::Float(1e100)),
+            ),
+            (
+                Element::Bool,
+                Scalar::Bool,
+                Rc::new(RuntimeValue::Bool(true)),
+            ),
+        ] {
+            let two = Scalar::NDArray(element, 2);
+            let one = Scalar::NDArray(element, 1);
+            // The helper returns the last visited element, not the seed.
+            let helper = def(
+                "last",
+                10,
+                vec![acc.clone(), x.clone()],
+                vec![scalar, scalar],
+                scalar,
+                var(&x),
+            );
+            let keep = def(
+                "keep",
+                11,
+                vec![x.clone()],
+                vec![scalar],
+                Scalar::Bool,
+                Term::new(
+                    TermNode::Literal {
+                        literal: CoreValue::Bool(true),
+                        ty: Type::builtin("Bool"),
+                    },
+                    default_location(),
+                ),
+            );
+            let Some(program) = machine(
+                vec![
+                    helper.clone(),
+                    keep.clone(),
+                    def(
+                        "fold",
+                        12,
+                        vec![a.clone(), seed.clone()],
+                        vec![two, scalar],
+                        scalar,
+                        app(&reduce, vec![var(&a), var(&helper.name), var(&seed)]),
+                    ),
+                    def(
+                        "select",
+                        13,
+                        vec![a.clone(), flag.clone()],
+                        vec![two, Scalar::Bool],
+                        one,
+                        app(&filter, vec![var(&a), var(&keep.name)]),
+                    ),
+                ],
+                &ops,
+            ) else {
+                return;
+            };
+            let storage = Rc::new(RuntimeValue::Array(RefCell::new(vec![value.clone(); 6])));
+            let owner = NDArray::from_host(storage.clone(), vec![2, 3]).unwrap();
+            let result = program.invoke(2, &[owner.clone(), value.clone()]).unwrap();
+            assert_eq!(
+                slot(&result, scalar).unwrap(),
+                slot(&value, scalar).unwrap()
+            );
+            let result = program
+                .invoke(3, &[owner.clone(), Rc::new(RuntimeValue::Bool(true))])
+                .unwrap();
+            assert!(Rc::ptr_eq(&owner, &result));
+            let RuntimeValue::NDArray(a) = &*result else {
+                panic!()
+            };
+            assert_eq!(a.machine_shape().unwrap(), vec![6]);
+            assert!(
+                storage
+                    .array_cells()
+                    .unwrap()
+                    .borrow()
+                    .iter()
+                    .all(|v| slot(v, scalar).unwrap() == slot(&value, scalar).unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn actual_ndarray_numeric_collectives_preserve_all_widths() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("matrix", 1);
+        let seed = Name::new("seed", 2);
+        let acc = Name::new("acc", 3);
+        let x = Name::new("x", 4);
+        let reduce = Name::new("NDArray_reduce", 5);
+        let filter = Name::new("NDArray_filter", 6);
+        let ops = HashMap::from([
+            (reduce.clone(), ArrayOp::ND(Op::Reduce)),
+            (filter.clone(), ArrayOp::ND(Op::Filter)),
+        ]);
+        let floats = |xs: &[f64]| {
+            xs.iter()
+                .map(|&x| Rc::new(RuntimeValue::Float(x)))
+                .collect::<Vec<_>>()
+        };
+        let fp = |x| Rc::new(RuntimeValue::Float(x));
+        let boolean = |x| Rc::new(RuntimeValue::Bool(x));
+        for (element, scalar, input, zero, sum, expected) in [
+            (
+                Element::Int,
+                Scalar::I32,
+                vec![host_int(-4), host_int(0), host_int(6), host_int(3)],
+                host_int(0),
+                host_int(5),
+                vec![host_int(6), host_int(3)],
+            ),
+            (
+                Element::Long,
+                Scalar::I64,
+                vec![
+                    host_int(-(1 << 35)),
+                    host_int(0),
+                    host_int(1 << 35),
+                    host_int(2),
+                ],
+                host_int(0),
+                host_int(2),
+                vec![host_int(1 << 35), host_int(2)],
+            ),
+            (
+                Element::Float,
+                Scalar::F32,
+                floats(&[-1.25, 0.0, 1.5, 3.75]),
+                fp(0.0),
+                fp(4.0),
+                floats(&[1.5, 3.75]),
+            ),
+            (
+                Element::Double,
+                Scalar::F64,
+                floats(&[-1.25, 0.0, 1.5, 3.75]),
+                fp(0.0),
+                fp(4.0),
+                floats(&[1.5, 3.75]),
+            ),
+            (
+                Element::Bool,
+                Scalar::Bool,
+                vec![boolean(true), boolean(false), boolean(false), boolean(true)],
+                boolean(false),
+                boolean(true),
+                vec![boolean(true), boolean(true)],
+            ),
+        ] {
+            let one = Scalar::NDArray(element, 1);
+            let op = if element == Element::Bool { "||" } else { "+" };
+            let combine = lambda(
+                &acc,
+                lambda(&x, app(&Name::new(op, 0), vec![var(&acc), var(&x)])),
+            );
+            let pred = lambda(
+                &x,
+                if element == Element::Bool {
+                    var(&x)
+                } else {
+                    app(&Name::new(">", 0), vec![var(&x), var(&seed)])
+                },
+            );
+            let Some(program) = machine(
+                vec![
+                    def(
+                        "fold",
+                        10,
+                        vec![a.clone(), seed.clone()],
+                        vec![one, scalar],
+                        scalar,
+                        app(&reduce, vec![var(&a), combine, var(&seed)]),
+                    ),
+                    def(
+                        "filter",
+                        11,
+                        vec![a.clone(), seed.clone()],
+                        vec![one, scalar],
+                        one,
+                        app(&filter, vec![var(&a), pred]),
+                    ),
+                ],
+                &ops,
+            ) else {
+                return;
+            };
+            let host = Rc::new(RuntimeValue::Array(RefCell::new(input)));
+            let owner = NDArray::from_host(host.clone(), vec![4]).unwrap();
+            let result = program.invoke(0, &[owner.clone(), zero.clone()]).unwrap();
+            assert_eq!(slot(&result, scalar).unwrap(), slot(&sum, scalar).unwrap());
+            assert!(Rc::ptr_eq(
+                &owner,
+                &program.invoke(1, &[owner.clone(), zero]).unwrap()
+            ));
+            let to_slots = |xs: &[Rc<RuntimeValue>]| {
+                xs.iter()
+                    .map(|v| slot(v, scalar).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                to_slots(&host.array_cells().unwrap().borrow()),
+                to_slots(&expected)
+            );
+        }
+    }
+
+    #[test]
+    fn actual_ndarray_direct_filter_identity_compaction_and_version() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::{ManagedArray, NDArray};
+        let a = Name::new("matrix", 1);
+        let bound = Name::new("bound", 2);
+        let x = Name::new("x", 3);
+        let unrelated = Name::new("unrelated", 4);
+        let filter = Name::new("NDArray_filter", 5);
+        let ops = HashMap::from([(filter.clone(), ArrayOp::ND(Op::Filter))]);
+        let two = Scalar::NDArray(Element::Int, 2);
+        let one = Scalar::NDArray(Element::Int, 1);
+        let callback = lambda(&x, app(&Name::new(">", 0), vec![var(&x), var(&bound)]));
+        let body = app(&filter, vec![var(&a), callback]);
+        let d = def(
+            "select",
+            10,
+            vec![a.clone(), bound.clone(), unrelated.clone()],
+            vec![two, Scalar::I32, Scalar::I32],
+            one,
+            body,
+        );
+        let Some(program) = machine(vec![d], &ops) else {
+            return;
+        };
+        for (cutoff, expected, version) in [
+            (2, vec![4, 6, 3, 7], 2),
+            (-10, vec![4, 1, 6, 3, 2, 7], 1),
+            (10, vec![], 1),
+        ] {
+            let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                [4, 1, 6, 3, 2, 7].into_iter().map(host_int).collect(),
+            )));
+            let owner = NDArray::from_host(host.clone(), vec![2, 3]).unwrap();
+            let result = program
+                .invoke(0, &[owner.clone(), host_int(cutoff), host_int(999)])
+                .unwrap();
+            assert!(Rc::ptr_eq(&owner, &result));
+            let RuntimeValue::NDArray(a) = &*result else {
+                panic!()
+            };
+            assert_eq!(a.machine_shape().unwrap(), vec![expected.len() as u64]);
+            assert_eq!(values(&host), expected);
+            let RuntimeValue::ManagedArray(m) = &*host else {
+                panic!()
+            };
+            assert_eq!(m.version(), version);
+        }
+        let empty = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(vec![])));
+        let owner = NDArray::from_host(empty.clone(), vec![0, 5]).unwrap();
+        let result = program
+            .invoke(0, &[owner.clone(), host_int(0), host_int(999)])
+            .unwrap();
+        assert!(Rc::ptr_eq(&owner, &result));
+        let RuntimeValue::NDArray(a) = &*result else {
+            panic!()
+        };
+        assert_eq!(a.machine_shape().unwrap(), vec![0]);
+        let RuntimeValue::ManagedArray(m) = &*empty else {
+            panic!()
+        };
+        assert_eq!(m.version(), 1);
+    }
+
+    #[test]
+    fn ndarray_filter_host_guard_rejects_other_descriptor_and_excess_count() {
+        use super::ndarrays::Element;
+        use crate::runtime::NDArray;
+        let first = NDArray::from_host(array(&[1, 2]), vec![1, 2]).unwrap();
+        let other = NDArray::from_host(array(&[3, 4]), vec![1, 2]).unwrap();
+        let mut descriptors = vec![
+            ndarrays::Staged::new(&first, Element::Int, 2).unwrap(),
+            ndarrays::Staged::new(&other, Element::Int, 2).unwrap(),
+        ];
+        let a = descriptors[0].address();
+        let b = descriptors[1].address();
+        let sig = Signature {
+            args: vec![Scalar::NDArray(Element::Int, 2); 2],
+            result: Scalar::NDArray(Element::Int, 1),
+        };
+        let launch = FilterLaunch {
+            array_index: 0,
+            count: FilterCount::Elements,
+        };
+        for output in [[b, 1, 0], [a, 3, 0], [0, 0, 0]] {
+            assert!(
+                launch
+                    .finish(
+                        output,
+                        2,
+                        &sig,
+                        &[first.clone(), other.clone()],
+                        &[],
+                        &mut descriptors
+                    )
+                    .is_err()
+            );
+        }
+        let RuntimeValue::NDArray(owned) = &*first else {
+            panic!()
+        };
+        assert_eq!(owned.machine_shape().unwrap(), vec![1, 2]);
     }
 
     #[test]

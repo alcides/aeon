@@ -1068,7 +1068,7 @@ impl<'a> Emitter<'a> {
         ));
         self.start("fuel");
         // Slots 0=first runtime failure, 1=call fuel, 2=call depth.
-        // The fixed trampoline allocates and initializes all six.
+        // The fixed trampoline allocates and initializes all seven.
         self.line("%fuelptr = getelementptr i64, ptr %state, i64 1");
         self.line("%depthptr = getelementptr i64, ptr %state, i64 2");
         let fuel = self.reg(Scalar::I64, "load i64, ptr %fuelptr, align 8");
@@ -1141,7 +1141,7 @@ impl<'a> Emitter<'a> {
 
 fn trampoline(index: usize, target: usize, sig: &Signature) -> String {
     let mut out = format!(
-        "define i32 @aeon_entry_{index}(ptr %args, ptr %out, ptr %arena, i64 %capacity) {{\nentry:\n  %state = alloca [6 x i64], align 8\n  %sf = getelementptr i64, ptr %state, i64 1\n  %sd = getelementptr i64, ptr %state, i64 2\n  store i64 0, ptr %state, align 8\n  store i64 {FUEL}, ptr %sf, align 8\n  store i64 0, ptr %sd, align 8\n  %sa = getelementptr i64, ptr %state, i64 3\n  %sc = getelementptr i64, ptr %state, i64 4\n  %su = getelementptr i64, ptr %state, i64 5\n  store ptr %arena, ptr %sa, align 8\n  store i64 %capacity, ptr %sc, align 8\n  store i64 0, ptr %su, align 8\n"
+        "define i32 @aeon_entry_{index}(ptr %args, ptr %out, ptr %arena, i64 %capacity) {{\nentry:\n  %state = alloca [7 x i64], align 8\n  %sf = getelementptr i64, ptr %state, i64 1\n  %sd = getelementptr i64, ptr %state, i64 2\n  store i64 0, ptr %state, align 8\n  store i64 {FUEL}, ptr %sf, align 8\n  store i64 0, ptr %sd, align 8\n  %sa = getelementptr i64, ptr %state, i64 3\n  %sc = getelementptr i64, ptr %state, i64 4\n  %su = getelementptr i64, ptr %state, i64 5\n  store ptr %arena, ptr %sa, align 8\n  store i64 %capacity, ptr %sc, align 8\n  store i64 0, ptr %su, align 8\n  %sfcount = getelementptr i64, ptr %state, i64 6\n  store i64 0, ptr %sfcount, align 8\n"
     );
     let mut typed = vec!["ptr %state".to_owned()];
     let mut slot = 0;
@@ -1188,7 +1188,7 @@ fn trampoline(index: usize, target: usize, sig: &Signature) -> String {
             "%bits"
         }
         Scalar::NDArray(..) => {
-            out.push_str("  %bits = ptrtoint ptr %r to i64\n");
+            out.push_str("  %bits = ptrtoint ptr %r to i64\n  %retlen = load i64, ptr %sfcount, align 8\n  %ol = getelementptr i64, ptr %out, i64 1\n  store i64 %retlen, ptr %ol, align 8\n");
             "%bits"
         }
         Scalar::Ptr => unreachable!("not a source ABI type"),

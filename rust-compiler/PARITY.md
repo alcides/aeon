@@ -2503,3 +2503,52 @@ comparisons and 35 native-only successes; contract and three each of
 unsupported/resource/library guard controls passed. All-target,
 all-feature build, fmt, Clippy -D warnings, three generator checks and
 precommit passed. No source production changes.
+
+### Checkpoint 48: CPU NDArray reduction and selected filter
+
+Exact linked reduce/filter intrinsics lower to actual scalar LLVM
+callbacks. Reduction evaluates seed first, then folds each element in
+row-major order at its actual descriptor offset. Initialization occurs
+once, and the empty case returns the seed. Filter writes the current
+element only when the predicate selects it, using a count no greater
+than the examined input prefix. Width-accurate operations apply to all
+five raw element kinds; scalar captures, inline branch control flow,
+and exactly selected concrete callback signatures are retained.
+The loop guards callback error status before further loads or stores
+and charges fuel per processed element. Nested row subviews retain
+their base offset. There is no generic host-interpreter fallback.
+
+For direct selected filter the native host wrapper carries the original
+descriptor identity and separate bounded packed count in the trampoline
+output; the full staged descriptor is validated and written back before
+logical truncation. Afterward the exact owner and storage remain,
+rank becomes one and managed storage version increments separately.
+The original reference may validate a bad count after its full
+writeback; the native guarded boundary rejects an invalid returned
+count/address before publication. Such unverified raw effects are not
+claimed. The machine inner filter compacts the descriptor, but a
+shortened inner descriptor cannot evade full-storage validation.
+General multi-stage ArrayPlan extraction/conditional scheduling is
+not implemented. Source programs with separately selected filter and
+reduce calls do execute both actual CPU invocations.
+
+The bundled sample constructor is a narrow exact native provider:
+the actual host list of integers from zero to n-1, rank1 n, and
+bounded pre-allocation checks. No generic Python import/evaluation
+or Python runtime is used. Unsupported broader providers and source
+GPU paths remain explicit, not disguised as successful execution.
+
+Final validation: **66,686 independent requests, zero mismatches**
+(66,645 prior re-run + 34 actual checked-machine CPU cases + seven
+direct source range-constructor requests), 232 Rust tests with LLVM
+required, 66 focused reference CPU tests (four warnings). The
+89-case PATH-absent NDArray machine smoke is exact, with separate
+raw filter owner/version witnesses. Both bundled reduction/filter
+examples using CPU decorators independently agree: 524800/0/1024
+and 262656. Installed CLI 37 exact comparisons and 37 native-only
+successes, one contract, three each unsupported/resource/library
+guard controls. Expanded aggregate transport first exceeded 180s
+in a 256-request batch; the full corpus then passed in 64-request
+batches with the identical time ceiling and unchanged parity
+expectations. All-target/all-feature build, formatting,
+Clippy -D warnings, three generator checks and precommit pass.

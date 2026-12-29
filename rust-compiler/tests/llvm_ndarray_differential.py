@@ -69,6 +69,7 @@ def corpus():
         )
 
     yield from row_corpus()
+    yield from collective_corpus()
 
 
 def row_corpus():
@@ -91,4 +92,57 @@ def row_corpus():
     yield request(
         pre
         + "@llvm\ndef rows_it(1 m:{r:(NDArray Int Rank2)|r.dimension_size 1=3}):(NDArray Int Rank2):=map_rows m (fun i => fun row => set1 row 2 (i+10)); def main(u:Int):(Array Int):=to_array (to_1d (rows_it (full2 4 3 9)));"
+    )
+
+
+def collective_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for rank, dims in [(1, (4,)), (2, (2, 3)), (3, (2, 1, 3)), (1, (0,)), (2, (5, 0)), (3, (0, 7, 2))]:
+        ty = f"(NDArray Int Rank{rank})"
+        create = f"full{rank} {' '.join(map(str, dims))} 7"
+        for combiner in ["fun a => fun x => a+x", "fun a => fun x => a-x"]:
+            yield request(
+                pre
+                + f"@llvm\ndef fold(borrow m:{ty}):Int:=NDArray.reduce m ({combiner}) 13; def main(u:Int):Int:=let 1 m:={create} in let n:=fold m in let _:=discard m in n;"
+            )
+        for limit in [6, 8]:
+            yield request(
+                pre
+                + f"@llvm\ndef select(1 m:{ty})(bound:Int):(NDArray Int Rank1):=NDArray.filter m (fun x => x>bound); def main(u:Int):(Array Int):=to_array (select ({create}) {limit});"
+            )
+    for typ, value, init, combine, pred in [
+        ("Float", "0.25", "0.5", "fun a => fun x => a-x", "fun x => x>0.0"),
+        ("Bool", "true", "false", "fun a => fun x => a||x", "fun x => x"),
+    ]:
+        yield request(
+            pre
+            + f"@llvm\ndef fold(borrow m:(NDArray {typ} Rank2)):{typ}:=NDArray.reduce m ({combine}) {init}; def main(u:Int):{typ}:=let 1 m:=full2 2 3 {value} in let n:=fold m in let _:=discard m in n;"
+        )
+        yield request(
+            pre
+            + f"@llvm\ndef select(1 m:(NDArray {typ} Rank2)):(NDArray {typ} Rank1):=NDArray.filter m ({pred}); def main(u:Int):(Array {typ}):=to_array (select (full2 2 3 {value}));"
+        )
+    yield request(
+        pre
+        + "@llvm\ndef combine(a:Int)(x:Int):Int:=a-x; @llvm\ndef fold(borrow m:(NDArray Int Rank2)):Int:=NDArray.reduce m combine 100; def main(u:Int):Int:=let 1 m:=full2 2 3 2 in let n:=fold m in let _:=discard m in n;"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef even(x:Int):Bool:=x%2=0; @llvm\ndef select(1 m:(NDArray Int Rank2)):(NDArray Int Rank1):=NDArray.filter m even; def main(u:Int):(Array Int):=to_array (select (from_1d2 (from_array #[4,1,6,3,2,7]) 2 3));"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef fold(borrow m:(NDArray Int Rank2))(offset:Int):Int:=NDArray.reduce m (fun a => fun x => if x>offset then a+x else a-x) 1; def main(u:Int):Int:=let 1 m:=from_1d2 (from_array #[1,2,3,4,5,6]) 2 3 in let n:=fold m 3 in let _:=discard m in n;"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef select(1 m:(NDArray Int Rank3))(offset:Int):(NDArray Int Rank1):=NDArray.filter m (fun x => if x>offset then x%2=0 else false); def main(u:Int):(Array Int):=to_array (select (from_1d3 (from_array #[6,1,4,3,2,7]) 1 2 3) 2);"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef fold_rows(1 m:(NDArray Int Rank2)):(NDArray Int Rank2):=map_rows m (fun i => fun row => let n:=NDArray.reduce row (fun a => fun x => a+x) i in fill row n); def main(u:Int):(Array Int):=to_array (to_1d (fold_rows (from_1d2 (from_array #[1,2,3,4,5,6]) 2 3)));"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef select(1 m:(NDArray Int Rank2)):(NDArray Int Rank1):=NDArray.filter m (fun x => x%2=0); @llvm\ndef fold(borrow m:(NDArray Int Rank1)):Int:=NDArray.reduce m (fun a => fun x => a+x) 5; def main(u:Int):Int:=let 1 m:=select (from_1d2 (from_array #[1,2,3,4,5,6]) 2 3) in let n:=fold m in let _:=discard m in n;"
     )

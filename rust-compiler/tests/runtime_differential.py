@@ -589,6 +589,16 @@ def ndarray_corpus():
         return native(f"__import__('aeon.bindings.ndarray', fromlist=['full']).full(({names}), value)")
 
     bridge = native("__import__('aeon.bindings.ndarray', fromlist=['from_array']).from_array(arr)")
+    # Exact range-backed constructor used by the bundled filter and reduction examples.
+    # Avoid enormous Python allocations when characterizing invalid input.
+    for n in (0, 1, 17, -1, True, 1.5, "3"):
+        yield request(
+            let(
+                "n",
+                lit(n),
+                native("__import__('aeon.bindings.ndarray', fromlist=['NDArray']).NDArray(list(range(n)), (n,))"),
+            )
+        )
     for names, shapes in [
         (["n"], [(0,), (1,), (5,), (-1,), (True,), (2**31,), (2**90,), (1.5,)]),
         (["rows", "cols"], [(2, 3), (0, 3), (3, 0), (2**30, 4), (True, 1)]),

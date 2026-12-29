@@ -58,6 +58,8 @@ pub(super) enum Op {
     Dimension,
     Fill,
     MapRows,
+    Reduce,
+    Filter,
     Reshape(u8),
 }
 pub(super) fn pattern(name: &str) -> Option<(Op, &'static str, &'static [&'static str])> {
@@ -97,6 +99,12 @@ pub(super) fn pattern(name: &str) -> Option<(Op, &'static str, &'static [&'stati
         ),
         "NDArray_count" => (Op::Count, "arr.elements", &["arr"]),
         "NDArray_dimension" => (Op::Dimension, "arr.dimension(axis)", &["arr", "axis"]),
+        "NDArray_reduce" => (
+            Op::Reduce,
+            "arr.reduce(f, z)",
+            &["_evidence", "arr", "f", "z"],
+        ),
+        "NDArray_filter" => (Op::Filter, "arr.filter(f)", &["_evidence", "arr", "f"]),
         "NDArray_map_rows" => (Op::MapRows, "arr.map_rows(f)", &["_evidence", "arr", "f"]),
         "NDArray_fill" => (Op::Fill, "arr.fill(value)", &["arr", "value"]),
         "NDArray_to_1d" => (Op::Reshape(1), "arr.to_1d()", &["arr"]),
@@ -493,6 +501,222 @@ impl Emitter<'_> {
         Ok(a.clone())
     }
 
+    /// Scalar callback ABI is shared by the two sequential collectives.
+    /// Inline lambda bodies retain their lexical environment, as in the
+    /// source callback visitor. A named callback is a selected machine
+    /// function with exactly the expected concrete scalar signature.
+    fn nd_callback(
+        &mut self,
+        callback: &Term,
+        values: &[Value],
+        result: Scalar,
+        env: &HashMap<Name, Value>,
+        depth: usize,
+    ) -> Result<Value, String> {
+        let term = peel(callback)?;
+        if let TermNode::Var { name } = &*term.node {
+            let id = *self
+                .functions
+                .get(name)
+                .ok_or("LLVM NDArray scalar callback is not selected")?;
+            let sig = &self.defs[id].sig;
+            if sig.result != result
+                || sig.args != values.iter().map(|v| v.logical).collect::<Vec<_>>()
+            {
+                return Err("LLVM NDArray scalar callback signature mismatch".into());
+            }
+            let mut args = vec!["ptr %state".to_owned()];
+            args.extend(values.iter().map(Value::typed));
+            return Ok(self.reg(
+                result,
+                format!("call {} @aeon_fn_{id}({})", result.ir(), args.join(", ")),
+            ));
+        }
+        let mut local = env.clone();
+        let mut body = term;
+        for value in values {
+            let TermNode::Abstraction {
+                var_name,
+                body: next,
+            } = &*peel(body)?.node
+            else {
+                return Err("LLVM NDArray scalar callback arity mismatch".into());
+            };
+            local.insert(var_name.clone(), value.clone());
+            body = next;
+        }
+        let value = self.expr(body, &mut local, depth + 1)?;
+        if value.logical != result {
+            return Err("LLVM NDArray scalar callback result type mismatch".into());
+        }
+        self.cast(value, result)
+    }
+
+    /// The reference CPU reduction is a left fold, and its filter
+    /// compacts in stable row-major order. Both use a fixed validated
+    /// descriptor extent and offset, with a guarded latch independent
+    /// of the inline callback's control flow.
+    fn nd_collective(
+        &mut self,
+        a: &Value,
+        callback: &Term,
+        initial: Option<Value>,
+        env: &HashMap<Name, Value>,
+        depth: usize,
+    ) -> Result<Value, String> {
+        let Scalar::NDArray(element, rank) = a.logical else {
+            return Err("LLVM NDArray collective concrete argument required".into());
+        };
+        let filtering = initial.is_none();
+        let direct = filtering && self.direct_filter;
+        // A selected filter's count output belongs to this call only,
+        // never any nested operation lowered inside its callback.
+        let prior_direct = self.direct_filter;
+        self.direct_filter = false;
+        let acc = initial.unwrap_or_else(|| Value::new(Scalar::I64, "0"));
+        let acc_ty = acc.logical;
+        let count = self.nd_count(a, rank);
+        let offset = self.nd_load(a, 1, None);
+        let zero = Value::new(Scalar::I64, "0");
+        let one = Value::new(Scalar::I64, "1");
+        let fuel_ptr = self.reg(Scalar::Ptr, "getelementptr i64, ptr %state, i64 1");
+        let from = self.block.clone();
+        let test = self.label_name();
+        let fuel_check = self.label_name();
+        let spent = self.label_name();
+        let body = self.label_name();
+        let success = self.label_name();
+        let keep = self.label_name();
+        let latch = self.label_name();
+        let done = self.label_name();
+        let failed = self.label_name();
+        self.branch(&test);
+        self.start(&test);
+        let next = format!("%collect_next{}", self.next);
+        let updated = format!("%collect_acc{}", self.next);
+        let idx = self.reg(
+            Scalar::I64,
+            format!("phi i64 [ 0, %{from} ], [ {next}, %{latch} ]"),
+        );
+        let accum = self.reg(
+            acc_ty,
+            format!(
+                "phi {} [ {}, %{from} ], [ {updated}, %{latch} ]",
+                acc_ty.ir(),
+                acc.text
+            ),
+        );
+        let within = self.op("icmp ult", &idx, &count, Scalar::Bool);
+        self.cond(&within, &fuel_check, &done);
+        self.start(fuel_check);
+        let fuel = self.reg(
+            Scalar::I64,
+            format!("load i64, ptr {}, align 8", fuel_ptr.text),
+        );
+        let has = self.op("icmp ne", &fuel, &zero, Scalar::Bool);
+        self.cond(&has, &body, &spent);
+        self.start(&spent);
+        self.line("store i64 3, ptr %state, align 8");
+        self.branch(&failed);
+        self.start(&body);
+        let remaining = self.op("sub", &fuel, &one, Scalar::I64);
+        self.line(format!(
+            "store {}, ptr {}, align 8",
+            remaining.typed(),
+            fuel_ptr.text
+        ));
+        let pos = self.op("add", &offset, &idx, Scalar::I64);
+        let p = self.nd_element_ptr(a, element, &pos);
+        let value = self.nd_read(&p, element);
+        let args = if filtering {
+            vec![value.clone()]
+        } else {
+            vec![accum.clone(), value.clone()]
+        };
+        let result = self.nd_callback(
+            callback,
+            &args,
+            if filtering { Scalar::Bool } else { acc_ty },
+            env,
+            depth + 1,
+        )?;
+        self.direct_filter = prior_direct;
+        let state = self.reg(Scalar::I64, "load i64, ptr %state, align 8");
+        let clean = self.op("icmp eq", &state, &zero, Scalar::Bool);
+        self.cond(&clean, &success, &failed);
+        self.start(&success);
+        if filtering {
+            self.cond(&result, &keep, &latch);
+            self.start(&keep);
+            // Number selected is at most the number examined, so this
+            // write cannot overtake the current validated input index.
+            let dst = self.op("add", &offset, &accum, Scalar::I64);
+            let ptr = self.nd_element_ptr(a, element, &dst);
+            self.nd_write(&ptr, element, &value);
+            let inc = self.op("add", &accum, &one, Scalar::I64);
+            self.branch(&latch);
+            self.start(&latch);
+            self.line(format!(
+                "{updated} = phi i64 [ {}, %{success} ], [ {}, %{keep} ]",
+                accum.text, inc.text
+            ));
+        } else {
+            self.branch(&latch);
+            self.start(&latch);
+            // Use a phi rather than an arithmetic copy, preserving
+            // floating-point signed zero and NaN bit patterns.
+            self.line(format!(
+                "{updated} = phi {} [ {}, %{success} ]",
+                acc_ty.ir(),
+                result.text
+            ));
+        }
+        self.line(format!("{next} = add i64 {}, 1", idx.text));
+        self.branch(&test);
+        self.start(&done);
+        let ty = if filtering {
+            Scalar::NDArray(element, 1)
+        } else {
+            acc_ty
+        };
+        let answer = if filtering {
+            if direct {
+                // Trampoline captures this dedicated count slot. The
+                // descriptor keeps its full input shape for writeback.
+                let count_ptr = self.reg(Scalar::Ptr, "getelementptr i64, ptr %state, i64 6");
+                self.line(format!(
+                    "store {}, ptr {}, align 8",
+                    accum.typed(),
+                    count_ptr.text
+                ));
+            } else {
+                self.nd_store(a, 2, None, &one);
+                for axis in 0..3 {
+                    let at = Value::new(Scalar::I64, axis.to_string());
+                    self.nd_store(a, 3, Some(&at), if axis == 0 { &accum } else { &one });
+                    self.nd_store(a, 4, Some(&at), &one);
+                }
+            }
+            Value::new(ty, a.text.clone())
+        } else {
+            accum
+        };
+        let exit = self.label_name();
+        self.branch(&exit);
+        self.start(&failed);
+        self.branch(&exit);
+        self.start(exit);
+        Ok(self.reg(
+            ty,
+            format!(
+                "phi {} [ {}, %{done} ], [ {}, %{failed} ]",
+                ty.ir(),
+                answer.text,
+                ty.zero()
+            ),
+        ))
+    }
+
     pub(super) fn ndarray_access(
         &mut self,
         op: Op,
@@ -500,10 +724,11 @@ impl Emitter<'_> {
         env: &mut HashMap<Name, Value>,
         depth: usize,
     ) -> Result<Value, String> {
-        let raw = if matches!(op, Op::MapRows) {
-            if raw.len() == 3 {
+        let raw = if matches!(op, Op::MapRows | Op::Reduce | Op::Filter) {
+            let arity = if matches!(op, Op::Reduce) { 3 } else { 2 };
+            if raw.len() == arity + 1 {
                 if !matches!(&*peel(raw[0])?.node, TermNode::Var { .. }) {
-                    return Err("LLVM NDArray map_rows requires static Copy evidence".into());
+                    return Err("LLVM NDArray collective requires static Copy evidence".into());
                 }
                 &raw[1..]
             } else {
@@ -521,13 +746,16 @@ impl Emitter<'_> {
         } else {
             raw
         };
-        let (raw, callback) = if matches!(op, Op::MapRows) {
-            match raw {
-                [_, cb] => (&raw[..1], Some(*cb)),
-                _ => return Err("LLVM NDArray map_rows arity mismatch".into()),
-            }
-        } else {
-            (raw, None)
+        let (raw, callback, initial) = match op {
+            Op::MapRows | Op::Filter => match raw {
+                [_, cb] => (&raw[..1], Some(*cb), None),
+                _ => return Err("LLVM NDArray operation arity mismatch".into()),
+            },
+            Op::Reduce => match raw {
+                [_, cb, z] => (&raw[..1], Some(*cb), Some(self.expr(z, env, depth + 1)?)),
+                _ => return Err("LLVM NDArray reduce arity mismatch".into()),
+            },
+            _ => (raw, None, None),
         };
         let args = raw
             .iter()
@@ -545,6 +773,8 @@ impl Emitter<'_> {
             Op::Count => (0, Scalar::I32),
             Op::Fill => (1, a.logical),
             Op::MapRows if rank == 2 => (0, a.logical),
+            Op::Reduce => (0, element.scalar()),
+            Op::Filter => (0, Scalar::NDArray(element, 1)),
             Op::Reshape(1) => (0, Scalar::NDArray(element, 1)),
             Op::Reshape(r) if rank == 1 => (usize::from(r), Scalar::NDArray(element, r)),
             _ => return Err("LLVM NDArray operation rank mismatch".into()),
@@ -611,6 +841,18 @@ impl Emitter<'_> {
                 self.branch(&loop_label);
                 self.start(end);
                 a.clone()
+            }
+            Op::Reduce | Op::Filter => {
+                let initial = initial
+                    .map(|v| self.cast(v, element.scalar()))
+                    .transpose()?;
+                self.nd_collective(
+                    &a,
+                    callback.ok_or("LLVM NDArray collective callback missing")?,
+                    initial,
+                    env,
+                    depth + 1,
+                )?
             }
             Op::MapRows => self.nd_map_rows(
                 &a,
