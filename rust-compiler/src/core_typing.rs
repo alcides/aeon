@@ -31,6 +31,7 @@ pub type Result<T> = std::result::Result<T, TypingError>;
 pub struct TypingContext {
     pub scope: Scope<Type>,
     trusted_names: Rc<HashSet<Name>>,
+    identity: Rc<()>,
 }
 impl TypingContext {
     pub fn new(mut entries: Vec<Binder<Type>>) -> Self {
@@ -38,6 +39,7 @@ impl TypingContext {
         Self {
             scope: Scope::new(entries),
             trusted_names: Rc::default(),
+            identity: Rc::new(()),
         }
     }
     /// A context already initialized with its builtin constructor entries.
@@ -45,13 +47,21 @@ impl TypingContext {
         Self {
             scope,
             trusted_names: Rc::default(),
+            identity: Rc::new(()),
         }
     }
     pub fn snapshot(&self) -> Self {
         Self {
             scope: self.scope.snapshot(),
             trusted_names: self.trusted_names.clone(),
+            identity: self.identity.clone(),
         }
+    }
+    /// Identity of the source lexical context; snapshots are aliases, a
+    /// new binding is a distinct context. Used only for grammar component
+    /// reuse, never as a proof or trust key.
+    pub(crate) fn identity(&self) -> std::rc::Weak<()> {
+        Rc::downgrade(&self.identity)
     }
     pub fn is_trusted(&self, name: &Name) -> bool {
         self.trusted_names.contains(name)
@@ -62,6 +72,7 @@ impl TypingContext {
                 .scope
                 .with_binding(Binder::new(SharedName::new(name), data)),
             trusted_names: self.trusted_names.clone(),
+            identity: Rc::new(()),
         }
     }
     pub fn with_var(&self, name: Name, ty: Type) -> Self {
@@ -82,6 +93,7 @@ impl TypingContext {
                     .collect(),
             ),
             trusted_names: self.trusted_names.clone(),
+            identity: Rc::new(()),
         }
     }
     pub fn typevars(&self) -> Vec<(Name, Kind)> {

@@ -96,6 +96,7 @@ def ctx(entries):
                     rforalls=[(decode("name", n), decode("type", t)) for n, t in data["rforalls"]],
                     linear=data.get("linear", False),
                     arg_kinds=tuple(decode("kind", k) for k in data["arg_kinds"]),
+                    is_typeclass=data.get("is_typeclass", False),
                 )
             )
         elif category == "type_variable":

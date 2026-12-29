@@ -1394,3 +1394,70 @@ successful proof is derived from a declaration, timeout, unsupported solver
 result, or hidden Python execution. Imported induction requires genuine
 dependency loading and linking; the connected pre-link seam is not a
 replacement for that actual compiler path.
+
+## Partial tactic state and the native component library
+
+The explicit engine executes the source registry step by step, with a
+separate `collect_hole_judgments` from the theorem-completion
+`get_holes_info` helper. In a partial sketch, annotated holes use their
+ascribed type, holes in a function position force the inherited goal for
+both application children, otherwise actual synthesis determines the
+argument domain. Abstractions substitute the dependent result, Rec
+values use the preceding context and Rec bodies add the declared type
+(no reflection here). If branches share the original expected type;
+this helper does not assume the branch condition. Refinement application
+visits the body only, and type application synthesizes the wrapped body.
+Unsupported source shapes remain explicit errors even when hole-free.
+The distinct focal edit methods remove an immediately enclosing
+annotation for inst or rewrite it for split while preserving the original
+source positions and metadata. Exact general term substitution is used
+for the other tactics.
+
+Every transition checks the **whole** annotated partial sketch using native
+ownership/linearity (or the caller's enclosing-sketch checker), not merely
+the focal candidate. Missing uses may be deferred by holes, but an erased
+or duplicate use is not repaired by adding another hole. Recompute the
+judgments after each step, choose the least hole by (text, id), stop when
+none remain, and independently type-check the actual final term against
+the original goal, even if inst updates the current sketch goal. Do not
+accept residual explicit holes hidden from the partial judgment traversal.
+Unknown registry names reject before execution; registered steps after
+closure are skipped.
+
+Split peels only the left conjunct of an exact binary `Name("&&", 0)`
+refinement, not the original target. By_cases uses the first Boolean
+concrete hypothesis that passes whole-sketch QTT, creates then/else holes
+in that source allocation order and processes the lexically earlier
+`_else` before `_then`. Inst uses the actual ordered concrete base universe
+and native kind compatibility/substitution, drops the focal annotation
+before applying the type, and changes the sketch goal only for the same
+source type. It may still fail the original final proof, as in the source.
+Constructor introduces a dependent arrow with a fresh lexical variable,
+or searches the actual ordered grammar component library.
+
+The component library resolves nearest bindings, including logical
+shadowing of runtime declarations; excludes typeclass dictionaries and
+source excluded names; creates actual type/refinement applications,
+prefers matching exact goal arguments (including refinements) over the
+concrete type universe, and opens unconstrained abstract predicates with
+implicit Horn holes, not assumed facts. Retained result predicates are
+found by identity and argument position and re-elaborated through the
+native lifted logical scope, including operator type application;
+unavailable elaboration or registry evidence remains an error. On shape
+selection, strip refinements and existential/refinement wrappers, compare
+appropriate alpha structure (not a proof), search the primary return-base
+bucket before the non-base bucket, and bind dependent later arguments
+lexically with the declared multiplicity. Candidate shape alone never
+proves a goal.
+
+Reuse search components only in the same live lexical context and
+canonicalized parameterized base goal, matching source identity/weak
+lifetime semantics within a proof engine. A snapshot of a context keeps
+identity; adding a binding does not. This preserves reuse of generated
+implicit predicates across multiple constructor steps in the same source
+context (fresh independent predicates would alter the proof/search).
+The cache contains neither solver verdicts nor trusted facts; final proof
+checking is always required. Bound work/caches explicitly; unsupported
+or resource-limited paths cannot become success. The typed model-backed
+`choose_literal` tactic, general search backends and complete compiler
+linking remain unfinished. No Python runtime is used by this engine.

@@ -41,6 +41,8 @@ enum Data {
         rforalls: Vec<(Name, Type)>,
         #[serde(default)]
         linear: bool,
+        #[serde(default)]
+        is_typeclass: bool,
     },
 }
 impl Entry {
@@ -60,6 +62,7 @@ impl Entry {
                 arg_kinds,
                 rforalls,
                 linear,
+                is_typeclass,
             } => BinderData::TypeConstructor {
                 args: args.into_iter().map(SharedName::new).collect(),
                 arg_kinds,
@@ -68,7 +71,7 @@ impl Entry {
                     .map(|(n, t)| (SharedName::new(n), t))
                     .collect(),
                 linear,
-                is_typeclass: false,
+                is_typeclass,
             },
         };
         Binder::new(SharedName::new(self.name), data)

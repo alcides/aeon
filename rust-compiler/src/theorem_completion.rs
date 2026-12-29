@@ -23,6 +23,12 @@ use crate::{
     well_formed::wellformed,
 };
 use std::collections::{HashMap, HashSet};
+#[path = "tactic_state.rs"]
+mod tactic_state;
+pub use tactic_state::{
+    TacticSketch, collect_tactic_judgments, rewrite_focal, tactic_feasible, tactic_step,
+    tactic_step_with_validator,
+};
 
 #[derive(Debug)]
 pub enum ProofError {
@@ -195,6 +201,8 @@ struct Proofs<'a> {
     registry: &'a ConstructorRegistry,
     timeout_ms: u32,
     work: usize,
+    sketch_check: Option<&'a dyn Fn(&Term) -> bool>,
+    component_cache: Vec<tactic_state::ComponentCache>,
 }
 impl Proofs<'_> {
     fn synth(&mut self, ctx: &TypingContext, term: &Term) -> Result<Type> {
@@ -438,16 +446,6 @@ impl Proofs<'_> {
         }
         entailment(ctx, c, self.fresh, self.registry, self.timeout_ms).proved()
     }
-    fn qtt(&self, ctx: &TypingContext, candidate: &Term, goal: &Type) -> bool {
-        let ann = Term::new(
-            TermNode::Annotation {
-                expr: candidate.clone(),
-                ty: goal.clone(),
-            },
-            default_location(),
-        );
-        matches!(check_linearity(&ann, Some(ctx)), Ok(ds) if ds.is_empty())
-    }
     fn validate(&mut self, ctx: &TypingContext, candidate: &Term, goal: &Type) -> bool {
         if !matches!(wellformed(ctx, goal, &Kind::Star, self.fresh), Ok(true)) {
             return false;
@@ -459,58 +457,6 @@ impl Proofs<'_> {
             return false;
         };
         entailment(ctx, c, self.fresh, self.registry, self.timeout_ms).proved()
-    }
-    /// The initial supported tactics close the root hole by bidirectional
-    /// (assumption) or forward-only (apply?) subtyping, in source concrete-variable order. Known other tactics
-    /// explicitly fail as unsupported; unknown names are source rejection.
-    fn explicit(
-        &mut self,
-        ctx: &TypingContext,
-        goal: &Type,
-        steps: &[String],
-    ) -> Result<Option<Term>> {
-        if steps.iter().any(|s| {
-            !matches!(
-                s.as_str(),
-                "assumption"
-                    | "apply?"
-                    | "constructor"
-                    | "inst"
-                    | "choose_literal"
-                    | "by_cases"
-                    | "split"
-            )
-        }) {
-            return Ok(None);
-        }
-        let _root = Name::new("_root", self.fresh.fresh());
-        let Some(step) = steps.first() else {
-            return Ok(None);
-        };
-        if !matches!(step.as_str(), "assumption" | "apply?") {
-            return Err(ProofError::Unsupported(format!(
-                "explicit tactic {step} not yet ported"
-            )));
-        }
-        for (x, xty) in ctx.concrete_vars() {
-            tick(&mut self.work)?;
-            if excluded(x.pretty()) {
-                continue;
-            }
-            if self.fits(ctx, &xty, goal) && (step == "apply?" || self.fits(ctx, goal, &xty)) {
-                let candidate = Term::new(
-                    TermNode::Var { name: x },
-                    Location::Synthesized {
-                        reason: "tactics".into(),
-                    },
-                );
-                if self.qtt(ctx, &candidate, goal) {
-                    // Subsequent script steps are not run once no goals remain.
-                    return Ok(self.validate(ctx, &candidate, goal).then_some(candidate));
-                }
-            }
-        }
-        Ok(None)
     }
 }
 fn excluded(s: &str) -> bool {
@@ -587,6 +533,8 @@ pub fn identify_holes(
         registry,
         timeout_ms,
         work: WORK,
+        sketch_check: None,
+        component_cache: vec![],
     }
     .judgments(ctx, term, expected, &mut result, 0)?;
     Ok(result)
@@ -607,6 +555,8 @@ pub fn run_explicit_tactics(
         registry,
         timeout_ms,
         work: WORK,
+        sketch_check: None,
+        component_cache: vec![],
     }
     .explicit(ctx, expected, steps)
 }
@@ -648,6 +598,8 @@ pub fn complete_theorems(
         registry,
         timeout_ms,
         work: WORK,
+        sketch_check: None,
+        component_cache: vec![],
     };
     let mut unfinished = HashSet::new();
     let mut current = core;
@@ -832,7 +784,7 @@ mod tests {
             run_explicit_tactics(
                 &ctx,
                 &int,
-                &["constructor".into()],
+                &["choose_literal".into()],
                 &mut fresh,
                 &registry,
                 1000

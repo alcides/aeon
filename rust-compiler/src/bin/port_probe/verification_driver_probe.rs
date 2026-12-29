@@ -13,6 +13,12 @@ use aeon_compiler::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 #[derive(Deserialize)]
+pub struct SurroundingSketch {
+    term: Term,
+    target: aeon_compiler::name::Name,
+    entries: Vec<Entry>,
+}
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     ProofHoles {
@@ -27,6 +33,31 @@ pub enum Request {
         expected: Type,
         entries: Vec<Entry>,
         steps: Vec<String>,
+    },
+    TacticJudgments {
+        term: Term,
+        expected: Type,
+        entries: Vec<Entry>,
+        refined: bool,
+    },
+    TacticStep {
+        term: Term,
+        expected: Type,
+        entries: Vec<Entry>,
+        target: aeon_compiler::name::Name,
+        step: String,
+        guard: Option<SurroundingSketch>,
+    },
+    TacticFeasible {
+        term: Term,
+        expected: Type,
+        entries: Vec<Entry>,
+    },
+    TacticRewrite {
+        term: Term,
+        target: aeon_compiler::name::Name,
+        replacement: Option<Term>,
+        expected: Option<Type>,
     },
     Check {
         term: Term,
@@ -65,8 +96,97 @@ pub fn report(report: &CheckedCore) -> Value {
     json!({"stage":"checked_core","accepted":report.accepted(),"diagnostics":diagnostics,"false_parameter_warnings":report.false_parameter_warnings,"decidability_warnings":report.decidability_warnings,"output":"","deferred":[]})
 }
 pub fn run(req: Request) -> Value {
+    use aeon_compiler::theorem_completion::{
+        TacticSketch, collect_tactic_judgments, rewrite_focal, tactic_feasible, tactic_step,
+        tactic_step_with_validator,
+    };
     use aeon_compiler::theorem_completion::{get_holes, identify_holes, run_explicit_tactics};
     match req {
+        Request::TacticJudgments {
+            term,
+            expected,
+            entries,
+            refined,
+        } => {
+            use aeon_compiler::bindings::BinderData;
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            match collect_tactic_judgments(
+                &ctx,
+                &term,
+                &expected,
+                refined,
+                &mut FreshCounter::default(),
+                &ConstructorRegistry::default(),
+                1000,
+            ) {
+                Ok(js) => {
+                    let mut js: Vec<_> = js.into_iter().collect();
+                    js.sort_by(|(a, _), (b, _)| {
+                        a.pretty().cmp(b.pretty()).then_with(|| a.id().cmp(b.id()))
+                    });
+                    json!({"judgments":js.into_iter().map(|(n,j)|json!({"name":n,"expected":j.expected,"concrete":j.context.concrete_vars(),"typevars":j.context.typevars(),"refinements":j.context.scope.entries().iter().filter_map(|b|if let BinderData::Refinement(t)=b.data(){Some((b.name().value(),t))}else{None}).collect::<Vec<_>>(), "reflected":j.context.scope.entries().iter().filter_map(|b|if let BinderData::Reflected{ty,params,body}=b.data(){Some((b.name().value(),ty,params.iter().map(|p|p.value()).collect::<Vec<_>>(),body))}else{None}).collect::<Vec<_>>() })).collect::<Vec<_>>()})
+                }
+                Err(e) => {
+                    json!({"error":match e {aeon_compiler::theorem_completion::ProofError::Unsupported(ref s) if s.contains("unsupported term shape")||s.contains("non-arrow type")=>"AssertionError",_=>"Unsupported"}})
+                }
+            }
+        }
+        Request::TacticStep {
+            term,
+            expected,
+            entries,
+            target,
+            step,
+            guard,
+        } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let mut fresh = FreshCounter::default();
+            let state = TacticSketch {
+                term,
+                goal: expected,
+            };
+            let registry = ConstructorRegistry::default();
+            let result = if let Some(g) = guard {
+                let full_context =
+                    TypingContext::new(g.entries.into_iter().map(Entry::binder).collect());
+                let feasible = |candidate: &Term| match aeon_compiler::core_liquid::substitute_term(
+                    &g.term, candidate, &g.target,
+                ) {
+                    Ok(t) => {
+                        matches!(aeon_compiler::linearity::check_linearity(&t,Some(&full_context)),Ok(ds) if ds.is_empty())
+                    }
+                    Err(_) => false,
+                };
+                tactic_step_with_validator(
+                    &ctx, &state, &target, &step, &mut fresh, &registry, 1000, &feasible,
+                )
+            } else {
+                tactic_step(&ctx, &state, &target, &step, &mut fresh, &registry, 1000)
+            };
+            match result {
+                Ok(s) => json!({"state":s}),
+                Err(e) => json!({"error":format!("{e:?}")}),
+            }
+        }
+        Request::TacticFeasible {
+            term,
+            expected,
+            entries,
+        } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            json!({"feasible":tactic_feasible(&ctx,&TacticSketch{term,goal:expected})})
+        }
+        Request::TacticRewrite {
+            term,
+            target,
+            replacement,
+            expected,
+        } => match rewrite_focal(&term, &target, replacement.as_ref(), expected.as_ref()) {
+            Ok(t) => json!({"term":t}),
+            Err(e) => {
+                json!({"error":match e {aeon_compiler::theorem_completion::ProofError::Unsupported(ref s) if s.contains("unsupported term shape")=>"AssertionError",_=>"Unsupported"}})
+            }
+        },
         Request::ProofHoles { term } => match get_holes(&term) {
             Ok(holes) => json!({"holes": holes}),
             Err(e) => json!({"error":format!("{e:?}")}),

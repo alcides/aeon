@@ -2077,3 +2077,96 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   (52412022712 and 52412022742); the independent Python application
   workflow 52412022707 failed (existing dependency drift).
   Draft migration remains separate; no merge or cutover.
+
+## Checkpoint 32 — partial tactic state, constructor, inst, split and by_cases
+
+- `tactic_state.rs` ports the distinct actual `synthesis/tactics/holes.py`
+  partial judgment and focal edit helpers, `TacticState`, and the
+  full supported explicit-script control flow. Compare every typed
+  scoped judgment with the original, including refined/unrefined mode,
+  lambda dependent substitution, application with an open function vs
+  actual synthesized arrow, condition/branch, Rec value vs body, explicit
+  type/refinement application, repeated hole ID overwrites, ignored metrics,
+  and source unsupported shapes. Unlike theorem identification, partial
+  judgments do not skip every hole-free subtree or reflect completed Rec
+  bindings. Focal edits retain outer annotations, authored positions,
+  Rec companions and metrics, and ignore refinement arguments, as source.
+- Assumption/apply? now operate on any focal hole, preserving general
+  term substitution and inspecting whole-sketch QTT, including source
+  callback seam for an enclosing typed sketch. The six supported tactics
+  recompute actual hole judgments, choose lexicographically by name then
+  numeric ID, and independently check the final candidate against the
+  original target. An unsupported/unresolved or hidden explicit hole
+  cannot establish a completed theorem. The source final validation
+  rejects weakened or unclosed goals even when an intermediate tactic
+  succeeds. No synthesized code is accepted solely on shape matching.
+- Split accepts only exact binary conjunction and changes only the
+  nearest annotation. By_cases creates then/else annotated holes,
+  chooses an actual compatible Boolean value with whole-sketch QTT and
+  follows source focal ordering (_else before _then). Inst uses actual
+  concrete types/order/kinds, source type substitution, stripped focal
+  annotation and current-goal rewrite, not the original final check.
+  Constructor introduces a fresh dependent arrow binder or uses the
+  actual component-producing search over the scoped component library.
+- `tactic_components.rs` ports source term/logical grammar scopes,
+  class dictionary exclusion, concrete and in-scope type-variable
+  instantiation, actual goal-driven exact refined type argument matching,
+  type/refinement polymorphic applications, implicit _pred for
+  unconstrained relation and actual retained predicate position/identity
+  match. Build explicit retained relation arguments via native lifting,
+  elaboration and lowering of the source logical context, including
+  arithmetic type applications. Source prelude exclusions remain intact.
+  Strip type shape only for production selection; primary return-base
+  bucket before wildcard, source grammar order, bind dependent sibling
+  argument witnesses via lexical Rec with original multiplicity and
+  dependent substitution. Any unavailable class-specific evidence in the
+  retained-predicate elaboration remains an error, not an accepted proof.
+- Weak lexical context identity, distinct on extension and shared by
+  snapshots, supports the component library's source identity cache
+  within each proof engine. Canonicalize base goal types and predicate
+  variables in source order without a solver/cache of verification
+  results. A real multiple-constructor script initially found an exact
+  source divergence: Python reuses the same generated implicit predicate
+  identity twice, while rebuilding the Rust library generated distinct
+  names. The verified native cache now reproduces source reuse, without
+  aliasing an extended lexical scope. Cache keys are structurally
+  canonical native types rather than Python repr strings, never used
+  as a proof or trust key.
+- **127 new differential requests** (114 direct and 13 connected),
+  including exact typed partial-state, rewrite, QTT, and candidate ASTs
+  from source. Direct tests include erased hypothesis/function/condition
+  avoidance, actual branch use and external enclosing sketch duplicate
+  budget rejection, arrow introduction, multi-argument and dependent
+  constructor with lexical _arg, type/refinement polymorphism, retained
+  explicit arithmetic/true predicates versus implicit predicate
+  arguments (including complete checked candidates with either retained or
+  implicit relation, and an unclosed negative), exact refined type-argument matching, nearest-binding
+  and class-dictionary exclusions, inst/focal annotation behavior,
+  split and failed final validation, _else before _then with different
+  branch tactics, and repeated native component cache predicate identity.
+  Genuine surface theorem scripts exercise constructor/assumption,
+  by_cases with both branches, split and final false conjunction rejection,
+  unsolved and inapplicable tactics, tactics nested in have, linear and
+  erased parameters. Original frozen theorem/tactic/QTT suite passed
+  **65 tests**. Source Python production untouched. Native unit tests
+  include canonicalized goal names vs distinct contracts, component
+  identity scoped to context, partial linear/erased hypothesis and
+  distinct focal annotation rewrite.
+- The one remaining explicit tactic is model-backed `choose_literal`
+  (explicit unsupported when reached). Next: actual typed SMT model
+  query/extraction, including joint/dependent witnesses and Float
+  conversion/rechecking, then actual module linking, standalone check
+  driver and general search/runtime/backend interfaces. Still a draft,
+  no cutover or merger. No Python delegation from Rust.
+- Final verification: **63,826 aggregate requests, zero mismatches**
+  (6m9.971s), including all 127 new comparisons. Earlier independent
+  focused PATH-absent direct and connected comparisons matched; native
+  all-target/all-feature build, **171 unit tests**, fmt and Clippy
+  -D warnings passed. All three generated-table checks and five native
+  PATH-absent smoke scripts passed (234 connected programs and 171 direct
+  theorem/tactic requests); no dynamic Python or Z3 library linked.
+  Frozen focused Python pytest **65 passed**, all precommit hooks passed.
+  Exact prior checkpoint 31 Rust and Docs workflows succeeded
+  (52419533913 and 52419533896); independent Python application workflow
+  52419533944 failed separately. No production Python changes, merger or
+  default cutover.
