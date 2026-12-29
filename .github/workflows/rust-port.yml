@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   native-and-differential:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +35,10 @@ jobs:
       - run: .venv/bin/python rust-compiler/tools/generate_core_tables.py --check
       - run: .venv/bin/python rust-compiler/tools/generate_surface_tables.py --check
       - run: .venv/bin/python rust-compiler/tools/generate_vc_unicode.py --check
+      - name: Install native LLVM 19 CPU JIT runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libllvm19
       - run: rustup toolchain install 1.101.0 --profile minimal --component clippy --component rustfmt
       - working-directory: rust-compiler
         run: cargo +1.101.0 fmt --all -- --check
@@ -47,6 +51,7 @@ jobs:
         # z3-sys official-release API fetch; job permissions are contents: read.
         env:
           READ_ONLY_GITHUB_TOKEN: ${{ github.token }}
+          AEON_REQUIRE_LLVM: "1"
         run: cargo +1.101.0 test --locked --all-features
       - working-directory: rust-compiler
         # z3-sys official-release API fetch; job permissions are contents: read.
@@ -74,6 +79,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/array_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native scalar expressions and runtime contracts (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/contract_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native real LLVM scalar CPU JIT (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/llvm_cpu_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native whole checked-core smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/verification_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native theorem completion smoke (Python absent from PATH)
@@ -92,6 +99,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/native_run_cli.py --binary rust-compiler/target/debug/aeon-native
       - name: Standalone installed native runtime contract parity (outside checkout)
         run: .venv/bin/python rust-compiler/tests/native_contract_cli.py --binary rust-compiler/target/debug/aeon-native
+      - name: Standalone installed native real LLVM scalar CLI parity (outside checkout)
+        run: .venv/bin/python rust-compiler/tests/native_llvm_cli.py --binary rust-compiler/target/debug/aeon-native
       - name: Native authenticated artifact persistence across processes
         run: .venv/bin/python rust-compiler/tests/native_artifact_cli.py --binary rust-compiler/target/debug/aeon-native
       - run: .venv/bin/python rust-compiler/tests/differential.py --probe rust-compiler/target/debug/aeon-port-probe

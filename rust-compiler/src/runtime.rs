@@ -1,9 +1,10 @@
 //! Pure operational semantics of the core interpreter, without Python eval,
-//! metadata-selected LLVM/GPU implementations or a TTY.
+//! arbitrary host Python or a TTY; selected CPU scalar targets use LLVM.
 //! Generated inductive operations are a narrow, registry-checked native ABI.
 use crate::{
     ast::{CoreValue, DecimalInt, Term, TermNode},
     inductives::ConstructorRegistry,
+    llvm_cpu::CpuProgram,
     multiplicity::Multiplicity,
     name::Name,
     smt_numeric::HostNumber,
@@ -58,6 +59,12 @@ pub enum RuntimeValue {
 #[derive(Clone, Debug)]
 pub enum Callable {
     Contract(ContractClosure),
+    Compiled {
+        program: Rc<CpuProgram>,
+        index: usize,
+        arity: usize,
+        args: Vec<Value>,
+    },
     Closure {
         env: Env,
         parameter: Name,
@@ -84,6 +91,7 @@ pub enum RuntimeError {
     UnsupportedNative(String),
     ResourceLimit,
     ContractViolation(Box<ContractViolation>),
+    BackendRuntime(String),
 }
 impl RuntimeError {
     pub fn category(&self) -> &'static str {
@@ -100,6 +108,7 @@ impl RuntimeError {
             Self::UnsupportedNative(_) => "UnsupportedNative",
             Self::ResourceLimit => "ResourceLimit",
             Self::ContractViolation(_) => "ContractViolationError",
+            Self::BackendRuntime(_) => "LLVMBackendError",
         }
     }
 }
@@ -368,6 +377,7 @@ pub struct Evaluator<'a> {
     math_imported: bool,
     functools_imported: bool,
     contracts: Option<ContractState>,
+    cpu: Option<Rc<CpuProgram>>,
     pub output: String,
     pub trace: Option<Vec<TraceEntry>>,
     trace_stack: Vec<usize>,
@@ -428,10 +438,17 @@ impl<'a> Evaluator<'a> {
             math_imported: false,
             functools_imported: false,
             contracts: None,
+            cpu: None,
             output: String::new(),
             trace: None,
             trace_stack: vec![],
         }
+    }
+    pub(crate) fn enable_cpu(&mut self, program: Rc<CpuProgram>) {
+        self.cpu = Some(program);
+    }
+    pub(crate) fn cpu_calls(&self) -> usize {
+        self.cpu.as_ref().map_or(0, |p| p.calls())
     }
     pub fn enable_trace(&mut self) {
         self.trace = Some(vec![]);
@@ -607,6 +624,34 @@ impl<'a> Evaluator<'a> {
                     body,
                     ..
                 } => {
+                    if let Some((program, index, arity)) = self
+                        .cpu
+                        .as_ref()
+                        .and_then(|p| p.lookup(var_name).map(|(i, a)| (p.clone(), i, a)))
+                    {
+                        let value = if arity == 0 {
+                            program.invoke(index, &[])?
+                        } else {
+                            let closure = val(RuntimeValue::Callable(Callable::Compiled {
+                                program,
+                                index,
+                                arity,
+                                args: vec![],
+                            }));
+                            self.wrap_rec_contract(closure, var_type, var_name, &t.loc, env, false)?
+                        };
+                        self.check_binding_contract(
+                            &value,
+                            var_type,
+                            var_name,
+                            &t.loc,
+                            env,
+                            depth + 1,
+                        )?;
+                        env = self.child(env, var_name.clone(), value)?;
+                        t = body;
+                        continue;
+                    }
                     let v = if let Abstraction { var_name: p, body } = &*peel(var_value).node {
                         let closure = Self::closure(
                             env,
@@ -684,6 +729,25 @@ impl<'a> Evaluator<'a> {
         match fun {
             Callable::Contract(contract) => {
                 self.apply_contract(f.clone(), contract, a, caller, depth)
+            }
+
+            Callable::Compiled {
+                program,
+                index,
+                arity,
+                args,
+            } => {
+                let mut args = args.clone();
+                args.push(a);
+                if args.len() < *arity {
+                    return Ok(val(RuntimeValue::Callable(Callable::Compiled {
+                        program: program.clone(),
+                        index: *index,
+                        arity: *arity,
+                        args,
+                    })));
+                }
+                program.invoke(*index, &args)
             }
             Callable::Closure {
                 env,

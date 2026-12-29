@@ -2732,3 +2732,61 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   52460811257 had 33 failures (cvc5/sklearn API drift and one source
   TDSyn search-budget exhaustion; see stage 37). No source Python
   production change, default switch or merge.
+
+### 39. Actual scalar LLVM CPU machine-code backend
+
+- **Native boundary:** `llvm_cpu.rs` generates verified typed IR only from
+  checked scalar terms; `llvm_cpu/engine.rs` loads LLVM 19.1's C API on
+  Linux x86_64 and invokes MCJIT through fixed scalar slot trampolines.
+  Module verification, compiled address resolution and machine-code
+  invocation are real; the interpreter does not implement compiled calls.
+  The native probe records actual engine invocation counts, independently
+  compared to the frozen Python llvmlite backend's actual engine.
+  No Python runtime is required for native execution; LLVM is a new
+  optional **system shared-library** dependency only when selected.
+  The LLVM C API ownership and ABI follow the
+  [LLVM 19.1.7 API headers](https://github.com/llvm/llvm-project/tree/llvmorg-19.1.7/llvm/include/llvm-c);
+  the reference uses LLVM 22.1.0, so version-specific optimizer
+  equivalence beyond the stated cases is not assumed.
+- **Semantics:** concrete scalar signatures, constant getters, let/if,
+  direct calls, ordinary recursion, curried host calls and selected
+  linked imports. i32/i64 integer and f32/f64 floating ABI slots,
+  i64 arithmetic intermediates, i1 Bool, casts at argument/result/phi
+  boundaries, signed floor division and divisor-signed remainder.
+  Compiled argument contract violations retain caller blame and perform
+  zero machine calls. Actual native resource guards cover division by
+  zero, signed minimum/-1, call depth/fuel and bounded IR construction.
+  No arbitrary native source or host provider is inferred; unsupported
+  selected targets refuse without falling back. No unsound unbounded
+  mathematical refinement facts are emitted as machine-width attributes
+  or assumes; port those separately with overflow-aware proofs.
+- **Prior CI:** Exact checkpoint 38 Rust CI 52471369878 and Docs
+  52471369882 succeeded. Independent Python application run 52471369850
+  completed with 32 failures / 7,551 passed / 302 skipped, all observed
+  failures from cvc5 API incompatibility (31) or sklearn removed
+  `PassiveAggressiveClassifier` (1); optional RL_MCTS had one cvc5
+  failure and 42 passed. No source production changes in this checkpoint.
+  Remaining LLVM work includes full array/vector/ADT/higher-order lowering,
+  safe optimization hints, GPU and broader native providers; synthesis,
+  LSP, packaging and end-to-end product parity continue separately.
+- **Validation:** 65,192 aggregate independent differential requests,
+  zero mismatches; 79 new real checked scalar LLVM comparisons
+  (LLVM 19.1.7 vs source 22.1.0), including actual engine calls,
+  i32/f32 width distinctions, signed division/remainder, recursion,
+  selected and linked calls, constant getters, partial application, and
+  caller blame before execution. **201 Rust tests** with LLVM required;
+  all-target/all-feature build, fmt and Clippy -D warnings passed.
+  All ten existing PATH-absent smokes and three generation checks passed.
+  Installed machine-code CLI: 19 exact successes, one real contract
+  violation, three unsupported-feature gates, three native resource
+  guards, three missing-library/control gates. Installed normal CLI:
+  53 native/52 source invocations (45 exact, one runtime exception class,
+  five guards, two cache cases). Check CLI 43 file invocations (30 exact,
+  three binder-only normalized, three assertion-message cases).
+  Runtime contract CLI 40 native/40 source; artifact CLI 46 native/14
+  independent source comparisons. All zero mismatches under their
+  stated contracts. Frozen reference LLVM end-to-end, optimization
+  safety, decorators and runtime contracts: **65 passed**, six
+  warnings in 22.40s. Neither native executable directly links Python
+  or Z3; selected scalar LLVM executes through the separately installed
+  LLVM library. No default switch or merge.

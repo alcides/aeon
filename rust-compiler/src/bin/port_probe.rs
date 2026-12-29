@@ -49,6 +49,8 @@ mod vc_display_probe;
 #[path = "port_probe/smt_prepare_probe.rs"]
 mod smt_prepare_probe;
 
+#[path = "port_probe/llvm_cpu_probe.rs"]
+mod llvm_cpu_probe;
 #[path = "port_probe/refinement_exec_probe.rs"]
 mod refinement_exec_probe;
 #[path = "port_probe/runtime_probe.rs"]
@@ -106,6 +108,9 @@ enum Request {
     },
     Runtime {
         request: runtime_probe::Request,
+    },
+    LlvmCpu {
+        request: llvm_cpu_probe::Request,
     },
     SmtPrepare {
         request: smt_prepare_probe::Request,
@@ -286,6 +291,7 @@ fn execute(request: Request) -> Result<Value, String> {
         Request::Ownership { request } => ownership_probe::run(request)?,
         Request::RefinementExec { request } => refinement_exec_probe::run(request),
         Request::Runtime { request } => runtime_probe::run(request),
+        Request::LlvmCpu { request } => llvm_cpu_probe::run(request),
         Request::SmtPrepare { request } => smt_prepare_probe::run(request),
         Request::Subtyping { request } => subtyping_probe::run(request),
         Request::CoreTyping { request } => core_typing_probe::run(request),

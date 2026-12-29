@@ -1923,3 +1923,52 @@ check CLI 43 file invocations and cache CLI 46 native/14 source
 comparisons, all passed under their respective stated parity and gate
 contracts. Neither executable dynamically links Python or Z3.
 No general foreign host, LLVM/GPU, synthesis or full product parity claim.
+
+## Stage 39: actual native scalar LLVM CPU execution
+
+The explicit LLVM CPU selection now lowers a bounded subset of checked
+scalar core definitions to typed LLVM IR, verifies the module and executes
+machine code with LLVM MCJIT. This is not an interpreter with an LLVM label:
+the native engine resolves compiled trampoline addresses, and direct probe
+comparisons record the actual compiled call count. The Linux x86_64 engine
+uses the LLVM 19.1 C API from a system shared library (or an explicitly
+selected absolute `AEON_NATIVE_LLVM_LIBRARY` path); the frozen independent
+Python oracle uses llvmlite LLVM 22.1.0. Ordinary native execution and
+`--check` do not load LLVM. Missing/incompatible LLVM or unsupported
+compiled shapes fail explicitly, without interpreter fallback.
+
+Concrete scalar signatures, constant getters, curried host calls,
+selected scalar calls, ordinary recursion, let/if, integer and floating
+operations use native code. `Int`/`Long` have i32/i64 ABI slots,
+`Float`/`Double` f32/f64 and `Bool` i1; integer arithmetic uses i64
+intermediates, with narrowing at source ABI and control-flow boundaries.
+Signed floor division and divisor-signed modulo preserve source behavior
+for defined operations. Runtime contract wrappers still check host
+boundaries before entering machine code. Zero and signed minimum/-1
+division, call depth, fuel and lowering limits fail explicitly rather than
+invoking undefined operations or unbounded recursion. No mathematical
+refinement fact is emitted as a machine-level attribute or assume at
+this stage. Machine-width wraparound is tested against the source LLVM
+backend, rather than the unbounded interpreter.
+
+Pointers/arrays, vectors, ADTs, higher-order compiled arguments,
+mutual recursion, erased targets, arbitrary foreign calls, GPU, and
+machine-safe optimization hints still require separate implementation.
+Resource limits are deliberate conservative refusals, not general source
+parity claims. LLVM portability outside the tested Linux x86_64/19.1
+configuration is not claimed.
+
+Validation: **65,192 aggregate differential requests, zero mismatches**
+(including 79 new actual source LLVM machine-code comparisons); 201
+native Rust tests passed with LLVM required, 65 focused frozen source
+LLVM/contract tests passed. Installed scalar LLVM CLI: 19 exact successes,
+one real contract violation, three unsupported-feature controls, three
+resource guards, and three missing-library controls; no mismatches in
+their stated comparison/gate contract. Existing installed normal CLI:
+53 native/52 independent source invocations (45 exact, one runtime
+exception class, five guard cases, two cache cases); check CLI: 43 file
+invocations; runtime contracts: 40 native/40 source invocations;
+artifact cache: 46 native/14 source comparisons. All passed. Build, fmt,
+Clippy, all ten existing PATH-absent smoke scripts and three generated table
+checks passed. Neither native executable directly links Python or Z3;
+the selected LLVM CPU path loads the separately installed LLVM library.

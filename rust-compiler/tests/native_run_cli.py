@@ -83,6 +83,12 @@ def main(u:Int):Unit:=let p:=print (even 7) in print (odd 7);
         ("local-native", 'def pass(x:Int):Int:=native "x"; def main(u:Int):Unit:=print (pass 7);', (), "7\n"),
         ("scalar-native", 'def main(u:Int):Unit:=print (native "1+2" : Int);', (), "3\n"),
         (
+            "llvm-actual",
+            "@llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 2147483647);",
+            (),
+            "-2147483648\n",
+        ),
+        (
             "backend-disabled",
             "@llvm(llvm:=false)\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f u);",
             (),
@@ -260,15 +266,6 @@ def verify(binary, native_only=False):
                 (0, "", ""),
             ),
             ("synthetic-main", "def f(x:Int):Int:=x+1;", (), "open holes: main", "", ("--check",), (0, "", "")),
-            (
-                "llvm",
-                "@llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f u);",
-                (),
-                "selected LLVM/GPU backend for f",
-                "",
-                ("--check",),
-                (0, "", ""),
-            ),
             (
                 "gpu",
                 "@gpu\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f u);",

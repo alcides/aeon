@@ -60,6 +60,7 @@ pub mod surface_pretty;
 
 pub mod decorators;
 pub mod execution;
+pub mod llvm_cpu;
 
 pub mod preconditions;
 pub mod provider_hoist;

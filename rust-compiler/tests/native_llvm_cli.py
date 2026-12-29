@@ -1,0 +1,227 @@
+"""Actual installed scalar CPU LLVM backend and no-fallback controls.
+
+Positive width/rounding cases differ from ordinary interpretation and
+the direct probe independently witnesses actual LLVM machine-code calls.
+Never execute unsafe source JIT division/recursion controls; only
+source --check is compared for these explicitly bounded native guards.
+"""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from native_check_cli import alpha_diagnostic
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def cases():
+    return [
+        ("add", "@llvm\ndef add(x:Int)(y:Int):Int:=x+y; def main(u:Int):Unit:=print (add 5 7);", "12\n"),
+        ("wrap", "@llvm\ndef inc(x:Int):Int:=x+1; def main(u:Int):Unit:=print (inc 2147483647);", "-2147483648\n"),
+        ("abi", "@llvm\ndef identity(x:Int):Int:=x; def main(u:Int):Unit:=print (identity 4294967297);", "1\n"),
+        ("large-literal", "@llvm\ndef f(x:Int):Int:=2147483648; def main(u:Int):Unit:=print (f 1);", "-2147483648\n"),
+        (
+            "wide",
+            "@llvm\ndef half(x:Int):Int:=let t:=x+1 in t/2; def main(u:Int):Unit:=print (half 2147483647);",
+            "1073741824\n",
+        ),
+        (
+            "phi-wrap",
+            "@llvm\ndef half(x:Int):Int:=let t:=if x>0 then x+1 else 0 in t/2; def main(u:Int):Unit:=print (half 2147483647);",
+            "-1073741824\n",
+        ),
+        (
+            "floor",
+            "@llvm\ndef div(x:Int)(y:{v:Int | v!=0}):Int:=x/y; def main(u:Int):Unit:=let p:=print (div (0-7) 3) in print (div 7 (0-3));",
+            "-3\n-3\n",
+        ),
+        (
+            "mod",
+            "@llvm\ndef mod(x:Int)(y:{v:Int | v!=0}):Int:=x%y; def main(u:Int):Unit:=let p:=print (mod (0-7) 3) in print (mod 7 (0-3));",
+            "2\n-2\n",
+        ),
+        (
+            "bool",
+            "@llvm\ndef negative(x:Int):Bool:=x<0; def main(u:Int):Unit:=let p:=print (negative (0-1)) in print (negative 3);",
+            "True\nFalse\n",
+        ),
+        ("bool-not", "@llvm\ndef neg(b:Bool):Bool:=!b; def main(u:Int):Unit:=print (neg true);", "False\n"),
+        (
+            "float",
+            "@llvm\ndef inc(x:Float):Float:=x + 0.1; def main(u:Int):Unit:=print (inc 0.2);",
+            "0.30000001192092896\n",
+        ),
+        (
+            "float-compare",
+            "@llvm\ndef smaller(x:Float)(y:Float):Bool:=x < y; def main(u:Int):Unit:=print (smaller 0.1 0.2);",
+            "True\n",
+        ),
+        ("constant", "@llvm\ndef result:Int:=42; def main(u:Int):Unit:=print result;", "42\n"),
+        (
+            "call",
+            "@llvm\ndef f(x:Int):Int:=x+1; @llvm\ndef g(x:Int):Int:=f (x*2); def main(u:Int):Unit:=print (g 10);",
+            "21\n",
+        ),
+        (
+            "recursive",
+            "@llvm\ndef sum(n:{v:Int | v>=0}):Int:=if n=0 then 0 else n+(sum (n-1)); def main(u:Int):Unit:=print (sum 10);",
+            "55\n",
+        ),
+        (
+            "partial",
+            "@llvm\ndef add(x:Int)(y:Int):Int:=x+y; def main(u:Int):Unit:=let f:=add 30 in print (f 12);",
+            "42\n",
+        ),
+        (
+            "call-width",
+            "@llvm\ndef id(x:Int):Int:=x; @llvm\ndef f(x:Int):Int:=id (x+1)/2; def main(u:Int):Unit:=print (f 2147483647);",
+            "-1073741824\n",
+        ),
+        ("import", "import Counter; def main(u:Int):Unit:=print (Counter.inc 41);", "42\n"),
+        (
+            "fold-output",
+            "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
+            "7\n8\n",
+        ),
+    ]
+
+
+def verify(binary, native_only=False):
+    with tempfile.TemporaryDirectory(prefix="aeon-native-llvm-installed-") as root:
+        base = Path(root)
+        executable = base / "prefix/bin/aeon-native"
+        executable.parent.mkdir(parents=True)
+        shutil.copy2(binary, executable)
+        shutil.copytree(
+            REPO / "aeon/libraries",
+            base / "prefix/share/aeon/libraries",
+            ignore=shutil.ignore_patterns("*.aec", "__pycache__"),
+        )
+        project = base / "project"
+        project.mkdir()
+        (project / "Counter.ae").write_text("@llvm\ndef inc(n:Int):Int:=n+1;")
+        common = dict(os.environ)
+        common.pop("AEONPATH", None)
+        common.pop("AEON_NATIVE_LIBRARIES", None)
+        native_env = {**common, "PATH": "/nonexistent"}
+
+        def run(path, flags=(), source=False, unavailable=False):
+            env = common if source else native_env
+            if unavailable:
+                env = {**env, "AEON_NATIVE_LLVM_LIBRARY": str(base / "absent/libLLVM.so")}
+            cmd = [sys.executable, "-m", "aeon"] if source else [str(executable)]
+            proc = subprocess.run(
+                [*cmd, str(path), *flags], cwd=project, env=env, capture_output=True, encoding="utf-8", timeout=120
+            )
+            return proc.returncode, proc.stdout, proc.stderr
+
+        def file(name, src):
+            path = project / f"{name}.ae"
+            path.write_text(src)
+            return path
+
+        counts = {"exact": 0, "contract": 0, "unsupported": 0, "resource_guard": 0, "library_guard": 0}
+        for name, src, out in cases():
+            p = file(name, src)
+            actual = run(p)
+            assert actual == (0, out, ""), (name, actual)
+            if not native_only:
+                ref = run(p, source=True)
+                assert actual == ref, (name, actual, ref)
+            counts["exact"] += 1
+            print("LLVM exact:", name, flush=True)
+
+        # Real caller blame before the first compiled symbol invocation.
+        p = file(
+            "contract",
+            '@llvm\ndef positive(x:{v:Int | v>0}):Int:=x; def main(u:Int):Unit:=print (positive (native "-1"));',
+        )
+        actual = run(p, ("--runtime-verification",))
+        assert actual[0] == 16 and "Contract violation (blame: caller): binding 'positive'" in actual[1], actual
+        if not native_only:
+            ref = run(p, ("--runtime-verification",), source=True)
+            assert (actual[0], alpha_diagnostic(actual[1]), actual[2]) == (ref[0], alpha_diagnostic(ref[1]), ref[2]), (
+                actual,
+                ref,
+            )
+        counts["contract"] += 1
+
+        # No LLVM library / no interpreter fallback. Ordinary interpreter and
+        # --check do not load LLVM even if a configured path is unavailable.
+        p = project / "wrap.ae"
+        actual = run(p, unavailable=True)
+        assert (
+            actual[:2] == (16, "")
+            and "LLVM 19 shared library not found" in actual[2]
+            and "no interpreter fallback" in actual[2]
+        ), actual
+        assert run(p, ("--check",), unavailable=True) == (0, "", "")
+        ordinary = file("ordinary", "def inc(x:Int):Int:=x+1; def main(u:Int):Unit:=print (inc 2147483647);")
+        assert run(ordinary, unavailable=True) == (0, "2147483648\n", "")
+        counts["library_guard"] += 3
+
+        for name, src in [
+            (
+                "unsupported-array",
+                "import Array; @llvm\ndef f(borrow arr:(Array Int)):Int:=Array.length arr; def main(u:Int):Int:=0;",
+            ),
+            ("unsupported-foreign", '@llvm\ndef f(x:Int):Int:=native "x+1"; def main(u:Int):Int:=f u;'),
+            ("unsupported-gpu", "@gpu\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f u);"),
+        ]:
+            p = file(name, src)
+            actual = run(p)
+            assert actual[:2] == (16, "") and "no interpreter fallback" in actual[2], (name, actual)
+            assert run(p, ("--check",)) == (0, "", ""), name
+            if not native_only:
+                assert run(p, ("--check",), source=True) == (0, "", ""), name
+            counts["unsupported"] += 1
+
+        # The checked source permits trusted native values and deep
+        # verified recursion. Source is only checked for these guard cases.
+        # The generated machine code uses real guards for the dangerous
+        # divisor / depth and returns explicit failure, not fake execution.
+        for name, src, code, category, out in [
+            (
+                "division-zero",
+                '@llvm\ndef safe(x:{v:Int | v!=0}):Int:=10/x; def main(u:Int):Unit:=let p:=print 9 in print (safe (native "0"));',
+                1,
+                "ZeroDivisionError",
+                "9\n",
+            ),
+            (
+                "division-overflow",
+                "@llvm\ndef f(x:Int):Int:=let t:=x*x in let z:=t*(0-2) in z/(0-1); def main(u:Int):Unit:=print (f (0-2147483648));",
+                1,
+                "OverflowError",
+                "",
+            ),
+            (
+                "recursion-limit",
+                "@llvm\ndef deep(n:{v:Int | v>=0}):Int:=if n=0 then 0 else deep (n-1); def main(u:Int):Unit:=print (deep 1000);",
+                16,
+                "ResourceLimit",
+                "",
+            ),
+        ]:
+            p = file(name, src)
+            actual = run(p)
+            assert actual[:2] == (code, out) and category in actual[2], (name, actual)
+            assert run(p, ("--check",)) == (0, "", ""), name
+            if not native_only:
+                assert run(p, ("--check",), source=True) == (0, "", ""), name
+            counts["resource_guard"] += 1
+
+        print(f"Native installed LLVM scalar CLI: {counts}; zero mismatches in stated comparison/gate contract")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--binary", required=True, type=Path)
+    p.add_argument("--native-only", action="store_true")
+    args = p.parse_args()
+    verify(args.binary, args.native_only)

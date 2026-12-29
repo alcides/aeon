@@ -5,6 +5,7 @@ use crate::{
     ast::{Literal, Term, TermNode},
     compilation::{CompiledUnit, LinkedProgram},
     decorators::Metadata,
+    llvm_cpu::CpuProgram,
     name::Name,
     runtime::{Evaluator, RuntimeError, RuntimeValue},
 };
@@ -84,6 +85,7 @@ pub fn discover_backends(core: &Term, metadata: &Metadata) -> Vec<BackendTarget>
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreparationError {
     Backend(Vec<BackendTarget>),
+    Cpu(String),
     OpenHoles(Vec<Name>),
     Unverified,
 }
@@ -93,10 +95,14 @@ pub struct NativeExecution {
     pub output: String,
     /// The CLI discards the value on success. Embedders may inspect it.
     pub result: Result<Rc<RuntimeValue>, RuntimeError>,
+    /// Real selected native LLVM engine, if any.
+    pub llvm_version: Option<String>,
+    /// Actual host-boundary trampoline invocations, not evaluator calls.
+    pub llvm_calls: usize,
 }
 
 /// Source prepare_execution precedes has_synth/run. For this migration
-/// stage, explicitly defer active LLVM/GPU backends.
+/// stage, explicitly defer active GPU and unsupported CPU forms.
 /// Do not reinterpret a failed check, hole, or unsupported stage as a
 /// successful execution. Constructors use the exact compiled registry.
 pub fn execute(
@@ -105,7 +111,7 @@ pub fn execute(
     runtime_contracts: bool,
 ) -> Result<NativeExecution, PreparationError> {
     let targets = discover_backends(&program.core, &program.metadata);
-    if !targets.is_empty() {
+    if targets.iter().any(|t| !t.cpu || t.gpu.is_some()) {
         return Err(PreparationError::Backend(targets));
     }
     if !unit.remaining_holes.is_empty() {
@@ -115,12 +121,23 @@ pub fn execute(
         return Err(PreparationError::Unverified);
     }
     let mut evaluator = Evaluator::new(&unit.registry);
+    let llvm_version = if targets.is_empty() {
+        None
+    } else {
+        let program =
+            Rc::new(CpuProgram::prepare(&program.core, &targets).map_err(PreparationError::Cpu)?);
+        let version = program.version().to_owned();
+        evaluator.enable_cpu(program);
+        Some(version)
+    };
     if runtime_contracts {
         evaluator.enable_contracts(&program.context);
     }
     let result = evaluator.evaluate(&program.core);
     Ok(NativeExecution {
         result,
+        llvm_version,
+        llvm_calls: evaluator.cpu_calls(),
         output: evaluator.output,
     })
 }

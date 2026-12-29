@@ -19,7 +19,7 @@ pub struct Request {
     #[serde(default)]
     contracts: Option<Vec<Name>>,
 }
-fn wire(v: &RuntimeValue) -> Value {
+pub(super) fn wire(v: &RuntimeValue) -> Value {
     if let Some(s) = v.scalar() {
         return json!(s);
     }
