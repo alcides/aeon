@@ -78,4 +78,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/tactic_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native typed literal model smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/literal_model_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native recursive source-unit and linker smoke (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/compilation_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Standalone installed native check-mode parity (outside checkout)
+        run: .venv/bin/python rust-compiler/tests/native_check_cli.py --binary rust-compiler/target/debug/aeon-native
       - run: .venv/bin/python rust-compiler/tests/differential.py --probe rust-compiler/target/debug/aeon-port-probe

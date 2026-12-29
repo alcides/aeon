@@ -21,7 +21,7 @@ use crate::{
 };
 use serde::Serialize;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "category", rename_all = "snake_case")]
 pub enum Diagnostic {
     Core {

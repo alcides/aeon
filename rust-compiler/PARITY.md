@@ -1536,3 +1536,103 @@ root of two is not an exact real solution). General type-directed
 worklist expansion, incremental search cache, candidate evaluation,
 all search backends, actual recursive compilation/link/artifacts,
 standalone CLI and backend/public interfaces remain unfinished.
+
+## Source modules, linked core and installed native check mode (checkpoint 34)
+
+The production `CompilationSession` entry reads real UTF-8 .ae files
+(or explicit editor overlays) through `SourceSession`. The module
+identity is the canonical source path, explicit dotted module name and
+SHA-256 of the actual source text. Resolve all direct import paths before
+compiling any, collect the dependency dictionary in the source LIFO
+order, and report dependency failures in direct import declaration
+order. Local datatype opens are not file imports. A missing, cyclic,
+resource-limited or rejected import cannot provide a fabricated interface.
+Native cycle/size limits are explicit, not unbounded source recursion.
+
+Each real dependency is independently parsed, its actual bound local
+inductive/class/instance declarations are recorded, and its source
+compilation proceeds through the existing preparation, desugar,
+binding, elaboration, refinement-call precheck, allowed closed refinement
+folding, second lower/bind, mutual companions and theorem completion.
+Capture sugar export types from the real bound **pre-elaboration** SRec
+spine; do not reconstruct them from erased core types. Main source
+desugaring already inlines real dependency bodies: never graft them a
+second time. Ordinary library units are source-compiled but their core
+bodies remain unchecked until linked into a main. Open holes in a
+library are rejected; open main/check-only user holes are permitted as
+in the source, not a proof of an executable closed program.
+
+Export the actual internal Rec binder, actual core type and captured
+sugar type, with ordered first-position/last-value mappings. Apply source
+member aliases (canonical constructor and measure name, no silently
+chosen conflicting alias), private/explicit export filters and reexports,
+and export actual uninterpreted signatures separately after filtering,
+as the source does. Preserve source module-qualified mapping and local
+constructor maps. Dependency interface data comes from native source
+units, not external test manifests. A valid in-memory cache entry has
+the same canonical source identity, actual source hash, and current
+transitive dependency resolution paths and hashes; cached dependencies
+must also correspond to those identities. Reuse an unchanged unit;
+invalidate on changed source/overlay/resolution path/hash. Restore only
+registry entries from actual local imported declarations. Clear the
+parsed-source cache on public compilation entry so an editor change does
+not inline a stale AST. No Python .aec deserialization or disk artifact
+persistence yet.
+
+Link dependency spines in actual provider-before-consumer DFS order,
+without duplicating a shared dependency. Graft only the terminal Rec
+body, preserving source locations, values, metrics, quantities and
+companions. For explicit separate-unit linking, reconcile free runtime
+Var names against the final spine by base spelling only when not
+lexically bound; preserve source wrapper location behavior and do not
+rewrite type/refinement/metric/companion metadata. Merge actual contexts
+by first equal binder (not first name), retain shared binder handles
+with a fresh list and filter local duplicates by exact exported name.
+Source metadata merge retains last values, not mutable input
+containers. An imported declaration is never a proof or a trust token.
+**Explicit conservative difference:** for theorem-bearing libraries the
+source skips exported dependency Rec bodies by marking names trusted,
+even if those ordinary library bodies have not been independently
+typechecked. The native linker does not grant that trust. It checks
+actual linked dependency bodies before treating the theorem library as
+checked. An invalid provider can cause an earlier native rejection;
+one concrete source-accepted bad-provider/theorem pair is characterized
+separately, not hidden within the matching-case count. Main programs
+verify actual inlined bodies, including ordinary libraries.
+
+For actual complete file checking, use the staged standalone
+`aeon-native --check` binary. Its real module compiler invokes the
+authoritative native checker and, only after successful core checking,
+false-parameter and decidability scans; strict mode adds errors as a
+driver policy while keeping source-unit exports. No ordinary
+execution, general synthesis or LLVM initialization is performed in
+check-only; genuine compile-time theorem tactics and supported closed
+refinement folding still run. Foreign or unavailable core decorator
+execution is explicitly deferred rather than reported as success.
+Math/functools providers now have explicit native module identities;
+the four actual Math top-level constants use real IEEE binary64 values
+from Rust, and supported bare ASCII non-keyword lexical native
+expressions recover an actual lexical value. The module import state
+is evaluator-local (rather than source process-global Python imports),
+lexical shadowing is respected, use without the actual provider is not
+silently evaluated, and arbitrary Python snippets and unported
+provider operations remain unsupported. This is not the complete
+Math/Array foreign runtime or a stochastic execution backend.
+
+`aeon-native` is separate from the authoritative `aeon` CLI during
+migration. It supports a real .ae file, `--check`, `--no-main/-n` and
+`--strict-decidable`, including `AEONPATH`; other modes/flags are
+explicitly rejected. The staged install consists of the binary in
+`PREFIX/bin/aeon-native` with actual .ae library resources in
+`PREFIX/share/aeon/libraries` (or an explicit
+`AEON_NATIVE_LIBRARIES` resource directory, not Python). The native
+executable is tested outside checkout with Python absent from PATH.
+Success, warnings, syntax, strict policy, source paths and error
+exit classes are compared against actual source processes. Failure
+headers and exact source spans are compared; complete detailed core
+VC/excerpt/counterexample display remains pending. Installed library
+search paths must name the real installed resources, not the reference
+checkout. Cross-unit compile-time output accumulation, core decorators,
+deterministic solver resource limits, runtime/codegen, synthesis
+backends, artifact persistence and the rest of the public interface
+remain unfinished. This is not a full native compiler cutover.

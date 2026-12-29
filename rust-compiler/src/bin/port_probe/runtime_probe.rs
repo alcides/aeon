@@ -23,6 +23,9 @@ fn wire(v: &RuntimeValue) -> Value {
         RuntimeValue::Tuple(items) => ("tuple", items),
         RuntimeValue::Set(items) => ("set", items),
         RuntimeValue::Callable(_) => return json!({"tag":"callable"}),
+        RuntimeValue::NativeModule(provider) => {
+            return json!({"tag":"native_module","provider":provider.name()});
+        }
         _ => unreachable!(),
     };
     let mut items: Vec<_> = items.iter().map(|x| wire(x)).collect();

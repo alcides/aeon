@@ -16,9 +16,26 @@ type Env = usize;
 type Result<T> = std::result::Result<T, RuntimeError>;
 type Bindings = Vec<(Name, Value)>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeProvider {
+    Math,
+    Functools,
+}
+impl NativeProvider {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Math => "math",
+            Self::Functools => "functools",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum RuntimeValue {
     Unit,
+    /// Explicit standard-library provider identity, not a Python object
+    /// and not Unit. Only implemented native operations may be evaluated.
+    NativeModule(NativeProvider),
     Bool(bool),
     Int(BigInt),
     Float(f64),
@@ -115,7 +132,7 @@ impl RuntimeValue {
             Self::Float(v) => *v != 0.0,
             Self::String(v) => !v.is_empty(),
             Self::Array(v) | Self::Tuple(v) | Self::Set(v) => !v.is_empty(),
-            Self::Callable(_) => true,
+            Self::Callable(_) | Self::NativeModule(_) => true,
         }
     }
     fn number(&self) -> Option<HostNumber> {
@@ -159,7 +176,7 @@ impl RuntimeValue {
             }
             // Python set iteration and function repr depend on hashing/addresses.
             // Report the still-unported observable, not an invented print result.
-            Self::Set(_) | Self::Callable(_) => {
+            Self::Set(_) | Self::Callable(_) | Self::NativeModule(_) => {
                 return Err(RuntimeError::UnsupportedNative("print repr".into()));
             }
         })
@@ -178,6 +195,7 @@ fn equal(a: &Value, b: &Value) -> bool {
     }
     match (&**a, &**b) {
         (RuntimeValue::Unit, RuntimeValue::Unit) => true,
+        (RuntimeValue::NativeModule(a), RuntimeValue::NativeModule(b)) => a == b,
         (RuntimeValue::String(a), RuntimeValue::String(b)) => a == b,
         (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b))
         | (RuntimeValue::Array(a), RuntimeValue::Array(b)) => {
@@ -292,6 +310,7 @@ pub struct Evaluator<'a> {
     envs: Vec<Bindings>,
     fuel: usize,
     binding_budget: usize,
+    math_imported: bool,
     pub output: String,
     pub trace: Option<Vec<TraceEntry>>,
     trace_stack: Vec<usize>,
@@ -349,6 +368,7 @@ impl<'a> Evaluator<'a> {
             envs: vec![bindings],
             fuel: 1_000_000,
             binding_budget: 4_000_000,
+            math_imported: false,
             output: String::new(),
             trace: None,
             trace_stack: vec![],
@@ -432,7 +452,20 @@ impl<'a> Evaluator<'a> {
                 Application { fun, arg } => {
                     let f = self.eval(fun, env, depth + 1)?;
                     let a = self.eval(arg, env, depth + 1)?;
-                    return self.apply(f, a, env, depth + 1);
+                    let v = self.apply(f, a, env, depth + 1)?;
+                    // Source native_import records its module under the
+                    // imported provider name for later native expressions,
+                    // while a lexical binding may shadow that name.
+                    let mut head = fun;
+                    while let TypeApplication { body, .. } = &*head.node {
+                        head = body;
+                    }
+                    if matches!(&*head.node,Var{name} if name.pretty()=="native_import")
+                        && matches!(&*v, RuntimeValue::NativeModule(NativeProvider::Math))
+                    {
+                        self.math_imported = true;
+                    }
+                    return Ok(v);
                 }
                 Let {
                     var_name,
@@ -590,7 +623,11 @@ impl<'a> Evaluator<'a> {
                     Err(RuntimeError::Assertion)
                 }
             }
-            "native_import" => Err(RuntimeError::UnsupportedNative("native_import".into())),
+            "native_import" => match &**a {
+                String(s) if s == "math" => Ok(val(NativeModule(NativeProvider::Math))),
+                String(s) if s == "functools" => Ok(val(NativeModule(NativeProvider::Functools))),
+                _ => Err(RuntimeError::UnsupportedNative("native_import".into())),
+            },
             "print" => {
                 let text = a.repr(true)?;
                 if self.output.len().saturating_add(text.len()) > 1_000_000 {
@@ -724,6 +761,26 @@ impl<'a> Evaluator<'a> {
     }
     fn generated(&mut self, s: &str, env: Env, depth: usize) -> Result<Value> {
         use RuntimeValue::*;
+        // Native math's actual module handle and four source top-level
+        // scalar constants. This deliberately does not evaluate arbitrary
+        // snippets (or grant an import merely because a string says math).
+        if let Some(constant) = match s {
+            "math.pi" => Some(std::f64::consts::PI),
+            "math.e" => Some(std::f64::consts::E),
+            "math.tau" => Some(std::f64::consts::TAU),
+            "math.inf" => Some(f64::INFINITY),
+            _ => None,
+        } {
+            let provider = match self.bare(env, "math") {
+                Ok(v) => matches!(&*v, NativeModule(NativeProvider::Math)),
+                Err(RuntimeError::NativeName(_)) if self.math_imported => true,
+                Err(e) => return Err(e),
+            };
+            if provider {
+                return Ok(val(Float(constant)));
+            }
+            return Err(RuntimeError::UnsupportedNative(s.into()));
+        }
         // Canonical source-generated constructor tuple. No Python execution
         // or generic string evaluator. The registry validates tag and arity.
         if let Some(inner) = s.strip_prefix("('").and_then(|s| s.strip_suffix(')'))
@@ -818,6 +875,53 @@ impl<'a> Evaluator<'a> {
                 return Ok(value);
             }
         }
+        // A bare identifier in a native expression can only recover an
+        // existing lexical value. Do not resolve host globals/builtins or
+        // evaluate an arbitrary Python expression.
+        if s.is_ascii()
+            && identifier(s)
+            && !matches!(
+                s,
+                "False"
+                    | "None"
+                    | "True"
+                    | "and"
+                    | "as"
+                    | "assert"
+                    | "async"
+                    | "await"
+                    | "break"
+                    | "class"
+                    | "continue"
+                    | "def"
+                    | "del"
+                    | "elif"
+                    | "else"
+                    | "except"
+                    | "finally"
+                    | "for"
+                    | "from"
+                    | "global"
+                    | "if"
+                    | "import"
+                    | "in"
+                    | "is"
+                    | "lambda"
+                    | "nonlocal"
+                    | "not"
+                    | "or"
+                    | "pass"
+                    | "raise"
+                    | "return"
+                    | "try"
+                    | "while"
+                    | "with"
+                    | "yield"
+            )
+            && let Ok(v) = self.bare(env, s)
+        {
+            return Ok(v);
+        }
         Err(RuntimeError::UnsupportedNative(s.into()))
     }
 }
@@ -880,6 +984,49 @@ mod tests {
         ));
         assert!(matches!(
             e.generated("('D_nil', )", 0, 0),
+            Err(RuntimeError::UnsupportedNative(_))
+        ));
+    }
+    #[test]
+    fn math_provider_must_be_present_and_does_not_leak_between_evaluators() {
+        let reg = ConstructorRegistry::default();
+        let mut e = Evaluator::new(&reg);
+        assert!(matches!(
+            e.generated("math.pi", 0, 0),
+            Err(RuntimeError::NativeName(_))
+        ));
+        let imported = e
+            .primitive(
+                "native_import",
+                &[val(RuntimeValue::String("math".into()))],
+                0,
+                0,
+            )
+            .unwrap();
+        assert!(matches!(
+            &*imported,
+            RuntimeValue::NativeModule(NativeProvider::Math)
+        ));
+        let env = e.child(0, Name::new("math", 1), imported).unwrap();
+        assert!(
+            matches!(&*e.generated("math.pi",env,0).unwrap(),RuntimeValue::Float(f) if f.to_bits()==std::f64::consts::PI.to_bits())
+        );
+        let shadow = e.child(env, Name::new("math", 1), int(7)).unwrap();
+        assert!(matches!(
+            e.generated("math.pi", shadow, 0),
+            Err(RuntimeError::UnsupportedNative(_))
+        ));
+        assert!(matches!(
+            Evaluator::new(&reg).generated("math.pi", 0, 0),
+            Err(RuntimeError::NativeName(_))
+        ));
+        assert!(matches!(
+            e.primitive(
+                "native_import",
+                &[val(RuntimeValue::String("other".into()))],
+                0,
+                0
+            ),
             Err(RuntimeError::UnsupportedNative(_))
         ));
     }

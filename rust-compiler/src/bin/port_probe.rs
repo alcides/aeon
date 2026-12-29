@@ -1,6 +1,8 @@
 //! Test-only JSON-lines seam; no source-language delegation or fallback.
 #[path = "port_probe/ast_probe.rs"]
 mod ast_probe;
+#[path = "port_probe/compilation_probe.rs"]
+mod compilation_probe;
 #[path = "port_probe/context_bind_probe.rs"]
 mod context_bind_probe;
 #[path = "port_probe/context_probe.rs"]
@@ -85,6 +87,12 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    ModuleLink {
+        request: compilation_probe::LinkRequest,
+    },
+    Compilation {
+        request: compilation_probe::Request,
+    },
     VerificationDriver {
         request: verification_driver_probe::Request,
     },
@@ -262,6 +270,8 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::ModuleLink { request } => compilation_probe::run_link(request),
+        Request::Compilation { request } => compilation_probe::run(request),
         Request::VerificationDriver { request } => verification_driver_probe::run(request),
         Request::ProviderHoist { request } => provider_probe::run(request),
         Request::Decorators { request } => decorator_probe::run(request),

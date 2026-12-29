@@ -2255,3 +2255,108 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   (52428063851 and 52428063860); independent Python application workflow
   52428063827 failed separately. No production Python changes, merger
   or default cutover.
+
+## Checkpoint 34 — actual source module compilation, linker and installed check CLI
+
+- `compilation.rs`: real in-memory native source-unit compiler/session.
+  Parse actual files/overrides, resolve all direct imports, recursive
+  LIFO dependency compilation and declaration-order error reporting.
+  Canonical source/module identity and actual SHA-256, ordered
+  dependency-source records, unchanged-unit reuse and transitive
+  hash/path/overlay invalidation. Reuse actual pre-existing frontend,
+  elaboration (production entry, not probe-only metadata), refinement
+  precheck/folding, lower/bind, ownership, theorem completion and actual
+  checking. Capture source sugar types before elaboration. Ordinary
+  libraries defer body checking as source; main inlines and checks
+  imported bodies exactly once. Native recursive-import cycles and
+  resource limits fail explicitly. Main holes are allowed by check-only
+  as source; library residual holes reject. Keep real source metadata
+  and registry, never invent a verified module. Native artifacts on disk
+  and complete core decorator execution are not yet implemented.
+- `module_interface.rs` ports actual interface.py source exports:
+  exact bound core Rec and pre-elaboration sugar type, name-prefix
+  rules, native imports, ADT constructor/measure aliases, separate
+  uninterpreted entries, private and selected export filters, canonical
+  dotted scope and reexports. `module_link.rs` ports provider-first
+  grafting, exact lexical free runtime Name reconciliation, source
+  wrapper spans, untouched types/metrics/companions; preserves first
+  equal binder and distinct same-name bindings, fresh entry structure,
+  local duplicate filtering, last metadata. Contexts are not trusted
+  merely because they contain an export.
+- **Conservative known source difference:** theorem library imported a
+  false ordinary library contract. Source accepts the library due to
+  trusted dependency names skipping body checks; native independently
+  checks actual dependency bodies and rejects the bad original provider.
+  Verified actual source behavior on both a bogus theorem and a theorem
+  independent of the bad contract, native specific located refinement
+  rejection. One explicit native-only safety regression + source
+  acceptance characterization outside the matching corpus; not a claim
+  that source behavior was equivalent. No source production changes.
+- Native runtime provider seam needed by actual file compilation:
+  `native_import "math"` and `"functools"` represent actual typed,
+  distinct provider handles, not Unit or arbitrary Python objects.
+  Math's four top-level constants use exact binary64 values, source
+  lexical shadowing and evaluator-local provider state, direct supported
+  ASCII non-keyword identifiers recover existing lexical values.
+  Source process-global host import leakage is not carried into
+  independent native evaluators. Actual Math source unit and import
+  now compile; actual probabilistic good/bad full compilation passes
+  with native math/functools module identity. No claim to implement
+  arbitrary foreign math/functools/Array calls, stochastic execution,
+  runtime contracts or accelerated backends.
+- Standalone draft `aeon-native` binary implements actual check-only
+  file path, `--no-main/-n`, `--strict-decidable`, packaged libraries
+  and AEONPATH, with actual native diagnostics and source exit classes.
+  Copy executable to PREFIX/bin/aeon-native and actual stdlib .ae files
+  to PREFIX/share/aeon/libraries; or set AEON_NATIVE_LIBRARIES to the
+  actual resource directory. Test outside checkout with PATH absent,
+  not a JSON probe, no runtime/LLVM/general synthesis initialization;
+  real source theorem checks do run. Strict policy preserves source-unit
+  exports while reporting error 15. Detailed native core failures use
+  actual failing VC/model, not a fabricated diagnosis; display parity
+  remains incomplete. Non-check modes are explicitly rejected.
+- Added real recursive compilation requests and direct source link
+  cases: library exports, actual core/sugar types and IDs, actual
+  private/explicit exports and reexports, alias/selective/qualified
+  imports, dotted module paths, shared diamond, duplicate-name
+  rejection, mixed imported failures and ordered diagnostics,
+  unchanged and transitive changed/retyped/repaired overlays, real
+  linked interpretation of simple imported main programs, packaged
+  Math/List/Array/Copy/Testing/String/Refinement/Num/Denser, original
+  imported List induction positive and negative (previous prep block
+  resolved), actual DENSER three tasks, Array ownership positive and
+  negative, original probabilistic Array+Math good and bad. Native
+  direct graft/reconcile exact ASTs and source context merge/first
+  binder distinct type and imported filtering; actual host math values
+  and provider identity, no arbitrary Python delegation. Separate
+  native unit tests cycle, identity reuse/transitive invalidation/stale
+  linkage, actual unchecked-provider rejection, main not grafted
+  twice, provider shadowing and no cross-evaluator leakage.
+- Next: native validated artifact format/source/cache invalidation
+  across processes (no loading unsafe Python pickle), remaining core
+  decorators and diagnostic display, actual runtime contracts and
+  foreign interop, LLVM/GPU, general native search/worklists/validation,
+  full public CLI and LSP/packaging. Python remains authoritative.
+- Final verification: **64,108 aggregate requests, zero mismatches**
+  (7m39.729s), including **95 new** actual source/native requests
+  (67 compiler requests including two cache sequences, 21 direct
+  linking/context requests, 7 actual scalar provider/runtime queries).
+  Separate actual source-accepted/native-rejected unchecked-provider
+  safety gate passed, not counted as a matching request.
+  Native all-target/all-feature build, **181 unit tests**, fmt and
+  Clippy -D warnings passed. All three generator checks and seven
+  PATH-absent smoke scripts passed (prior 242 connected and 350 direct
+  proof/model cases, plus 67 compiler and 21 raw link requests).
+  The final actual installed **25 --check file invocations** matched
+  source exit classes and failure headers; 18 stream comparisons
+  passed (17 exact; one normalized actual installed search root),
+  no mismatches. Original imported List induction, DENSER and
+  Array/Math check cases reached actual source compilation, not a
+  metadata probe; no source Python runtime delegated to. ldd showed
+  no dynamic Python or Z3 for either binary. Frozen focused Python
+  tests of compilation units/session, link contexts, diamond imports,
+  DENSER and theorem syntax **68 passed**, six existing warnings
+  (24.27s). All precommit hooks passed. Prior exact checkpoint 33 Rust and Docs workflows succeeded
+  (52436767658 and 52436767659); independent Python application
+  52436767633 failed separately. No production Python changes, merger
+  or default cutover.

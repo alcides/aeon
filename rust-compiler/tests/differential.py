@@ -52,6 +52,7 @@ import verification_driver_differential  # noqa: E402
 import theorem_completion_differential  # noqa: E402
 import tactic_state_differential  # noqa: E402
 import literal_models_differential  # noqa: E402
+import compilation_differential  # noqa: E402
 
 
 def kind(value):
@@ -65,6 +66,10 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "module_link":
+        return compilation_differential.link_oracle(r)
+    if op == "compilation":
+        return compilation_differential.oracle(r)
     if op == "verification_driver":
         if r["request"]["kind"] in ("literal_models", "literal_satisfies", "literal_feasible"):
             return literal_models_differential.oracle(r)
@@ -287,6 +292,8 @@ def main():
         tactic_state_differential.connected_corpus(),
         literal_models_differential.corpus(),
         literal_models_differential.connected_corpus(),
+        compilation_differential.corpus(),
+        compilation_differential.link_corpus(),
         smt_prepare_differential.connected_set_corpus(),
         smt_prepare_differential.connected_datatype_corpus(),
         smt_prepare_differential.connected_real_corpus(),

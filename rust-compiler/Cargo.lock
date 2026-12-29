@@ -10,6 +10,7 @@ dependencies = [
  "rustpython-parser",
  "serde",
  "serde_json",
+ "sha2",
  "unicode-normalization",
  "unicode_names2",
  "z3",

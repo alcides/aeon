@@ -106,6 +106,13 @@ def request(t, registry=None, trace=False):
 
 
 def corpus():
+    # Native compile-time provider: actual imported math module and
+    # source constants, no arbitrary Python native expression evaluation.
+    for constant in ("pi", "e", "tau", "inf"):
+        yield request(rec("math", app("native_import", lit("math")), app("native", lit("math." + constant))))
+    yield request(rec("alias", app("native_import", lit("math")), app("native", lit("math.pi"))))
+    yield request(rec("functools", app("native_import", lit("functools")), app("==", v("functools"), v("functools"))))
+    yield request(rec("x", lit(42), app("native", lit("x"))))
     # Arithmetic and comparison exercise actual arbitrary integers, signed
     # floor division, floats and mixed numeric comparisons independent of SMT.
     numbers = [-7, -3, -1, 0, 1, 2, 7, 2**53 + 1, 2**80, -0.0, -2.5, 0.1, 0.2, 2.0, True, False]
