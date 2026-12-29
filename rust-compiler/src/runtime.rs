@@ -15,6 +15,7 @@ use std::{cell::RefCell, cmp::Ordering, rc::Rc};
 mod runtime_array;
 #[path = "runtime_ndarray.rs"]
 mod runtime_ndarray;
+pub(crate) use runtime_ndarray::shape_info as ndarray_shape_info;
 pub use runtime_ndarray::{BorrowedBuffer, ManagedArray, NDArray, ReadOnlyBuffer};
 #[path = "runtime_contracts.rs"]
 mod runtime_contracts;

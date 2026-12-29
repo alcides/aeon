@@ -3159,3 +3159,62 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   general collective normalization/fusion/plan, host-device storage
   coherency and GPU, broader providers, native synthesis and full
   public CLI/LSP/packaging. Python remains authoritative.
+
+### Checkpoint 46: real CPU NDArray descriptors and scalar operations
+
+- **Source seam:** `aeon/llvm/ndarray.py`, `cpu/executor.py`,
+  `aeon/libraries/NDArray.ae`, `aeon/bindings/ndarray.py`.
+  `llvm_cpu/ndarrays.rs` stages rank 1–3 concrete arrays (Int, Float,
+  Long, Double and Bool), using the 80-byte C descriptor with padded
+  shape/strides and actual length. Typed trampolines accept and return
+  only descriptor addresses known to the staging owner.
+- **Machine lowering:** exact linked native bodies for get/take/set,
+  count, dimension, fill and reshape emit real LLVM. Bounds and shared
+  failure guards dominate all descriptor-dependent loads and element
+  stores; reshape checks every unsigned overflow and total size before
+  mutating metadata. No interpreter fallback or fabricated success.
+- **Ownership:** all descriptor data validly published in argument
+  order; same-shape result preserves the original owner. Changed shape
+  transfers that owner's storage. A scalar result after reshape keeps
+  the original host shape. Existing plain/managed version/equality
+  rules remain in force. Raw invalid shape/count or result pointer
+  is rejected. First-failure guard suppresses later operations on
+  invalid inputs; raw unchecked partial side effects beyond the
+  characterized source argument-order witness are not guaranteed.
+- **Tests:** source raw CPU tests exercise bounds, reshape, descriptor
+  layout, staged identity and scalar-width fills. Rust real-machine
+  tests reproduce these, including ordered partial write-back and
+  scalar shape preservation. Checked surface witnesses exercise actual
+  CPU calls including Copy get evidence, identity, rank/shape,
+  zero dimensions, reshape plus fill and Int/Float/Bool. Long and
+  Double are tested at raw machine seam only. Installed CPU versions
+  of the original zero_matrix_2d and zero_volume_3d programs exercise
+  the bundled library.
+- **Prior exact CI:** checkpoint 45 Rust 52536044463 and Docs
+  52536044347 passed. Python application 52536044354 full-suite job
+  162541501255: 32 failed/7,551 passed/302 skipped (31 pre-existing cvc5
+  API errors, one sklearn-removed classifier); optional RL_MCTS
+  162541501538 one cvc5 failure/42 passed. No source production changes.
+- **Remaining:** Unit/discard and runtime rank witnesses where
+  applicable, callback/row subdescriptor lowering, NDArray
+  collectives, general ArrayPlan normalization/fusion and execution,
+  host-device storage coherence and GPU, broader native providers,
+  native synthesis, public CLI/LSP/packaging. Python remains
+  authoritative; no merge or cutover.
+
+Validation: **41 additional actual checked-source CPU descriptor
+comparisons, zero mismatches**; 223 Rust tests with LLVM required;
+27 focused Python CPU/descriptor tests passed (four warnings).
+Raw reference and native witnesses are separate from that denominator.
+LLVM 19.1.7 vs reference 22.1.0. All-target/all-feature build, formatting,
+Clippy -D warnings passed. Installed CPU CLI previous 32 exact
+comparisons and contract/resource/library/unsupported controls passed;
+two new exact original example outputs (matrix 0, volume 0.0).
+
+Final aggregate: **66,631 independent comparisons, zero mismatches**
+(66,590 prior corpus re-run plus the new 41 actual machine comparisons).
+Final installed CLI 34 exact native-only successes; 34 independently
+compared across the prior CLI and two new CPU examples. Contract and
+three each of unsupported/resource/library controls passed. Six
+relevant previous PATH-absent smoke suites and three generator checks
+passed; precommit passed. CI includes new NDArray smoke and corpus.

@@ -1,13 +1,15 @@
-//! Native CPU backend for scalars and the initial concrete Array subset.
+//! Native CPU backend for scalars, concrete Arrays and ranked NDArrays.
 //! Emits checked typed LLVM IR and invokes actual verified machine code
 //! through a fixed slot ABI; Arrays carry checked buffer length sidecars.
 //! Bounded allocating map/zip/nested filter use native-owned temporary
-//! storage; selected filter has a distinct owning host entry. Managed/foreign
-//! buffers, ADTs, general higher-order
+//! storage; selected filter has a distinct owning host entry. Managed and
+//! read-only Array buffers, ranked NDArray descriptors and scalar indexing/reshape
+//! use native staging; general collective plans, ADTs, higher-order
 //! lowering and GPU remain separate.
 
 mod arrays;
 mod engine;
+mod ndarrays;
 mod refinements;
 
 use refinements::{Atom, Compare, Operand, Range, atoms, parameter_atoms, range_for};
@@ -41,6 +43,7 @@ enum Scalar {
     F64,
     ArrayI32,
     ArrayF32,
+    NDArray(ndarrays::Element, u8),
     // Internal SSA pointer, never a source ABI type.
     Ptr,
 }
@@ -54,7 +57,7 @@ impl Scalar {
             Self::F32 => "float",
             Self::F64 => "double",
             Self::ArrayI32 | Self::ArrayF32 => "{ ptr, i64 }",
-            Self::Ptr => "ptr",
+            Self::Ptr | Self::NDArray(..) => "ptr",
         }
     }
     fn int_width(self) -> Option<u32> {
@@ -71,7 +74,7 @@ impl Scalar {
     fn zero(self) -> &'static str {
         match self {
             Self::ArrayI32 | Self::ArrayF32 => "zeroinitializer",
-            Self::Ptr => "null",
+            Self::Ptr | Self::NDArray(..) => "null",
             t if t.is_float() => "0.0",
             _ => "0",
         }
@@ -103,6 +106,12 @@ impl Scalar {
                         Self::F32 => Ok(Self::ArrayF32),
                         _ => Err("LLVM CPU Array element type is not implemented".into()),
                     };
+                }
+                TypeNode::Constructor { name, args, .. }
+                    if matches!(name.pretty(), "NDArray" | "NDArray_NDArray")
+                        && args.len() == 2 =>
+                {
+                    return ndarrays::nd_type(args);
                 }
                 _ => {
                     return Err("LLVM CPU target requires a concrete scalar/Array signature".into());
@@ -346,11 +355,14 @@ impl<'a> Emitter<'a> {
         self.code.push_str(text.as_ref());
         self.code.push('\n');
     }
-    fn reg(&mut self, ty: Scalar, instr: impl AsRef<str>) -> Value {
+    fn raw_reg(&mut self, instr: impl AsRef<str>) -> String {
         let name = format!("%v{}", self.next);
         self.next += 1;
         self.line(format!("{name} = {}", instr.as_ref()));
-        Value::new(ty, name)
+        name
+    }
+    fn reg(&mut self, ty: Scalar, instr: impl AsRef<str>) -> Value {
+        Value::new(ty, self.raw_reg(instr))
     }
     fn label_name(&mut self) -> String {
         let label = format!("b{}", self.next_label);
@@ -1142,6 +1154,10 @@ fn trampoline(index: usize, target: usize, sig: &Signature) -> String {
                 slot += 1;
                 format!("%a{i}")
             }
+            Scalar::NDArray(..) => {
+                out.push_str(&format!("  %a{i} = inttoptr i64 %raw{i} to ptr\n"));
+                format!("%a{i}")
+            }
             Scalar::Ptr => unreachable!("not a source ABI type"),
             Scalar::I64 => format!("%raw{i}"),
             Scalar::Bool | Scalar::I32 => {
@@ -1169,6 +1185,10 @@ fn trampoline(index: usize, target: usize, sig: &Signature) -> String {
     let v = match sig.result {
         Scalar::ArrayI32 | Scalar::ArrayF32 => {
             out.push_str("  %retptr = extractvalue { ptr, i64 } %r, 0\n  %bits = ptrtoint ptr %retptr to i64\n  %retlen = extractvalue { ptr, i64 } %r, 1\n  %ol = getelementptr i64, ptr %out, i64 1\n  store i64 %retlen, ptr %ol, align 8\n");
+            "%bits"
+        }
+        Scalar::NDArray(..) => {
+            out.push_str("  %bits = ptrtoint ptr %r to i64\n");
             "%bits"
         }
         Scalar::Ptr => unreachable!("not a source ABI type"),
@@ -1228,7 +1248,9 @@ fn module_ir_with_arrays(
         safe &= definition_safe;
     }
     let generate = |mode| -> Result<String, String> {
-        let mut code = String::from("; aeon-native scalar LLVM CPU module\n");
+        let mut code = String::from(
+            "; aeon-native scalar LLVM CPU module\ndeclare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)\n",
+        );
         for (i, d) in defs.iter().enumerate() {
             let (ir, _, _) = Emitter::new(&functions, defs, array_ops, &return_bounds)
                 .function(i, d, mode)
@@ -1367,19 +1389,25 @@ impl CpuProgram {
         let filter = entry.map(|entry| &entry.launch);
         let requested = filter.map(|f| f.requested(args)).transpose()?;
         let mut buffers = vec![];
+        let mut descriptors = vec![];
         let mut slots = Vec::with_capacity(sig.slot_count());
         for (value, t) in args.iter().zip(&sig.args) {
             if let Some(element) = t.array_element() {
                 let mut buffer = arrays::Buffer::stage(value, element)?;
                 slots.extend(buffer.slots());
                 buffers.push(buffer);
+            } else if let Scalar::NDArray(element, rank) = t {
+                let mut descriptor = ndarrays::Staged::new(value, *element, *rank)?;
+                slots.push(descriptor.address());
+                descriptors.push(descriptor);
             } else {
                 slots.push(slot(value, *t)?);
             }
         }
         // SAFETY: scalar slots are width-checked; array pointers and
-        // actual extents originate only in exclusively owned, aligned
-        // staging buffers, alive and unmodified by Rust until JIT returns.
+        // NDArray descriptor pointers and actual extents originate only
+        // in exclusively owned, aligned staging allocations, alive and
+        // unmodified by Rust until JIT returns.
         let mut arena = if buffers.is_empty() {
             vec![]
         } else {
@@ -1391,17 +1419,25 @@ impl CpuProgram {
         if status == 0
             && let Some((filter, requested)) = filter.zip(requested)
         {
-            return filter.finish(output, requested, sig, args, &buffers);
+            return filter.finish(output, requested, sig, args, &buffers, &mut descriptors);
         }
-        if status == 0 {
+        if status == 0 || matches!(status, 5 | 6) {
             arrays::writeback_managed(sig, args, &buffers)?;
+            for descriptor in &mut descriptors {
+                descriptor.writeback()?;
+            }
         }
         match status {
             0 if sig.result.array_element().is_some() => {
                 arrays::copy_result(output, sig, args, &buffers, &arena)
             }
+            0 if let Scalar::NDArray(element, rank) = sig.result => descriptors
+                .into_iter()
+                .find(|d| d.matches(result, element))
+                .ok_or(RuntimeError::NDArrayValue)?
+                .finish(rank),
             0 => Ok(Rc::new(match sig.result {
-                Scalar::ArrayI32 | Scalar::ArrayF32 | Scalar::Ptr => {
+                Scalar::ArrayI32 | Scalar::ArrayF32 | Scalar::NDArray(..) | Scalar::Ptr => {
                     return Err(RuntimeError::TypeError);
                 }
                 Scalar::Bool => RuntimeValue::Bool(result & 1 != 0),
@@ -1413,7 +1449,8 @@ impl CpuProgram {
             1 => Err(RuntimeError::ZeroDivision),
             2 => Err(RuntimeError::Overflow),
             3 => Err(RuntimeError::ResourceLimit),
-            4 => Err(RuntimeError::Index),
+            4 | 5 => Err(RuntimeError::Index),
+            6 => Err(RuntimeError::NDArrayValue),
             _ => Err(RuntimeError::BackendRuntime(
                 "unexpected LLVM scalar status".into(),
             )),
@@ -1423,7 +1460,9 @@ impl CpuProgram {
 
 fn slot(v: &RuntimeValue, t: Scalar) -> Result<u64, RuntimeError> {
     match t {
-        Scalar::ArrayI32 | Scalar::ArrayF32 | Scalar::Ptr => Err(RuntimeError::TypeError),
+        Scalar::ArrayI32 | Scalar::ArrayF32 | Scalar::NDArray(..) | Scalar::Ptr => {
+            Err(RuntimeError::TypeError)
+        }
         Scalar::Bool => Ok(u64::from(match v {
             RuntimeValue::Bool(b) => *b,
             RuntimeValue::Int(i) => i.sign() != Sign::NoSign,

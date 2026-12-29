@@ -42,6 +42,7 @@ pub(super) enum ArrayOp {
     Map(Scalar),
     Filter(Scalar),
     Zip,
+    ND(ndarrays::Op),
 }
 
 // Discover the exact linked identity and native operation body. Never
@@ -107,7 +108,8 @@ pub(super) fn linked_ops(core: &Term) -> HashMap<Name, ArrayOp> {
                         "sum(1 for x in arr if f(x))",
                         &["f", "arr", "n"][..],
                     )),
-                    _ => None,
+                    name => ndarrays::pattern(name)
+                        .map(|(op, text, params)| (ArrayOp::ND(op), text, params)),
                 };
                 if let Some((op, text, count)) = pattern
                     && native_body(var_value, text, count)
@@ -240,6 +242,7 @@ impl FilterLaunch {
         sig: &Signature,
         args: &[Rc<RuntimeValue>],
         buffers: &[Buffer],
+        descriptors: &mut [ndarrays::Staged],
     ) -> Result<Rc<RuntimeValue>, RuntimeError> {
         let elem = sig.result.array_element().ok_or(RuntimeError::TypeError)?;
         let staged_index = sig.args[..self.array_index]
@@ -259,6 +262,9 @@ impl FilterLaunch {
             return Err(bad());
         }
         writeback_managed(sig, args, buffers)?;
+        for descriptor in descriptors {
+            descriptor.writeback()?;
+        }
         let owner = &args[self.array_index];
         if let RuntimeValue::ManagedArray(target) = &**owner {
             target.truncate_filter(count)?;
@@ -360,6 +366,9 @@ impl Emitter<'_> {
         env: &mut HashMap<Name, Value>,
         depth: usize,
     ) -> Result<Value, String> {
+        if let ArrayOp::ND(op) = op {
+            return self.ndarray_access(op, raw, env, depth);
+        }
         if matches!(op, ArrayOp::Map(_) | ArrayOp::Zip | ArrayOp::Filter(_)) {
             return self.array_allocate(op, raw, env, depth);
         }
@@ -1140,6 +1149,313 @@ mod tests {
     }
 
     #[test]
+    fn actual_ndarray_descriptor_identity_reshape_and_bounds() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("a", 1);
+        let x = Name::new("x", 2);
+        let y = Name::new("y", 3);
+        let reshape = Name::new("NDArray_from_1d2", 4);
+        let fill = Name::new("NDArray_fill", 5);
+        let get = Name::new("NDArray_get2", 6);
+        let ops = HashMap::from([
+            (reshape.clone(), ArrayOp::ND(Op::Reshape(2))),
+            (fill.clone(), ArrayOp::ND(Op::Fill)),
+            (get.clone(), ArrayOp::ND(Op::Get(2, false))),
+        ]);
+        let one = Scalar::NDArray(Element::Int, 1);
+        let two = Scalar::NDArray(Element::Int, 2);
+        let Some(program) = machine(
+            vec![
+                def(
+                    "reshape",
+                    10,
+                    vec![a.clone(), x.clone(), y.clone()],
+                    vec![one, Scalar::I32, Scalar::I32],
+                    two,
+                    app(&reshape, vec![var(&a), var(&x), var(&y)]),
+                ),
+                def(
+                    "fill",
+                    11,
+                    vec![a.clone()],
+                    vec![two],
+                    two,
+                    app(&fill, vec![var(&a), int(42)]),
+                ),
+                def(
+                    "read",
+                    12,
+                    vec![a.clone(), x.clone(), y.clone()],
+                    vec![two, Scalar::I32, Scalar::I32],
+                    Scalar::I32,
+                    app(&get, vec![var(&a), var(&x), var(&y)]),
+                ),
+            ],
+            &ops,
+        ) else {
+            return;
+        };
+        let storage = array(&[1, 2, 3, 4, 5, 6]);
+        let original = NDArray::from_host(storage.clone(), vec![6]).unwrap();
+        let err = program.invoke(0, &[original.clone(), host_int(4), host_int(2)]);
+        assert!(matches!(err, Err(RuntimeError::NDArrayValue)));
+        let matrix = program
+            .invoke(0, &[original.clone(), host_int(2), host_int(3)])
+            .unwrap();
+        let RuntimeValue::NDArray(old) = &*original else {
+            panic!()
+        };
+        assert!(old.machine_shape().is_err());
+        let RuntimeValue::NDArray(new) = &*matrix else {
+            panic!()
+        };
+        assert_eq!(new.machine_shape().unwrap(), vec![2, 3]);
+        assert!(Rc::ptr_eq(
+            &matrix,
+            &program.invoke(1, std::slice::from_ref(&matrix)).unwrap()
+        ));
+        assert_eq!(values(&storage), vec![42; 6]);
+        assert!(
+            matches!(&*program.invoke(2,&[matrix.clone(),host_int(1),host_int(2)]).unwrap(),RuntimeValue::Int(n) if *n==42.into())
+        );
+        assert!(matches!(
+            program.invoke(2, &[matrix.clone(), host_int(0), host_int(3)]),
+            Err(RuntimeError::Index)
+        ));
+        assert!(matches!(
+            program.invoke(2, &[matrix, host_int(-1), host_int(0)]),
+            Err(RuntimeError::Index)
+        ));
+        assert_eq!(values(&storage), vec![42; 6]);
+        assert_eq!(program.calls(), 6);
+    }
+
+    #[test]
+    fn actual_ndarray_count_dimension_width_and_empty_reshape() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("a", 1);
+        let x = Name::new("x", 2);
+        let y = Name::new("y", 3);
+        let z = Name::new("z", 4);
+        let reshape = Name::new("NDArray_from_1d3", 5);
+        let count = Name::new("NDArray_count", 6);
+        let dimension = Name::new("NDArray_dimension", 7);
+        let ops = HashMap::from([
+            (reshape.clone(), ArrayOp::ND(Op::Reshape(3))),
+            (count.clone(), ArrayOp::ND(Op::Count)),
+            (dimension.clone(), ArrayOp::ND(Op::Dimension)),
+        ]);
+        let one = Scalar::NDArray(Element::Int, 1);
+        let three = Scalar::NDArray(Element::Int, 3);
+        let Some(program) = machine(
+            vec![
+                def(
+                    "reshape",
+                    10,
+                    vec![a.clone(), x.clone(), y.clone(), z.clone()],
+                    vec![one, Scalar::I32, Scalar::I32, Scalar::I32],
+                    three,
+                    app(&reshape, vec![var(&a), var(&x), var(&y), var(&z)]),
+                ),
+                def(
+                    "count",
+                    11,
+                    vec![a.clone()],
+                    vec![three],
+                    Scalar::I32,
+                    app(&count, vec![var(&a)]),
+                ),
+                def(
+                    "dimension",
+                    12,
+                    vec![a.clone(), x.clone()],
+                    vec![three, Scalar::I32],
+                    Scalar::I32,
+                    app(&dimension, vec![var(&a), var(&x)]),
+                ),
+            ],
+            &ops,
+        ) else {
+            return;
+        };
+        let owner = NDArray::from_host(array(&[]), vec![0]).unwrap();
+        assert!(matches!(
+            program.invoke(
+                0,
+                &[
+                    owner.clone(),
+                    host_int(1073741824),
+                    host_int(1073741824),
+                    host_int(16)
+                ]
+            ),
+            Err(RuntimeError::NDArrayValue)
+        ));
+        let volume = program
+            .invoke(
+                0,
+                &[
+                    owner,
+                    host_int(0),
+                    host_int(i32::MAX.into()),
+                    host_int(i32::MAX.into()),
+                ],
+            )
+            .unwrap();
+        let RuntimeValue::NDArray(a) = &*volume else {
+            panic!()
+        };
+        assert_eq!(
+            a.machine_shape().unwrap(),
+            vec![0, i32::MAX as u64, i32::MAX as u64]
+        );
+        assert!(
+            matches!(&*program.invoke(1,std::slice::from_ref(&volume)).unwrap(),RuntimeValue::Int(n) if *n==0.into())
+        );
+        assert!(
+            matches!(&*program.invoke(2,&[volume.clone(),host_int(2)]).unwrap(),RuntimeValue::Int(n) if *n==i32::MAX.into())
+        );
+        assert!(matches!(
+            program.invoke(2, &[volume, host_int(3)]),
+            Err(RuntimeError::Index)
+        ));
+    }
+
+    #[test]
+    fn actual_ndarray_fill_and_get_all_scalar_storage_widths() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("a", 1);
+        let v = Name::new("v", 2);
+        let fill = Name::new("NDArray_fill", 3);
+        let get = Name::new("NDArray_get1", 4);
+        let ops = HashMap::from([
+            (fill.clone(), ArrayOp::ND(Op::Fill)),
+            (get.clone(), ArrayOp::ND(Op::Get(1, false))),
+        ]);
+        for (element, scalar, value) in [
+            (Element::Int, Scalar::I32, host_int(42)),
+            (Element::Long, Scalar::I64, host_int(1 << 40)),
+            (
+                Element::Float,
+                Scalar::F32,
+                Rc::new(RuntimeValue::Float(1.5)),
+            ),
+            (
+                Element::Double,
+                Scalar::F64,
+                Rc::new(RuntimeValue::Float(1e100)),
+            ),
+            (
+                Element::Bool,
+                Scalar::Bool,
+                Rc::new(RuntimeValue::Bool(true)),
+            ),
+        ] {
+            let nd = Scalar::NDArray(element, 1);
+            let Some(program) = machine(
+                vec![
+                    def(
+                        "fill",
+                        10,
+                        vec![a.clone(), v.clone()],
+                        vec![nd, scalar],
+                        nd,
+                        app(&fill, vec![var(&a), var(&v)]),
+                    ),
+                    def(
+                        "read",
+                        11,
+                        vec![a.clone()],
+                        vec![nd],
+                        scalar,
+                        app(&get, vec![var(&a), int(2)]),
+                    ),
+                ],
+                &ops,
+            ) else {
+                return;
+            };
+            let owner = NDArray::from_host(array(&[0, 0, 0]), vec![3]).unwrap();
+            let result = program.invoke(0, &[owner.clone(), value.clone()]).unwrap();
+            assert!(Rc::ptr_eq(&owner, &result));
+            let got = program.invoke(1, &[result]).unwrap();
+            assert_eq!(slot(&got, scalar).unwrap(), slot(&value, scalar).unwrap());
+        }
+    }
+
+    #[test]
+    fn actual_ndarray_scalar_and_ordered_partial_writeback() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("a", 1);
+        let b = Name::new("b", 2);
+        let tmp = Name::new("tmp", 3);
+        let fill = Name::new("NDArray_fill", 4);
+        let get = Name::new("NDArray_get1", 5);
+        let reshape = Name::new("NDArray_from_1d2", 6);
+        let count = Name::new("NDArray_count", 7);
+        let ops = HashMap::from([
+            (fill.clone(), ArrayOp::ND(Op::Fill)),
+            (get.clone(), ArrayOp::ND(Op::Get(1, false))),
+            (reshape.clone(), ArrayOp::ND(Op::Reshape(2))),
+            (count.clone(), ArrayOp::ND(Op::Count)),
+        ]);
+        let one = Scalar::NDArray(Element::Int, 1);
+        let body = Term::new(
+            TermNode::Let {
+                var_name: tmp,
+                var_value: app(&fill, vec![var(&a), int(42)]),
+                body: app(&get, vec![var(&b), int(3)]),
+                multiplicity: Multiplicity::One,
+            },
+            default_location(),
+        );
+        let Some(program) = machine(
+            vec![
+                def(
+                    "partial",
+                    10,
+                    vec![a.clone(), b],
+                    vec![one, one],
+                    Scalar::I32,
+                    body,
+                ),
+                def(
+                    "reshape_count",
+                    11,
+                    vec![a.clone()],
+                    vec![one],
+                    Scalar::I32,
+                    app(&count, vec![app(&reshape, vec![var(&a), int(2), int(2)])]),
+                ),
+            ],
+            &ops,
+        ) else {
+            return;
+        };
+        let raw = array(&[0, 0, 0, 0]);
+        let first = NDArray::from_host(raw.clone(), vec![4]).unwrap();
+        let other_raw = array(&[7]);
+        let second = NDArray::from_host(other_raw.clone(), vec![1]).unwrap();
+        assert!(matches!(
+            program.invoke(0, &[first.clone(), second]),
+            Err(RuntimeError::Index)
+        ));
+        assert_eq!(values(&raw), vec![42; 4]);
+        assert_eq!(values(&other_raw), vec![7]);
+        let RuntimeValue::NDArray(owner) = &*first else {
+            panic!()
+        };
+        assert!(
+            matches!(&*program.invoke(1,std::slice::from_ref(&first)).unwrap(),RuntimeValue::Int(n) if *n==4.into())
+        );
+        assert_eq!(owner.machine_shape().unwrap(), vec![4]); // no return of descriptor => keep owner shape
+    }
+
+    #[test]
     fn actual_managed_stage_identity_scalar_writeback_and_snapshot_read() {
         let arr = Name::new("arr", 1);
         let n = Name::new("n", 2);
@@ -1701,7 +2017,7 @@ mod tests {
         let [ptr, _] = staged.slots();
         for out in [[ptr, 4, 0], [ptr + 4, 2, 0], [0, 2, 0]] {
             assert!(matches!(
-                launch.finish(out, 3, sig, &args, std::slice::from_ref(&staged)),
+                launch.finish(out, 3, sig, &args, std::slice::from_ref(&staged), &mut []),
                 Err(RuntimeError::BackendRuntime(_))
             ));
         }

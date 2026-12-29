@@ -1,4 +1,4 @@
-"""Actual installed scalar/Array CPU LLVM backend and no-fallback controls.
+"""Actual installed scalar/Array/NDArray CPU LLVM backend and no-fallback controls.
 
 Positive width/rounding cases differ from ordinary interpretation and
 the direct probe independently witnesses actual LLVM machine-code calls.
@@ -160,6 +160,16 @@ def cases():
             "@llvm\ndef filtered(1 arr:(Array Int))(n:{k:Int|k=size arr}):(Array Int):=filter_n_int pos arr n; "
             "def main(u:Int):Unit:=let 1 a:=filtered #[-1,2,3,-4] 4 in let x:=sum a in let _:=Array.dispose a in print x;",
             "5\n",
+        ),
+        (
+            "ndarray-original-matrix",
+            (REPO / "examples/llvm/gpu/zero_matrix_2d.ae").read_text().replace("@gpu", "@llvm"),
+            "0\n",
+        ),
+        (
+            "ndarray-original-volume",
+            (REPO / "examples/llvm/gpu/zero_volume_3d.ae").read_text().replace("@gpu", "@llvm"),
+            "0.0\n",
         ),
         (
             "fold-output",

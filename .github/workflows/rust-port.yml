@@ -85,6 +85,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/llvm_cpu_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native LLVM Array staging, managed write-back, allocation and real loop JIT (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/llvm_arrays_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native real LLVM NDArray descriptor ABI (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/llvm_ndarray_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native machine-safe LLVM refinements (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/llvm_refinements_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native whole checked-core smoke (Python absent from PATH)

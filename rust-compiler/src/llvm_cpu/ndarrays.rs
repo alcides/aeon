@@ -1,0 +1,614 @@
+//! CPU NDArray descriptor ABI, staged against owned host storage. The
+//! LLVM engine can access only live, aligned Rust allocations.
+use super::*;
+use crate::runtime::{NDArray, ndarray_shape_info as shape_info};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Element {
+    Int,
+    Float,
+    Long,
+    Double,
+    Bool,
+}
+impl Element {
+    fn scalar(self) -> Scalar {
+        match self {
+            Self::Int => Scalar::I32,
+            Self::Float => Scalar::F32,
+            Self::Long => Scalar::I64,
+            Self::Double => Scalar::F64,
+            Self::Bool => Scalar::Bool,
+        }
+    }
+    fn storage_ir(self) -> &'static str {
+        if self == Self::Bool {
+            "i8"
+        } else {
+            self.scalar().ir()
+        }
+    }
+}
+pub(super) fn nd_type(args: &[Type]) -> Result<Scalar, String> {
+    let element = match arrays::element_type(&args[0])? {
+        Scalar::I32 => Element::Int,
+        Scalar::F32 => Element::Float,
+        Scalar::I64 => Element::Long,
+        Scalar::F64 => Element::Double,
+        Scalar::Bool => Element::Bool,
+        _ => return Err("LLVM NDArray scalar element required".into()),
+    };
+    let TypeNode::Constructor { name, args, .. } = &*args[1].node else {
+        return Err("LLVM NDArray concrete rank required".into());
+    };
+    let rank = match (name.pretty(), args.is_empty()) {
+        ("Rank1" | "NDArray_Rank1", true) => 1,
+        ("Rank2" | "NDArray_Rank2", true) => 2,
+        ("Rank3" | "NDArray_Rank3", true) => 3,
+        _ => return Err("LLVM NDArray concrete rank required".into()),
+    };
+    Ok(Scalar::NDArray(element, rank))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Op {
+    Get(u8, bool),
+    Set(u8),
+    Count,
+    Dimension,
+    Fill,
+    Reshape(u8),
+}
+pub(super) fn pattern(name: &str) -> Option<(Op, &'static str, &'static [&'static str])> {
+    Some(match name {
+        "NDArray_get1" => (Op::Get(1, true), "arr.get(i)", &["_evidence", "arr", "i"]),
+        "NDArray_get2" => (
+            Op::Get(2, true),
+            "arr.get(row, col)",
+            &["_evidence", "arr", "row", "col"],
+        ),
+        "NDArray_get3" => (
+            Op::Get(3, true),
+            "arr.get(depth, row, col)",
+            &["_evidence", "arr", "depth", "row", "col"],
+        ),
+        "NDArray_take1" => (Op::Get(1, false), "arr.get(i)", &["arr", "i"]),
+        "NDArray_take2" => (
+            Op::Get(2, false),
+            "arr.get(row, col)",
+            &["arr", "row", "col"],
+        ),
+        "NDArray_take3" => (
+            Op::Get(3, false),
+            "arr.get(depth, row, col)",
+            &["arr", "depth", "row", "col"],
+        ),
+        "NDArray_set1" => (Op::Set(1), "arr.set(i, value)", &["arr", "i", "value"]),
+        "NDArray_set2" => (
+            Op::Set(2),
+            "arr.set(row, col, value)",
+            &["arr", "row", "col", "value"],
+        ),
+        "NDArray_set3" => (
+            Op::Set(3),
+            "arr.set(depth, row, col, value)",
+            &["arr", "depth", "row", "col", "value"],
+        ),
+        "NDArray_count" => (Op::Count, "arr.elements", &["arr"]),
+        "NDArray_dimension" => (Op::Dimension, "arr.dimension(axis)", &["arr", "axis"]),
+        "NDArray_fill" => (Op::Fill, "arr.fill(value)", &["arr", "value"]),
+        "NDArray_to_1d" => (Op::Reshape(1), "arr.to_1d()", &["arr"]),
+        "NDArray_from_1d2" => (
+            Op::Reshape(2),
+            "arr.from_1d2(rows, cols)",
+            &["arr", "rows", "cols"],
+        ),
+        "NDArray_from_1d3" => (
+            Op::Reshape(3),
+            "arr.from_1d3(depth, rows, cols)",
+            &["arr", "depth", "rows", "cols"],
+        ),
+        _ => return None,
+    })
+}
+
+#[repr(C)]
+struct Descriptor {
+    data: *mut u8,
+    offset: i64,
+    rank: i64,
+    shape: [i64; 3],
+    strides: [i64; 3],
+    error: i64,
+}
+enum Data {
+    Byte(Vec<u8>),
+    Word(Vec<u32>),
+    Wide(Vec<u64>),
+}
+impl Data {
+    fn address(&mut self) -> *mut u8 {
+        match self {
+            Self::Byte(v) => v.as_mut_ptr(),
+            Self::Word(v) => v.as_mut_ptr().cast(),
+            Self::Wide(v) => v.as_mut_ptr().cast(),
+        }
+    }
+    fn slots(&self) -> Vec<u64> {
+        match self {
+            Self::Byte(v) => v.iter().map(|&x| u64::from(x)).collect(),
+            Self::Word(v) => v.iter().map(|&x| u64::from(x)).collect(),
+            Self::Wide(v) => v.clone(),
+        }
+    }
+}
+pub(super) struct Staged {
+    descriptor: Box<Descriptor>,
+    data: Data,
+    owner: Rc<RuntimeValue>,
+    element: Element,
+    count: usize,
+    shape: Vec<u64>,
+}
+impl Staged {
+    pub(super) fn new(
+        owner: &Rc<RuntimeValue>,
+        element: Element,
+        rank: u8,
+    ) -> Result<Self, RuntimeError> {
+        let RuntimeValue::NDArray(array) = &**owner else {
+            return Err(RuntimeError::NDArrayValue);
+        };
+        let (shape, strides, values) = array.machine_stage()?;
+        if shape.len() != usize::from(rank) {
+            return Err(RuntimeError::NDArrayValue);
+        }
+        let count = values.len();
+        let slots = values
+            .iter()
+            .map(|v| {
+                if matches!(element, Element::Int | Element::Long)
+                    && !matches!(&**v, RuntimeValue::Int(_) | RuntimeValue::Bool(_))
+                {
+                    return Err(RuntimeError::TypeError);
+                }
+                slot(v, element.scalar())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut data = match element {
+            Element::Bool => {
+                let mut d = Vec::with_capacity(count.max(1));
+                d.extend(slots.iter().map(|&n| n as u8));
+                Data::Byte(d)
+            }
+            Element::Int | Element::Float => {
+                let mut d = Vec::with_capacity(count.max(1));
+                d.extend(slots.iter().map(|&n| n as u32));
+                Data::Word(d)
+            }
+            Element::Long | Element::Double => {
+                let mut d = Vec::with_capacity(count.max(1));
+                d.extend(slots);
+                Data::Wide(d)
+            }
+        };
+        let mut descriptor = Box::new(Descriptor {
+            data: data.address(),
+            offset: 0,
+            rank: i64::from(rank),
+            shape: [1; 3],
+            strides: [1; 3],
+            error: 0,
+        });
+        for (i, (&dimension, &stride)) in shape.iter().zip(&strides).enumerate() {
+            descriptor.shape[i] = dimension as i64;
+            descriptor.strides[i] = stride as i64;
+        }
+        Ok(Self {
+            descriptor,
+            data,
+            owner: owner.clone(),
+            element,
+            count,
+            shape,
+        })
+    }
+    pub(super) fn address(&mut self) -> u64 {
+        (&mut *self.descriptor as *mut Descriptor) as usize as u64
+    }
+    pub(super) fn matches(&self, address: u64, element: Element) -> bool {
+        address == (&*self.descriptor as *const Descriptor) as usize as u64
+            && element == self.element
+    }
+    fn array(&self) -> &NDArray {
+        let RuntimeValue::NDArray(a) = &*self.owner else {
+            unreachable!()
+        };
+        a
+    }
+    pub(super) fn writeback(&mut self) -> Result<(), RuntimeError> {
+        let d = &*self.descriptor;
+        if d.error == 1 {
+            return Err(RuntimeError::Index);
+        }
+        if d.error != 0
+            || d.offset != 0
+            || d.data != self.data.address()
+            || !(1..=3).contains(&d.rank)
+        {
+            return Err(RuntimeError::NDArrayValue);
+        }
+        let shape = d.shape[..d.rank as usize]
+            .iter()
+            .map(|&n| u64::try_from(n).map_err(|_| RuntimeError::NDArrayValue))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (strides, count) = shape_info(&shape)?;
+        if count != self.count || strides.iter().zip(&d.strides).any(|(&s, &v)| s as i64 != v) {
+            return Err(RuntimeError::NDArrayValue);
+        }
+        let values = self
+            .data
+            .slots()
+            .into_iter()
+            .map(|n| {
+                Rc::new(match self.element {
+                    Element::Bool => RuntimeValue::Bool(n != 0),
+                    Element::Int => RuntimeValue::Int((n as u32 as i32).into()),
+                    Element::Float => RuntimeValue::Float(f64::from(f32::from_bits(n as u32))),
+                    Element::Long => RuntimeValue::Int((n as i64).into()),
+                    Element::Double => RuntimeValue::Float(f64::from_bits(n)),
+                })
+            })
+            .collect();
+        self.array().machine_write(values)?;
+        self.shape = shape;
+        Ok(())
+    }
+    pub(super) fn finish(self, rank: u8) -> Result<Rc<RuntimeValue>, RuntimeError> {
+        if self.shape.len() != usize::from(rank) {
+            return Err(RuntimeError::NDArrayValue);
+        }
+        if self.array().machine_shape()? == self.shape {
+            Ok(self.owner)
+        } else {
+            self.array().reshape(self.shape.clone())
+        }
+    }
+}
+
+impl Emitter<'_> {
+    fn nd_field(&mut self, a: &Value, field: u8, axis: Option<&Value>) -> Value {
+        let suffix = axis
+            .map(|idx| format!(", i64 {}", idx.text))
+            .unwrap_or_default();
+        self.reg(Scalar::Ptr, format!("getelementptr {{ ptr, i64, i64, [3 x i64], [3 x i64], i64 }}, ptr {}, i32 0, i32 {field}{suffix}",a.text))
+    }
+    fn nd_load(&mut self, a: &Value, field: u8, axis: Option<&Value>) -> Value {
+        let ptr = self.nd_field(a, field, axis);
+        let ty = if field == 0 { Scalar::Ptr } else { Scalar::I64 };
+        self.reg(ty, format!("load {}, ptr {}, align 8", ty.ir(), ptr.text))
+    }
+    fn nd_store(&mut self, a: &Value, field: u8, axis: Option<&Value>, v: &Value) {
+        let ptr = self.nd_field(a, field, axis);
+        self.line(format!("store {}, ptr {}, align 8", v.typed(), ptr.text));
+    }
+    fn nd_count(&mut self, a: &Value, rank: u8) -> Value {
+        let mut count = Value::new(Scalar::I64, "1");
+        for i in 0..rank {
+            let size = self.nd_load(a, 3, Some(&Value::new(Scalar::I64, i.to_string())));
+            count = self.op("mul", &count, &size, Scalar::I64);
+        }
+        count
+    }
+    fn nd_element_ptr(&mut self, a: &Value, element: Element, offset: &Value) -> Value {
+        let data = self.nd_load(a, 0, None);
+        self.reg(
+            Scalar::Ptr,
+            format!(
+                "getelementptr {}, ptr {}, i64 {}",
+                element.storage_ir(),
+                data.text,
+                offset.text
+            ),
+        )
+    }
+    fn nd_read(&mut self, p: &Value, element: Element) -> Value {
+        if element == Element::Bool {
+            let v = self.raw_reg(format!("load i8, ptr {}, align 1", p.text));
+            self.reg(Scalar::Bool, format!("trunc i8 {v} to i1"))
+        } else {
+            self.reg(
+                element.scalar(),
+                format!(
+                    "load {}, ptr {}, align {}",
+                    element.storage_ir(),
+                    p.text,
+                    if matches!(element, Element::Long | Element::Double) {
+                        8
+                    } else {
+                        4
+                    }
+                ),
+            )
+        }
+    }
+    fn nd_write(&mut self, p: &Value, element: Element, v: &Value) {
+        let (typed, align) = if element == Element::Bool {
+            let byte = self.raw_reg(format!("zext i1 {} to i8", v.text));
+            (format!("i8 {byte}"), 1)
+        } else {
+            (
+                v.typed(),
+                if matches!(element, Element::Long | Element::Double) {
+                    8
+                } else {
+                    4
+                },
+            )
+        };
+        self.line(format!("store {typed}, ptr {}, align {align}", p.text));
+    }
+
+    pub(super) fn ndarray_access(
+        &mut self,
+        op: Op,
+        raw: &[&Term],
+        env: &mut HashMap<Name, Value>,
+        depth: usize,
+    ) -> Result<Value, String> {
+        let raw = if let Op::Get(rank, true) = op {
+            if raw.len() == usize::from(rank) + 2 {
+                if !matches!(&*peel(raw[0])?.node, TermNode::Var { .. }) {
+                    return Err("LLVM NDArray get requires static Copy evidence".into());
+                }
+                &raw[1..]
+            } else {
+                raw
+            }
+        } else {
+            raw
+        };
+        let args = raw
+            .iter()
+            .map(|t| self.expr(t, env, depth + 1))
+            .collect::<Result<Vec<_>, _>>()?;
+        let a = args.first().ok_or("LLVM NDArray operation arity")?.clone();
+        let Scalar::NDArray(element, rank) = a.logical else {
+            return Err("LLVM NDArray concrete argument required".into());
+        };
+        let rest = &args[1..];
+        let (expected, result) = match op {
+            Op::Get(r, _) if r == rank => (usize::from(rank), element.scalar()),
+            Op::Set(r) if r == rank => (usize::from(rank) + 1, a.logical),
+            Op::Dimension => (1, Scalar::I32),
+            Op::Count => (0, Scalar::I32),
+            Op::Fill => (1, a.logical),
+            Op::Reshape(1) => (0, Scalar::NDArray(element, 1)),
+            Op::Reshape(r) if rank == 1 => (usize::from(r), Scalar::NDArray(element, r)),
+            _ => return Err("LLVM NDArray operation rank mismatch".into()),
+        };
+        if rest.len() != expected {
+            return Err("LLVM NDArray operation arity mismatch".into());
+        }
+        // Never load even a descriptor from a blocked/null call result.
+        let state = self.reg(Scalar::I64, "load i64, ptr %state, align 8");
+        let ok = self.reg(Scalar::Bool, format!("icmp eq i64 {}, 0", state.text));
+        let nonnull = self.reg(Scalar::Bool, format!("icmp ne ptr {}, null", a.text));
+        let safe = self.op("and", &ok, &nonnull, Scalar::Bool);
+        let check = self.label_name();
+        let blocked = self.label_name();
+        let active = self.label_name();
+        let badrank = self.label_name();
+        let join = self.label_name();
+        self.cond(&safe, &check, &blocked);
+        self.start(blocked);
+        let err = self.reg(
+            Scalar::I64,
+            format!("select i1 {}, i64 6, i64 {}", ok.text, state.text),
+        );
+        self.line(format!("store {}, ptr %state, align 8", err.typed()));
+        let blocked_from = self.block.clone();
+        self.branch(&join);
+        self.start(check);
+        let actual = self.nd_load(&a, 2, None);
+        let rank_ok = self.reg(Scalar::Bool, format!("icmp eq i64 {}, {rank}", actual.text));
+        self.cond(&rank_ok, &active, &badrank);
+        self.start(badrank);
+        self.nd_store(&a, 5, None, &Value::new(Scalar::I64, "2"));
+        self.line("store i64 6, ptr %state, align 8");
+        let rank_from = self.block.clone();
+        self.branch(&join);
+        self.start(active);
+        let value = match op {
+            Op::Count => {
+                let count = self.nd_count(&a, rank);
+                self.cast(count, Scalar::I32)?
+            }
+            Op::Fill => {
+                let v = self.cast(rest[0].clone(), element.scalar())?;
+                let count = self.nd_count(&a, rank);
+                let from = self.block.clone();
+                let loop_label = self.label_name();
+                let body = self.label_name();
+                let end = self.label_name();
+                self.branch(&loop_label);
+                self.start(&loop_label);
+                let next_name = format!("%fill_next{}", self.next);
+                let idx = self.reg(
+                    Scalar::I64,
+                    format!("phi i64 [ 0, %{from} ], [ {next_name}, %{body} ]"),
+                );
+                let within = self.op("icmp ult", &idx, &count, Scalar::Bool);
+                self.cond(&within, &body, &end);
+                self.start(body);
+                let ptr = self.nd_element_ptr(&a, element, &idx);
+                self.nd_write(&ptr, element, &v);
+                self.line(format!("{next_name} = add i64 {}, 1", idx.text));
+                self.branch(&loop_label);
+                self.start(end);
+                a.clone()
+            }
+            Op::Get(..) | Op::Set(..) | Op::Dimension => {
+                let dimension = matches!(op, Op::Dimension);
+                let n = if dimension { 1 } else { usize::from(rank) };
+                let mut valid = Value::new(Scalar::Bool, "1");
+                let mut indices = vec![];
+                for (i, arg) in rest[..n].iter().enumerate() {
+                    if arg.logical != Scalar::I32 {
+                        return Err("LLVM NDArray coordinate must be Int".into());
+                    }
+                    let idx = self.cast(arg.clone(), Scalar::I64)?;
+                    let limit = if dimension {
+                        Value::new(Scalar::I64, rank.to_string())
+                    } else {
+                        self.nd_load(&a, 3, Some(&Value::new(Scalar::I64, i.to_string())))
+                    };
+                    let bound = self.op("icmp ult", &idx, &limit, Scalar::Bool);
+                    valid = self.op("and", &valid, &bound, Scalar::Bool);
+                    indices.push(idx);
+                }
+                let yes = self.label_name();
+                let no = self.label_name();
+                let done = self.label_name();
+                self.cond(&valid, &yes, &no);
+                self.start(yes);
+                let v = if dimension {
+                    let size = self.nd_load(&a, 3, Some(&indices[0]));
+                    self.cast(size, Scalar::I32)?
+                } else {
+                    let mut offset = self.nd_load(&a, 1, None);
+                    for (i, idx) in indices.iter().enumerate() {
+                        let stride =
+                            self.nd_load(&a, 4, Some(&Value::new(Scalar::I64, i.to_string())));
+                        let delta = self.op("mul", idx, &stride, Scalar::I64);
+                        offset = self.op("add", &offset, &delta, Scalar::I64);
+                    }
+                    let ptr = self.nd_element_ptr(&a, element, &offset);
+                    if matches!(op, Op::Set(..)) {
+                        let v = self.cast(rest[n].clone(), element.scalar())?;
+                        self.nd_write(&ptr, element, &v);
+                        a.clone()
+                    } else {
+                        self.nd_read(&ptr, element)
+                    }
+                };
+                let good = self.block.clone();
+                self.branch(&done);
+                self.start(no);
+                self.nd_store(&a, 5, None, &Value::new(Scalar::I64, "1"));
+                self.line("store i64 5, ptr %state, align 8");
+                let bad = self.block.clone();
+                self.branch(&done);
+                self.start(done);
+                self.reg(
+                    result,
+                    format!(
+                        "phi {} [ {}, %{good} ], [ {}, %{bad} ]",
+                        result.ir(),
+                        v.text,
+                        result.zero()
+                    ),
+                )
+            }
+            Op::Reshape(r) => {
+                let old = self.nd_count(&a, rank);
+                let mut shape = vec![];
+                let mut valid = Value::new(Scalar::Bool, "1");
+                if r == 1 {
+                    shape.push(old.clone())
+                } else {
+                    for arg in rest {
+                        if arg.logical != Scalar::I32 {
+                            return Err("LLVM NDArray dimension must be Int".into());
+                        }
+                        let size = self.cast(arg.clone(), Scalar::I64)?;
+                        // Unsigned comparison rejects negative and wider-than-Int dimensions.
+                        let bound = self.reg(
+                            Scalar::Bool,
+                            format!("icmp ule i64 {}, 2147483647", size.text),
+                        );
+                        valid = self.op("and", &valid, &bound, Scalar::Bool);
+                        shape.push(size);
+                    }
+                }
+                // Invalid dimensions remain rejected; use
+                // the source unsigned overflow intrinsic for each prefix.
+                let mut count = Value::new(Scalar::I64, "1");
+                for size in &shape {
+                    let product = self.raw_reg(format!(
+                        "call {{ i64, i1 }} @llvm.umul.with.overflow.i64(i64 {}, i64 {})",
+                        count.text, size.text
+                    ));
+                    count = self.reg(
+                        Scalar::I64,
+                        format!("extractvalue {{ i64, i1 }} {product}, 0"),
+                    );
+                    let overflow = self.reg(
+                        Scalar::Bool,
+                        format!("extractvalue {{ i64, i1 }} {product}, 1"),
+                    );
+                    let no_overflow =
+                        self.reg(Scalar::Bool, format!("xor i1 {}, true", overflow.text));
+                    valid = self.op("and", &valid, &no_overflow, Scalar::Bool);
+                }
+                let equal = self.op("icmp eq", &count, &old, Scalar::Bool);
+                valid = self.op("and", &valid, &equal, Scalar::Bool);
+                let yes = self.label_name();
+                let no = self.label_name();
+                let done = self.label_name();
+                self.cond(&valid, &yes, &no);
+                self.start(yes);
+                self.nd_store(&a, 2, None, &Value::new(Scalar::I64, r.to_string()));
+                let mut stride = Value::new(Scalar::I64, "1");
+                for i in (0..3).rev() {
+                    let size = shape
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_else(|| Value::new(Scalar::I64, "1"));
+                    let axis = Value::new(Scalar::I64, i.to_string());
+                    self.nd_store(&a, 3, Some(&axis), &size);
+                    self.nd_store(&a, 4, Some(&axis), &stride);
+                    stride = self.op("mul", &stride, &size, Scalar::I64);
+                }
+                let good = self.block.clone();
+                self.branch(&done);
+                self.start(no);
+                self.nd_store(&a, 5, None, &Value::new(Scalar::I64, "2"));
+                self.line("store i64 6, ptr %state, align 8");
+                let bad = self.block.clone();
+                self.branch(&done);
+                self.start(done);
+                self.reg(
+                    result,
+                    format!("phi ptr [ {}, %{good} ], [ null, %{bad} ]", a.text),
+                )
+            }
+        };
+        let success = self.block.clone();
+        self.branch(&join);
+        self.start(join);
+        Ok(self.reg(
+            result,
+            format!(
+                "phi {} [ {}, %{success} ], [ {}, %{rank_from} ], [ {}, %{blocked_from} ]",
+                result.ir(),
+                value.text,
+                result.zero(),
+                result.zero()
+            ),
+        ))
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[test]
+fn descriptor_abi_matches_source_layout() {
+    use std::mem::{offset_of, size_of};
+    assert_eq!(size_of::<Descriptor>(), 80);
+    assert_eq!(offset_of!(Descriptor, data), 0);
+    assert_eq!(offset_of!(Descriptor, offset), 8);
+    assert_eq!(offset_of!(Descriptor, rank), 16);
+    assert_eq!(offset_of!(Descriptor, shape), 24);
+    assert_eq!(offset_of!(Descriptor, strides), 48);
+    assert_eq!(offset_of!(Descriptor, error), 72);
+}

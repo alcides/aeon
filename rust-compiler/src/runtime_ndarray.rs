@@ -116,7 +116,7 @@ fn dims(values: &[Value]) -> Result<Vec<u64>> {
         .collect()
 }
 
-fn shape_info(shape: &[u64]) -> Result<(Vec<u64>, usize)> {
+pub(crate) fn shape_info(shape: &[u64]) -> Result<(Vec<u64>, usize)> {
     if !(1..=3).contains(&shape.len()) || shape.iter().any(|&n| n > LIMIT) {
         return Err(RuntimeError::NDArrayValue);
     }
@@ -202,6 +202,24 @@ impl NDArray {
         self.0.borrow().clone().ok_or(RuntimeError::NDArrayValue)
     }
 
+    pub(crate) fn machine_stage(&self) -> Result<(Vec<u64>, Vec<u64>, Vec<Value>)> {
+        let state = self.state()?;
+        let values = state.storage.read()?;
+        if values.len() != state.count {
+            return Err(RuntimeError::NDArrayValue);
+        }
+        Ok((state.shape, state.strides, values))
+    }
+    pub(crate) fn machine_shape(&self) -> Result<Vec<u64>> {
+        Ok(self.state()?.shape)
+    }
+    pub(crate) fn machine_write(&self, values: Vec<Value>) -> Result<()> {
+        let state = self.state()?;
+        if values.len() != state.count {
+            return Err(RuntimeError::NDArrayValue);
+        }
+        state.storage.write(values)
+    }
     pub(crate) fn snapshot(&self) -> Result<Value> {
         Ok(val(RuntimeValue::ReadOnlyBuffer(ReadOnlyBuffer(
             self.consume()?.storage,
@@ -211,7 +229,7 @@ impl NDArray {
         self.0.borrow_mut().take().ok_or(RuntimeError::NDArrayValue)
     }
 
-    fn reshape(&self, shape: Vec<u64>) -> Result<Value> {
+    pub(crate) fn reshape(&self, shape: Vec<u64>) -> Result<Value> {
         let current = self.state()?;
         let (strides, count) = shape_info(&shape)?;
         if current.count != count {

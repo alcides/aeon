@@ -2397,3 +2397,72 @@ Native LLVM 19.1.7 vs source 22.1.0; Z3 5.4.1.0. Remaining:
 native NDArray CPU descriptor ABI and real machine operations, general
 collective plans, device/provider coherency, GPU, broader bindings,
 native synthesis, LSP and full product parity.
+
+### Checkpoint 46: real CPU ranked NDArray descriptor ABI
+
+The native CPU runner now stages concrete `NDArray a Rank1/2/3`
+parameters in stable aligned host-owned buffers and a descriptor with the
+source C ABI: data, offset, rank, three shape entries, three stride
+entries, error (80 bytes on x86-64, verified field offsets). It carries
+one descriptor address in a trampoline argument slot; the result must
+match an exact registered descriptor and its element kind. The adapter
+supports Int, Float, Long, Double and Bool storage widths, including
+distinct empty allocations. No raw address is exposed to Aeon.
+
+The linked prelude intrinsics are identified by their exact native
+bodies and Name identities. Actual LLVM code implements rank-specific
+get/take/set, count, dimension, fill, to_1d, from_1d2 and from_1d3.
+Static Copy evidence for get is erased, not called. Index checks dominate
+all element GEP/load/store instructions; actual descriptor rank and
+shared error state are checked before any field access. Reshape checks
+signed dimension bounds and every unsigned product overflow, followed
+by equal element count, before changing rank, shape or strides.
+Zero-sized dimensions and large unused suffix strides are preserved.
+Fill loops traverse only the staged element count.
+
+Successful invocation validates all registered descriptors in argument
+order, writes each staged allocation back to its original host storage
+with the ordinary/managed version rules, and transfers the returned
+owner only when its shape changes. Scalar results do not publish a
+descriptor's reshaped dimensions to the owner. Prior valid earlier
+arguments can be written back before a later descriptor error, as in
+the reference. No invalid pointer is dereferenced at the host boundary.
+The native shared first-error guard explicitly stops further operations
+on invalid/unchecked inputs rather than reproducing the source's
+possible later side effects after a failed descriptor operation.
+No general foreign pointer manipulation is exposed.
+
+Coverage is concrete rank 1–3, scalar reads/writes, identity, count and
+dimension, zero axes, reshape round-trip and reshape+fill in the same
+compiled function. Long/Double are witnessed at the raw machine seam,
+not claimed as checked-source coverage: the frozen surface compiler
+did not lower the corresponding attempted native-literal programs.
+Separate raw reference and Rust tests cover ABI offsets, bad index and
+reshape, overflow, host identity, all five scalar widths, ordered
+partial write-back and scalar reshape shape preservation. The real
+source examples zero_matrix_2d and zero_volume_3d use the CPU decorator
+in the installed-CLI witnesses, not a GPU/fallback claim.
+No arbitrary Unit/discard lowering, private row subdescriptors,
+NDArray collective kernels, general ArrayPlan, device coherency, GPU,
+broader providers, synthesis, LSP or full product parity is claimed.
+
+Validation of this slice: **41 additional checked-source actual machine
+comparisons, zero mismatches**, required native LLVM 19.1.7 vs reference
+LLVM 22.1.0; **223 Rust tests** with actual LLVM required; 27 focused
+source CPU/descriptor tests passed (four warnings). Raw witnesses are
+outside the checked-source denominator. Existing installed CPU CLI
+32 exact comparisons, contract check and three each of unsupported,
+resource and library controls passed; both additional original-example
+CPU variants produced exact outputs (0 and 0.0). All-target/all-feature
+build, formatting and Clippy -D warnings passed. The full earlier
+differential corpus is rechecked separately, and the 41 new actual
+machine comparisons are now included in the CI aggregate harness.
+
+Final aggregate: **66,631 independent requests, zero mismatches**
+(66,590 previous corpus re-run + 41 new actual checked-source NDArray
+machine requests from the new smoke harness). Native installed CLI
+34 exact successes with Python absent from PATH; all former contract,
+unsupported, resource and library controls pass. Six relevant earlier
+PATH-absent smoke suites (LLVM scalar, Array, refinements, NDArray host,
+Array host, contracts) and three generator checks passed; precommit
+passed. CI now runs the integrated 66,631-request corpus.
