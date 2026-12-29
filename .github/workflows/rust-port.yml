@@ -70,6 +70,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/horn_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native execution and refinement folding smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native Array runtime ABI (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/array_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native whole checked-core smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/verification_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native theorem completion smoke (Python absent from PATH)
@@ -84,6 +86,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/core_display_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Standalone installed native check-mode parity (outside checkout)
         run: .venv/bin/python rust-compiler/tests/native_check_cli.py --binary rust-compiler/target/debug/aeon-native
+      - name: Standalone installed native normal CLI parity (outside checkout)
+        run: .venv/bin/python rust-compiler/tests/native_run_cli.py --binary rust-compiler/target/debug/aeon-native
       - name: Native authenticated artifact persistence across processes
         run: .venv/bin/python rust-compiler/tests/native_artifact_cli.py --binary rust-compiler/target/debug/aeon-native
       - run: .venv/bin/python rust-compiler/tests/differential.py --probe rust-compiler/target/debug/aeon-port-probe

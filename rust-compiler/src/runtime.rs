@@ -9,7 +9,9 @@ use crate::{
     smt_numeric::HostNumber,
 };
 use num_bigint::{BigInt, Sign};
-use std::{cmp::Ordering, rc::Rc};
+use std::{cell::RefCell, cmp::Ordering, rc::Rc};
+#[path = "runtime_array.rs"]
+mod runtime_array;
 
 type Value = Rc<RuntimeValue>;
 type Env = usize;
@@ -40,7 +42,9 @@ pub enum RuntimeValue {
     Int(BigInt),
     Float(f64),
     String(String),
-    Array(Vec<Value>),
+    // Python list identity must survive a checked consuming Array.set.
+    // The Rust value holds actual mutable storage shared by Rc aliases.
+    Array(RefCell<Vec<Value>>),
     Tuple(Vec<Value>),
     Set(Vec<Value>),
     Callable(Callable),
@@ -110,7 +114,7 @@ fn literal(v: &CoreValue) -> Value {
         CoreValue::Int(v) => RuntimeValue::Int(v.0.clone()),
         CoreValue::Float(v) => RuntimeValue::Float(f64::from_bits(*v)),
         CoreValue::String(v) => RuntimeValue::String(v.clone()),
-        CoreValue::Array(v) => RuntimeValue::Array(v.iter().map(literal).collect()),
+        CoreValue::Array(v) => RuntimeValue::Array(RefCell::new(v.iter().map(literal).collect())),
     })
 }
 impl RuntimeValue {
@@ -131,7 +135,8 @@ impl RuntimeValue {
             Self::Int(v) => v.sign() != Sign::NoSign,
             Self::Float(v) => *v != 0.0,
             Self::String(v) => !v.is_empty(),
-            Self::Array(v) | Self::Tuple(v) | Self::Set(v) => !v.is_empty(),
+            Self::Array(v) => !v.borrow().is_empty(),
+            Self::Tuple(v) | Self::Set(v) => !v.is_empty(),
             Self::Callable(_) | Self::NativeModule(_) => true,
         }
     }
@@ -151,35 +156,70 @@ impl RuntimeValue {
         }
     }
     fn repr(&self, top: bool) -> Result<String> {
-        Ok(match self {
-            Self::Unit => "None".into(),
-            Self::Bool(true) => "True".into(),
-            Self::Bool(false) => "False".into(),
-            Self::Int(n) => n.to_string(),
-            Self::Float(f) => crate::ast::python_float(*f),
-            Self::String(s) if top => s.clone(),
-            Self::String(s) => crate::vcs::python_string_repr(s),
-            Self::Array(v) | Self::Tuple(v) => {
-                let items = v
-                    .iter()
-                    .map(|x| x.repr(false))
-                    .collect::<Result<Vec<_>>>()?;
-                if matches!(self, Self::Array(_)) {
-                    format!("[{}]", items.join(", "))
-                } else {
-                    format!(
-                        "({}{})",
-                        items.join(", "),
-                        if items.len() == 1 { "," } else { "" }
-                    )
+        let mut out = String::new();
+        self.render_into(&mut out, top, 0)?;
+        Ok(out)
+    }
+    fn render_into(&self, out: &mut String, top: bool, depth: usize) -> Result<()> {
+        // The output boundary must also bound rendering itself, before
+        // allocating a potentially exponential shared-array representation.
+        if depth > 128 {
+            return Err(RuntimeError::ResourceLimit);
+        }
+        let append = |out: &mut String, text: &str| {
+            if out.len().saturating_add(text.len()) > 1_000_000 {
+                return Err(RuntimeError::ResourceLimit);
+            }
+            out.push_str(text);
+            Ok(())
+        };
+        match self {
+            Self::Unit => append(out, "None"),
+            Self::Bool(true) => append(out, "True"),
+            Self::Bool(false) => append(out, "False"),
+            Self::Int(n) => {
+                if n.bits() > 1_000_000 {
+                    return Err(RuntimeError::ResourceLimit);
                 }
+                append(out, &n.to_string())
+            }
+            Self::Float(f) => append(out, &crate::ast::python_float(*f)),
+            Self::String(s) if top => append(out, s),
+            Self::String(s) => {
+                if s.len() > 1_000_000 {
+                    return Err(RuntimeError::ResourceLimit);
+                }
+                append(out, &crate::vcs::python_string_repr(s))
+            }
+            Self::Array(v) => {
+                append(out, "[")?;
+                for (i, x) in v.borrow().iter().enumerate() {
+                    if i != 0 {
+                        append(out, ", ")?;
+                    }
+                    x.render_into(out, false, depth + 1)?;
+                }
+                append(out, "]")
+            }
+            Self::Tuple(v) => {
+                append(out, "(")?;
+                for (i, x) in v.iter().enumerate() {
+                    if i != 0 {
+                        append(out, ", ")?;
+                    }
+                    x.render_into(out, false, depth + 1)?;
+                }
+                if v.len() == 1 {
+                    append(out, ",")?;
+                }
+                append(out, ")")
             }
             // Python set iteration and function repr depend on hashing/addresses.
             // Report the still-unported observable, not an invented print result.
             Self::Set(_) | Self::Callable(_) | Self::NativeModule(_) => {
-                return Err(RuntimeError::UnsupportedNative("print repr".into()));
+                Err(RuntimeError::UnsupportedNative("print repr".into()))
             }
-        })
+        }
     }
 }
 
@@ -197,8 +237,11 @@ fn equal(a: &Value, b: &Value) -> bool {
         (RuntimeValue::Unit, RuntimeValue::Unit) => true,
         (RuntimeValue::NativeModule(a), RuntimeValue::NativeModule(b)) => a == b,
         (RuntimeValue::String(a), RuntimeValue::String(b)) => a == b,
-        (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b))
-        | (RuntimeValue::Array(a), RuntimeValue::Array(b)) => {
+        (RuntimeValue::Array(a), RuntimeValue::Array(b)) => {
+            let (a, b) = (a.borrow(), b.borrow());
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| item_eq(a, b))
+        }
+        (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| item_eq(a, b))
         }
         (RuntimeValue::Set(a), RuntimeValue::Set(b)) => a.len() == b.len() && subset(a, b),
@@ -215,17 +258,20 @@ fn compare(a: &Value, b: &Value) -> Result<Option<Ordering>> {
     }
     match (&**a, &**b) {
         (RuntimeValue::String(a), RuntimeValue::String(b)) => Ok(Some(a.cmp(b))),
-        (RuntimeValue::Array(a), RuntimeValue::Array(b))
-        | (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b)) => {
-            for (x, y) in a.iter().zip(b) {
-                if !item_eq(x, y) {
-                    return compare(x, y);
-                }
-            }
-            Ok(Some(a.len().cmp(&b.len())))
+        (RuntimeValue::Array(a), RuntimeValue::Array(b)) => {
+            compare_sequence(&a.borrow(), &b.borrow())
         }
+        (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b)) => compare_sequence(a, b),
         _ => Err(RuntimeError::TypeError),
     }
+}
+fn compare_sequence(a: &[Value], b: &[Value]) -> Result<Option<Ordering>> {
+    for (x, y) in a.iter().zip(b) {
+        if !item_eq(x, y) {
+            return compare(x, y);
+        }
+    }
+    Ok(Some(a.len().cmp(&b.len())))
 }
 fn from_num(n: HostNumber) -> Value {
     val(match n {
@@ -311,6 +357,7 @@ pub struct Evaluator<'a> {
     fuel: usize,
     binding_budget: usize,
     math_imported: bool,
+    functools_imported: bool,
     pub output: String,
     pub trace: Option<Vec<TraceEntry>>,
     trace_stack: Vec<usize>,
@@ -369,6 +416,7 @@ impl<'a> Evaluator<'a> {
             fuel: 1_000_000,
             binding_budget: 4_000_000,
             math_imported: false,
+            functools_imported: false,
             output: String::new(),
             trace: None,
             trace_stack: vec![],
@@ -460,10 +508,16 @@ impl<'a> Evaluator<'a> {
                     while let TypeApplication { body, .. } = &*head.node {
                         head = body;
                     }
-                    if matches!(&*head.node,Var{name} if name.pretty()=="native_import")
-                        && matches!(&*v, RuntimeValue::NativeModule(NativeProvider::Math))
-                    {
-                        self.math_imported = true;
+                    if matches!(&*head.node,Var{name} if name.pretty()=="native_import") {
+                        match &*v {
+                            RuntimeValue::NativeModule(NativeProvider::Math) => {
+                                self.math_imported = true
+                            }
+                            RuntimeValue::NativeModule(NativeProvider::Functools) => {
+                                self.functools_imported = true
+                            }
+                            _ => {}
+                        }
                     }
                     return Ok(v);
                 }
@@ -630,7 +684,13 @@ impl<'a> Evaluator<'a> {
             },
             "print" => {
                 let text = a.repr(true)?;
-                if self.output.len().saturating_add(text.len()) > 1_000_000 {
+                if self
+                    .output
+                    .len()
+                    .saturating_add(text.len())
+                    .saturating_add(1)
+                    > 1_000_000
+                {
                     return Err(RuntimeError::ResourceLimit);
                 }
                 self.output.push_str(&text);
@@ -681,17 +741,11 @@ impl<'a> Evaluator<'a> {
                             }
                             Ok(val(String(format!("{x}{y}"))))
                         }
-                        (Array(x), Array(y)) | (Tuple(x), Tuple(y)) => {
-                            if x.len() + y.len() > 100_000 {
-                                return Err(RuntimeError::ResourceLimit);
-                            }
-                            let items = x.iter().chain(y).cloned().collect();
-                            Ok(val(if matches!(&**a, Array(_)) {
-                                Array(items)
-                            } else {
-                                Tuple(items)
-                            }))
+                        (Array(x), Array(y)) => {
+                            let (x, y) = (x.borrow(), y.borrow());
+                            Ok(val(Array(RefCell::new(concat(&x, &y)?))))
                         }
+                        (Tuple(x), Tuple(y)) => Ok(val(Tuple(concat(x, y)?))),
                         _ => numeric(op, a, b),
                     },
                     "-" | "*" | "/" | "%" => numeric(op, a, b),
@@ -744,7 +798,11 @@ impl<'a> Evaluator<'a> {
                             return Err(RuntimeError::TypeError);
                         };
                         match &**a {
-                            Array(xs) | Tuple(xs) => Ok(xs[index(i, xs.len())?].clone()),
+                            Array(xs) => {
+                                let xs = xs.borrow();
+                                Ok(xs[index(i, xs.len())?].clone())
+                            }
+                            Tuple(xs) => Ok(xs[index(i, xs.len())?].clone()),
                             String(s) => {
                                 let i = index(i, s.chars().count())?;
                                 Ok(val(String(
@@ -761,6 +819,10 @@ impl<'a> Evaluator<'a> {
     }
     fn generated(&mut self, s: &str, env: Env, depth: usize) -> Result<Value> {
         use RuntimeValue::*;
+        // Actual bundled Array ABI, restricted to the exact source snippets.
+        if let Some(result) = self.array_native(s, env, depth) {
+            return result;
+        }
         // Native math's actual module handle and four source top-level
         // scalar constants. This deliberately does not evaluate arbitrary
         // snippets (or grant an import merely because a string says math).
@@ -944,6 +1006,12 @@ fn recursor_expression(
     }
     Some(expr)
 }
+fn concat(a: &[Value], b: &[Value]) -> Result<Vec<Value>> {
+    if a.len().saturating_add(b.len()) > 100_000 {
+        return Err(RuntimeError::ResourceLimit);
+    }
+    Ok(a.iter().chain(b).cloned().collect())
+}
 fn index(mut i: BigInt, n: usize) -> Result<usize> {
     if i.sign() == Sign::Minus {
         i += n;
@@ -1036,6 +1104,6 @@ mod tests {
         assert!(!equal(&nan, &nan));
         assert!(item_eq(&nan, &nan));
         assert!(subset(&[int(1)], &[boolean(true)]));
-        assert!(!val(RuntimeValue::Array(vec![])).hashable());
+        assert!(!val(RuntimeValue::Array(RefCell::new(vec![]))).hashable());
     }
 }

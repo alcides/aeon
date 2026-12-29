@@ -1819,3 +1819,60 @@ three assertion-message comparisons, and 46 installed native cache
 process invocations with 14 independent source comparisons all passed.
 No normal-runtime, LLVM/GPU, full diagnostic/LSP or synthesis parity
 claim.
+
+## Stage 37: normal concrete source execution and Array runtime
+
+The standalone installed executable now has a real normal evaluation mode
+after successful native source compilation and link, using the actual
+linked term and constructor registry. The compiler does not run rejected
+programs; `--check` still performs no runtime evaluation. In normal
+mode the authored main application uses Int 1, including with
+`--no-main`; the synthetic no-main expression and the returned value
+are not printed, as in the original CLI. Actual runtime stdout follows
+actual compile stdout. Runtime exception categories and exit status
+are preserved for implemented operations; no Python traceback is
+manufactured. An unsupported operation or explicit runtime resource
+limit exits nonzero, retaining observed previous output. A cached
+ordinary library retains its typed core and still evaluates its actual
+runtime initializer during each independent run, without replaying old
+compile-time effects.
+
+Backend discovery follows the source Let/Rec spine, same-base-name
+truthy metadata discovery and exact-name/ordered fallback selection.
+Positive LLVM/GPU targets explicitly fail normal native preparation
+until their actual backend has been ported; a disabled flag remains
+ordinary native evaluation. This is not a GPU/LLVM interpreter
+substitution. General synthesis and remaining holes are explicit
+unsupported gates. The runtime-verification flags are honored as
+check-only flags, but requested normal runtime contracts still reject
+until actually implemented. Other unported CLI modes also reject.
+
+The bundled Array interpreter ABI now implements actual list storage,
+including mutation with original identity, independent physical copy,
+wrapper projection/continuations, read/borrow, constructors, reverse,
+map/filter/imap/zip and right fold through native callbacks, sum of
+arbitrary Int and compensated Float mean, and the remaining exact
+source Array expressions. Array operations are explicit Rust
+implementations of the known standard-library snippets; foreign
+Python code is not executed. Compile-time and runtime evaluator share
+this ABI. Source reference effects and errors are independently compared.
+The typed linearity discipline does not allow cycles or arbitrary
+aliased mutation through callbacks; a forged cyclic insertion through
+trusted foreign code explicitly fails. Invalid trusted numeric values
+outside the implemented ABI, expanded representation, extreme resource
+usage and non-deterministic host repr remain explicit limitations; do
+not treat an unsupported observation as a successful evaluation.
+No general native provider/foreign host, runtime contract, LLVM/GPU,
+synthesis or full product parity claim yet.
+
+Validation: 64,922 aggregate native/source differential requests,
+zero mismatches; 160 independent direct actual Array comparisons,
+197 native Rust tests and 174 frozen focused source tests passed.
+Actual installed normal CLI had 53 native invocations and 52
+independent source invocations (43 exact stream/exit, one actual
+runtime error class, seven separately asserted unsupported gates,
+two warm/cold runtime cache cases); no mismatch within the specified
+comparison/gate contract. Existing check and cache CLI suites also
+passed: 43 check file invocations and 46 native cache process
+invocations/14 independent source comparisons. No full foreign host,
+runtime-contract, LLVM/GPU or synthesis parity claim.

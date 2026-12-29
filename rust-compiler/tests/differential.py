@@ -285,6 +285,7 @@ def main():
         smt_prepare_differential.connected_reachability_corpus(),
         smt_prepare_differential.connected_preconditions_corpus(),
         runtime_differential.corpus(),
+        runtime_differential.array_corpus(),
         runtime_differential.connected_corpus(),
         refinement_exec_differential.corpus(),
         refinement_exec_differential.connected_corpus(),

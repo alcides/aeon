@@ -336,16 +336,16 @@ def check(binary, compare=True):
                 mismatches.append((name, "observed compile-time output", expected_output[name], native.stdout))
             if name in {"no-execution", "core-llvm-no-execution"} and (native.stdout or native.stderr):
                 mismatches.append((name, "native ran user main", native.stdout, native.stderr))
-        # Non-check invocation is rejected rather than silently typechecking.
-        denied = subprocess.run(
-            [str(executable), str(project / "good.ae")],
+        # The same verified print program actually runs without --check.
+        executed = subprocess.run(
+            [str(executable), str(project / "no-execution.ae")],
             cwd=project,
             env=native_env,
             capture_output=True,
             encoding="utf-8",
             timeout=30,
         )
-        assert denied.returncode == 16 and "only --check" in denied.stderr
+        assert (executed.returncode, executed.stdout, executed.stderr) == (0, "987654321\n", "")
         print(
             f"Native installed --check: {count} file invocations; {streams} exact stream comparisons; "
             f"{alpha_streams} binder-only normalized and {assertion_streams} assertion-message comparisons; {len(mismatches)} mismatches"

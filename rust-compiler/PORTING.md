@@ -2537,3 +2537,99 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   RL_MCTS 1 failed, 42 passed), consistent with the previously diagnosed
   fresh cvc5 and scikit-learn dependency drift. No production Python
   change, merge, or cutover.
+
+### 37. Native normal CLI execution and bundled Array ABI
+
+- The installed native entry point now runs actual checked-and-linked
+  concrete source without `--check`. The real compiler and link metadata
+  must succeed first. It invokes the native evaluator with the exact
+  compiled constructor registry and linked core. The already-ported
+  source main selection applies authored `main` to Int 1 even under
+  `--no-main`; without an authored main, `--no-main` leaves the final
+  literal 1. The source CLI discards the returned value: only actual
+  compile-time and runtime stdout are printed, in order. Runtime output
+  preceding failure is retained, and the actual exception category
+  maps to exit 1 without a host-Python traceback. Explicit unsupported
+  or resource-limited execution returns 16 rather than false success.
+  Static errors never execute the program.
+- Backend discovery/selection now follows the source
+  `MultiBackendPipeline` top-level Let/Rec spine and ordered metadata
+  base-name matching, with exact-name then first base-name record for
+  resolution. Source literal truthiness covers zero, empty strings,
+  Unit and non-finite float flags. A target discovered via another
+  same-name record can still select CPU even when the exact record has
+  no active flag. Active LLVM/GPU targets are explicitly deferred
+  before evaluation, with no silent interpreter substitute. Falsy
+  flags allow real normal execution. Actual `--check` still does not
+  prepare runtime or backends. Runtime verification flags
+  `--runtime-verification`/`--contracts` are recognized but normal
+  execution explicitly refuses until the contract layer is implemented;
+  check-only accepts them as the source does. Open holes, general
+  synthesis and other unported mode flags explicitly fail.
+- Native runtime representation now has actual shared mutable Array
+  storage. `Array.set` updates the same backing list, not a copied
+  substitute, while `Array.copy` returns the original and a distinct
+  shallow copy. The exact fixed source expressions in `Array.ae`
+  implement the bundled list constructors (1/2/4/8/16/32), length,
+  repeat/concat/dispose, borrowed get/take/head, wrappers and both
+  curried continuation fields, update, reverse, map/filter/owned map,
+  imap, zip-with, count, right fold, sum (arbitrary Int), Float mean
+  (Python 3.12 compensated summation), scale/vadd and consume. Actual
+  callback order and failures flow through the native evaluator, with
+  the source `functools` import identity/lexical shadow rule for the
+  right fold. The exact generated/native ABI forms are recognized,
+  not arbitrary Python expression evaluation. Wrong trusted foreign
+  values outside the typed numeric ABI explicitly fail rather than
+  approximate unsupported Python values. Normal source-linear arrays
+  cannot cycle; a forged cyclic array insertion explicitly refuses
+  before mutation. Array length/allocation, runtime fuel, output size
+  and expanded shared-value representation have actual resource bounds.
+  The source typed ownership check is still authoritative for allowed
+  moves and scopes; callbacks on actual arrays traverse a snapshot of
+  references under that discipline. No claim for arbitrary Python
+  aliasing outside the implemented ABI.
+- Source comparisons include 160 actual direct Array runtime operations
+  (including direct untyped alias controls for true mutation versus
+  copy-on-write, copy independence, runtime index errors, callback
+  effects and order, exact huge Int and compensated Float results).
+  Installed native normal source cases cover main selection/ignored
+  value, side effects, erasure and recursion, imports/List/class
+  dictionaries/Math constants, real checked Array programs, disabled
+  metadata flags, rejected core and prior runtime stdout on actual
+  division failure. Resource/unsupported/backends/holes are explicit
+  gates, not classified as successful parity. Native authenticated
+  warm artifact case still runs the actual imported runtime initializer
+  on every execution; this is distinct from compile-time output.
+- Next: actual runtime contract checking (including curried/callback
+  blame and captured lexical predicates), additional native providers,
+  LLVM/GPU compilation/execution, general synthesis/search validation,
+  full CLI/LSP/packaging. Default Python remains authoritative.
+- Final verification: **64,922 aggregate differential requests, zero
+  mismatches** (11m8.060s while the separate next-stage build was
+  running); 160 new independent direct Array runtime comparisons,
+  zero mismatches. **197 Rust tests**, all-target/all-feature build,
+  fmt and Clippy -D warnings passed. All eight previous native
+  PATH-absent smoke scripts and the new 160-case Array smoke passed;
+  all three native grammar/Unicode generation checks passed. Installed
+  normal CLI **53 native invocations**: 43 exact stream/exit, one
+  runtime error-class comparison, seven explicit unsupported gates
+  (six independent source reference checks), two real cache
+  invocations, with **52 independent source invocations** in total,
+  zero mismatches within those explicitly stated comparison/gate
+  contracts. Existing installed --check 43 file invocations (30 exact
+  stream, three binder-only normalized and three assertion-message
+  comparisons; zero mismatches), including actual normal print
+  tripwire, and cache CLI **46 native OS invocations/14 independent
+  source comparisons**, zero mismatches. No dynamic Python or Z3
+  linkage. Frozen focused Python Array/ownership/recursion/typeclass
+  reference tests **174 passed** (six warnings, 226.29s), including the
+  isolated type-directed synthesis linking test mentioned below;
+  precommit passed. Prior exact checkpoint 36 Rust CI 52460811330 and
+  Docs 52460811241 succeeded. Independent Python application
+  52460811257 failed: 33 failures, 7,549 passed, 303 skipped; 31 cvc5 API
+  failures, sklearn PassiveAggressiveClassifier import failure, and one
+  additional source TDSyn budget-exhaustion failure in
+  test_imported_class_identity_survives_linking (passed locally in the
+  frozen focused suite; underlying reason for CI search exhaustion
+  is not established). Optional RL_MCTS 1 failure/42 passed, cvc5 API.
+  No production Python change, merge, or cutover.

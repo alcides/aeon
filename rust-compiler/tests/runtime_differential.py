@@ -302,3 +302,117 @@ def connected_corpus():
                 "evaluate_core": True,
             },
         }
+
+
+def array_corpus():
+    """Exact source Array.ae runtime ABI, including mutation and callbacks.
+
+    Use the original evaluator on the actual native snippets. These direct
+    cases complement the checked-source normal CLI cases.
+    """
+
+    def native(text):
+        return app("native", lit(text))
+
+    def bindings(values, term):
+        for name, value in reversed(values):
+            term = let(name, value, term)
+        return term
+
+    yield request(native("[]"))
+    yield request(native("None"))
+    for count in (1, 2, 4, 8, 16, 32):
+        names = [f"x{i}" for i in range(count)]
+        yield request(bindings([(n, lit(i)) for i, n in enumerate(names)], native(f"[{', '.join(names)}]")))
+    for n in (-2, 0, 1, 4, 32):
+        yield request(bindings([("n", lit(n)), ("v", lit("é😀"))], native("[v] * n")))
+    for xs in ([], [1], [1, 2, 3], [2**90, -(2**89), 2], [True, False, 2]):
+        for expr in ("len(arr)", "sum(arr)", "arr[::-1]", "arr[0]"):
+            yield request(let("arr", lit(xs), native(expr)))
+        for i in (-5, -1, 0, 2, 7):
+            for expr in ("arr[i]", "(arr[i], arr)", "(arr.__setitem__(i, x), arr)[1]"):
+                yield request(bindings([("arr", lit(xs)), ("i", lit(i)), ("x", lit(999))], native(expr)))
+    # Array.copy keeps the first half's buffer identity, but the second
+    # storage is independent. A direct untyped fixture intentionally uses
+    # an alias to distinguish a real mutation from copy-on-write.
+    for i, x in [(0, 100), (-1, 200)]:
+        yield request(
+            bindings(
+                [
+                    ("arr", lit([3, 5, 7])),
+                    ("alias", v("arr")),
+                    ("pr", native("(arr, list(arr))")),
+                    ("i", lit(i)),
+                    ("x", lit(x)),
+                    ("updated", native("(arr.__setitem__(i, x), arr)[1]")),
+                ],
+                let("printed", app("print", v("alias")), v("pr")),
+            )
+        )
+    yield request(
+        bindings(
+            [("arr", lit([5, 9])), ("i", lit(1)), ("g", native("(arr[i], arr)"))],
+            let("p", app("print", native("g[0]")), native("g[1]")),
+        )
+    )
+    for expr in ("pr[0]", "pr[1]"):
+        yield request(bindings([("arr", lit([3, 7])), ("pr", native("(arr, list(arr))"))], native(expr)))
+    # Source exact tuple wrappers feed both values through curried callbacks.
+    for xs in ([], [1, 2, 3], [0, -3, 5]):
+        for expr, callback in (
+            ("list(map(f, arr))", lam("x", app("+", v("x"), lit(1)))),
+            ("list(filter(f, arr))", lam("x", app(">", v("x"), lit(1)))),
+            ("sum(1 for x in arr if f(x))", lam("x", app(">", v("x"), lit(1)))),
+            ("[f(i)(x) for i, x in enumerate(arr)]", lam("i", lam("x", app("+", v("i"), v("x"))))),
+        ):
+            yield request(bindings([("arr", lit(xs)), ("f", callback)], native(expr)))
+        # Observable callback order, and a non-associative right fold.
+        yield request(
+            bindings(
+                [("arr", lit(xs)), ("f", lam("x", let("p", app("print", v("x")), app("+", v("x"), lit(1)))))],
+                native("list(map(f, arr))"),
+            )
+        )
+        yield request(
+            rec(
+                "alias",
+                app("native_import", lit("functools")),
+                bindings(
+                    [("arr", lit(xs)), ("z", lit(0)), ("f", lam("x", lam("a", app("-", v("x"), v("a")))))],
+                    native("functools.reduce(lambda acc, curr: f(curr)(acc), reversed(arr), z)"),
+                ),
+            )
+        )
+    for xs, ys in [([], []), ([1], [2]), ([1, 2, 3], [7, 9]), ([1.5, 2.5], [2.0, -1.0])]:
+        for expr in ("xs + ys", "[f(x)(y) for x, y in zip(xs, ys)]", "[a + b for a, b in zip(xs, ys)]"):
+            yield request(
+                bindings(
+                    [("xs", lit(xs)), ("ys", lit(ys)), ("f", lam("x", lam("y", app("-", v("x"), v("y")))))],
+                    native(expr),
+                )
+            )
+    for xs in ([], [0.0], [-0.0], [1.0, 2.0, 3.0], [1e16, 1.0, -1e16], [1e308, 1e308], [float("inf"), -1.0]):
+        yield request(let("arr", lit(xs), native("(sum(arr) / len(arr)) if len(arr) else 0.0")))
+        yield request(bindings([("arr", lit(xs)), ("k", lit(-2.0))], native("[k * x for x in arr]")))
+    yield request(bindings([("arr", lit([3, 5])), ("observe", lam("arr", native("len(arr)")))], native("observe(arr)")))
+    yield request(
+        bindings(
+            [
+                ("arr", lit([1, 2])),
+                ("i", lit(1)),
+                ("token", native("(arr[i], arr)")),
+                ("consume", lam("x", lam("arr", app("+", v("x"), native("len(arr)"))))),
+            ],
+            native("consume(token[0])(token[1])"),
+        )
+    )
+    yield request(
+        bindings(
+            [
+                ("arr", lit([1, 2])),
+                ("token", native("(arr, list(arr))")),
+                ("consume", lam("arr", lam("other", native("len(arr)")))),
+            ],
+            native("consume(token[0])(token[1])"),
+        )
+    )

@@ -18,8 +18,11 @@ fn wire(v: &RuntimeValue) -> Value {
     if let Some(s) = v.scalar() {
         return json!(s);
     }
+    if let RuntimeValue::Array(items) = v {
+        let items = items.borrow().iter().map(|x| wire(x)).collect::<Vec<_>>();
+        return json!({"tag":"array","value":items});
+    }
     let (tag, items) = match v {
-        RuntimeValue::Array(items) => ("array", items),
         RuntimeValue::Tuple(items) => ("tuple", items),
         RuntimeValue::Set(items) => ("set", items),
         RuntimeValue::Callable(_) => return json!({"tag":"callable"}),

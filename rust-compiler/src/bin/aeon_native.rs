@@ -1,23 +1,28 @@
-//! Draft standalone entry point for the actual native check-only pipeline.
+//! Draft standalone entry point for native checking and concrete execution.
 //! Deliberately separate until all modes and diagnostics have parity.
 use aeon_compiler::{
     compilation::{CompilationSession, CompileOptions, CompileOutcome, CompileProblem, Issue},
     compilation_artifact::ArtifactStore,
+    execution::{self, PreparationError},
     location::Location,
     module_resolution::{CompilationOptions, SourceSession, split_aeonpath},
     refinement_warnings::Warning,
+    runtime::RuntimeError,
     smt_solver::Verdict,
     vcs::{Constraint, ConstraintNode},
     verification_driver::Diagnostic,
 };
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
-const HELP: &str = "Usage: aeon-native --check [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Only the check-only entry point is implemented.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
+const HELP: &str = "Usage: aeon-native [--check] [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Concrete verified programs run natively; synthesis, runtime contracts and LLVM/GPU execution are not yet implemented.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
 struct Args {
     path: PathBuf,
+    check: bool,
+    runtime_contracts: bool,
     no_main: bool,
     strict: bool,
     cache_dir: Option<PathBuf>,
@@ -29,6 +34,7 @@ fn args() -> Result<Option<Args>, String> {
     let mut args = std::env::args_os().skip(1);
     let mut cache_dir = None;
     let mut cache_stats = false;
+    let mut runtime_contracts = false;
     while let Some(a) = args.next() {
         if !positional {
             match a.to_str() {
@@ -45,6 +51,10 @@ fn args() -> Result<Option<Args>, String> {
                 }
                 Some("--check") => {
                     check = true;
+                    continue;
+                }
+                Some("--runtime-verification" | "--contracts") => {
+                    runtime_contracts = true;
                     continue;
                 }
                 Some("--no-main" | "-n") => {
@@ -88,11 +98,10 @@ fn args() -> Result<Option<Args>, String> {
             return Err("Expected one .ae source file".into());
         }
     }
-    if !check {
-        return Err("The native migration currently supports only --check; execution, synthesis and other modes are not implemented.".into());
-    }
     Ok(Some(Args {
         path: path.ok_or("Missing source file")?,
+        check,
+        runtime_contracts,
         no_main,
         strict,
         cache_dir,
@@ -312,7 +321,7 @@ fn diagnostic(
         ),
     }
 }
-fn report(out: CompileOutcome, strict: bool, compiler: &mut CompilationSession) -> u8 {
+fn report(out: &CompileOutcome, strict: bool, compiler: &mut CompilationSession) -> u8 {
     let mut display = compiler.display_counter();
     print!("{}", compiler.compile_output());
     for w in &out.false_parameter_warnings {
@@ -343,12 +352,70 @@ fn report(out: CompileOutcome, strict: bool, compiler: &mut CompilationSession) 
             }
         }
     }
-    if let Some(u) = out.unit {
+    if let Some(u) = &out.unit {
         for r in &u.deferred {
             eprintln!("Unverified compilation stage: {r}");
         }
     }
     code
+}
+fn execute(
+    unit: &aeon_compiler::compilation::CompiledUnit,
+    linked: &aeon_compiler::compilation::LinkedProgram,
+    runtime_contracts: bool,
+) -> u8 {
+    match execution::execute(unit, linked, runtime_contracts) {
+        Ok(run) => {
+            print!("{}", run.output);
+            if let Err(e) = std::io::stdout().flush() {
+                eprintln!("Native runtime stdout failed: {e}");
+                return 1;
+            }
+            match run.result {
+                Ok(_) => 0, // source CLI intentionally discards the main result
+                Err(e @ (RuntimeError::UnsupportedNative(_) | RuntimeError::ResourceLimit)) => {
+                    eprintln!("Native runtime incomplete: {e:?}");
+                    16
+                }
+                Err(e) => {
+                    // Host Python traceback is not part of the native ABI.
+                    // Preserve the actual runtime error class and prior output.
+                    eprintln!("{}: {e:?}", e.category());
+                    1
+                }
+            }
+        }
+        Err(PreparationError::Backend(targets)) => {
+            let names = targets
+                .iter()
+                .map(|t| t.name.pretty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!(
+                "Native execution unavailable: selected LLVM/GPU backend for {names}; no interpreter fallback."
+            );
+            16
+        }
+        Err(PreparationError::RuntimeContracts) => {
+            eprintln!(
+                "Native runtime verification is not implemented yet; use --check only or the Python reference."
+            );
+            16
+        }
+        Err(PreparationError::OpenHoles(holes)) => {
+            let names = holes
+                .iter()
+                .map(|h| h.pretty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!("Native synthesis is not implemented yet; open holes: {names}");
+            16
+        }
+        Err(PreparationError::Unverified) => {
+            eprintln!("Native execution unavailable: program has not been fully verified.");
+            16
+        }
+    }
 }
 fn run() -> u8 {
     let options = match args() {
@@ -393,10 +460,17 @@ fn run() -> u8 {
     );
     // Source AeonDriver invokes compile_and_link: metadata is recomputed
     // from the source snapshot even for a rejected main core used by
-    // tooling. Preserve the source hook error boundary; no backend runs.
+    // tooling. Preserve the source hook error boundary; execution is gated.
     let status = if let Some(unit) = &out.unit {
         match compiler.link_unit(unit) {
-            Ok(_) => report(out, options.strict, &mut compiler),
+            Ok(linked) => {
+                let checked = report(&out, options.strict, &mut compiler);
+                if checked != 0 || options.check {
+                    checked
+                } else {
+                    execute(unit, &linked, options.runtime_contracts)
+                }
+            }
             Err(aeon_compiler::module_link::LinkError::CoreDecorator { category, message }) => {
                 print!("{}", compiler.compile_output());
                 eprintln!("{category}: {message}");
@@ -409,7 +483,7 @@ fn run() -> u8 {
             }
         }
     } else {
-        report(out, options.strict, &mut compiler)
+        report(&out, options.strict, &mut compiler)
     };
     if options.cache_stats {
         if let Some(s) = compiler.artifact_stats() {
@@ -425,9 +499,9 @@ fn run() -> u8 {
 }
 fn main() -> ExitCode {
     // Large actual import spines need a bounded deliberate stack. No Python
-    // runtime, LLVM preparation, external interpreter or general synthesis.
+    // runtime, external interpreter or general synthesis.
     match std::thread::Builder::new()
-        .name("aeon-native-check".into())
+        .name("aeon-native".into())
         .stack_size(64 * 1024 * 1024)
         .spawn(run)
     {
