@@ -2129,3 +2129,61 @@ Clippy -D warnings, twelve prior native PATH-absent smokes, three
 generated-table checks and precommit passed. Neither native executable
 directly links Python or Z3, and actual selected LLVM is the installed
 LLVM 19 library.
+
+### Native LLVM CPU allocating map and zip (checkpoint 42)
+
+Exact linked `ArrayKernels_map_n_int`, `map_n_float` and
+`zipWith_n_int` with expected native bodies and lambda identities
+compile to real sequential LLVM loops. Only concrete, exact selected
+scalar callbacks are accepted. Each map or zip produces a **fresh**
+array, not a mutation of its staged input. This matches independently
+observed source CPU behavior for ordinary lists. Selected machine
+calls can compose these allocations and pass results to subsequent
+machine kernels. Result widths and Float bits are the machine ABI.
+
+For each host call, the Rust host owns initialized aligned temporary
+storage (maximum 400,004 u32 cells per call, plus the independently
+bounded staged input buffers). The generated entry receives the
+temporary storage and capacity as private arguments; nested calls
+share the bump cursor with the first-error/fuel/depth state. Every
+allocation has a length header and a distinct data address, including
+an empty allocation. Every input length is checked before allocation
+or reading, using the actual widened count. The generated IR checks
+capacity before a GEP, and immediately stops on callback failure.
+Allocation exhaustion returns ResourceLimit; invalid input length
+returns IndexError. No source-visible pointer or allocator, host
+callback, interpreter or Python fallback is used. The output ABI
+returns address, descriptor length, and arena extent; the host checks
+the returned pointer against either matching staged storage or exact
+recorded allocation starts and length within the live arena. It then
+copies through safe Rust slices, not arbitrary address dereferences.
+The source's historical inferred return size is retained when it
+fits the actual descriptor. Empty results reserve one unique cell.
+Arena memory is released at invocation end, including failure.
+
+The source direct selected `filter_n_*` path is **different**: it
+compacts its input and returns the same host object with dynamic
+length via a special entry ABI. General nested filter expressions
+instead allocate in the source unless the generator has the filter
+length-output path. Do not silently use map's fresh-storage semantics
+or its legacy return extent convention for direct filters. Filter,
+ManagedArray, ReadOnlyBuffer, NDArray, additional types and arbitrary
+higher-order/GPU operations remain separate.
+
+Validation: **66,231 aggregate independent differential requests,
+zero mismatches**, including 53 actual checked source/native Array
+LLVM comparisons (19 new map/zip cases: Int/Float, widening, empty,
+noncommutative zip, nested calls and map-to-reduce). The PATH-absent
+Array smoke repeats all 53; separate actual source fresh-map/zip
+identity and prior copy/managed/get controls are outside the
+denominator. **209 Rust tests** with LLVM required, including
+temporary arena exhaustion, exact allocation boundary and invalid
+length controls, callback failure and nested allocation composition.
+Focused frozen source tests 106 passed (six warnings). Installed
+LLVM CLI 31 exact successes, one contract, three resource, three
+unsupported and three library guards. Normal 53/52, check 43 file
+invocations, contract 40/40, cache 46/14; zero mismatches within the
+respective stated contracts. All-target/all-feature build, fmt,
+Clippy -D warnings, twelve prior native PATH-absent smokes, three
+generator checks and precommit pass. Actual LLVM 19.1.7 vs source
+22.1.0; neither native executable directly links Python or Z3.

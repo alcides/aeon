@@ -139,6 +139,22 @@ def cases():
             "2\n",
         ),
         (
+            "allocated-map",
+            "open Array\nopen ArrayKernels\n@llvm\ndef inc(x:Int):Int:=x+1; "
+            "@llvm\ndef mapped(1 arr:(Array Int))(n:{k:Int|k=Array.size arr}):"
+            "{r:(Array Int)|size r=n}:=map_n_int inc arr n; "
+            "def main(u:Int):Unit:=let 1 a:=mapped #[1,2,3] 3 in print (Array.take a 1);",
+            "3\n",
+        ),
+        (
+            "allocated-zip",
+            "open Array\nopen ArrayKernels\n@llvm\ndef sub(x:Int)(y:Int):Int:=x-y; "
+            "@llvm\ndef zipped(1 xs:(Array Int))(1 ys:{r:(Array Int)|size r=size xs})(n:{k:Int|k=size xs}):"
+            "{r:(Array Int)|size r=n}:=zipWith_n_int sub xs ys n; "
+            "def main(u:Int):Unit:=let 1 a:=zipped #[1,2,3] #[10,20,30] 3 in print (Array.take a 1);",
+            "-18\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

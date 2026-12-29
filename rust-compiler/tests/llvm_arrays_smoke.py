@@ -64,7 +64,7 @@ def main():
     characterize_source_storage()
     print(f"Native LLVM Array CPU: {len(requests)} real checked source comparisons, zero mismatches; LLVM {version}")
     print(
-        "Separate controls: native get versus known source generation failure; reference ordinary-list copy vs ManagedArray write-back/identity"
+        "Separate controls: native get versus known source generation failure; reference ordinary-list copy vs ManagedArray write-back/identity; fresh map/zip storage"
     )
 
 
@@ -88,6 +88,31 @@ def characterize_source_storage():
     managed = ManagedArray([1, 2, 3])
     updated = pipeline.invoke(name, [managed])
     assert updated is managed and list(managed) == [1, 42, 3]
+    assert pipeline.backends["cpu"].executor._engine is not None
+
+    # Actual allocating source kernels must return different ordinary
+    # storage. In particular, do not mistake map for an in-place filter.
+    driver = AeonDriver(AeonConfig("none", SilentSynthesisUI(), 0, no_main=True))
+    assert not driver.parse(
+        aeon_code=(
+            "open Array\nopen ArrayKernels\n@llvm\ndef inc(x:Int):Int:=x+1; "
+            "@llvm\ndef sub(x:Int)(y:Int):Int:=x-y; "
+            "@llvm\ndef mapped(1 arr:(Array Int))(n:{k:Int|k=Array.size arr}):"
+            "{r:(Array Int)|size r=n}:=map_n_int inc arr n; "
+            "@llvm\ndef zipped(1 xs:(Array Int))(1 ys:{r:(Array Int)|size r=size xs})(n:{k:Int|k=size xs}):"
+            "{r:(Array Int)|size r=n}:=zipWith_n_int sub xs ys n; "
+            "def main(u:Int):Int:=0;"
+        )
+    )
+    pipeline = driver.evaluation_ctx.pipeline
+    mapped_name = next(n for n in pipeline.function_targets if n.name == "mapped")
+    zipped_name = next(n for n in pipeline.function_targets if n.name == "zipped")
+    xs, ys = [1, 2, 3], [10, 20, 30]
+    mapped = pipeline.invoke(mapped_name, [xs, 3])
+    zipped = pipeline.invoke(zipped_name, [xs, ys, 3])
+    assert mapped == [2, 3, 4] and mapped is not xs
+    assert zipped == [-9, -18, -27] and zipped is not xs and zipped is not ys
+    assert xs == [1, 2, 3] and ys == [10, 20, 30]
     assert pipeline.backends["cpu"].executor._engine is not None
 
 

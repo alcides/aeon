@@ -14,7 +14,7 @@ mod linux {
     };
 
     type Ref = *mut c_void;
-    type Entry = unsafe extern "C" fn(*const u64, *mut u64) -> u32;
+    type Entry = unsafe extern "C" fn(*const u64, *mut u64, *mut u32, u64) -> u32;
     #[repr(C)]
     struct McjitOptions {
         opt_level: c_uint,
@@ -456,18 +456,28 @@ mod linux {
             &self,
             index: usize,
             args: &[u64],
-        ) -> Result<(u32, u64), String> {
+            arena: &mut [u32],
+        ) -> Result<(u32, [u64; 3]), String> {
             let (entry, arity) = self.entries.get(index).ok_or("unknown LLVM entry")?;
             if args.len() != *arity {
                 return Err("LLVM trampoline argument arity mismatch".into());
             }
-            let mut out = 0u64;
+            let mut out = [0u64; 3];
             // SAFETY: generated verified entry has fixed slot ABI; the
             // input slice holds exactly the required number of u64 values
-            // and output is one aligned valid slot. The caller establishes array buffer validity; no arbitrary
+            // and output holds three aligned valid slots. The arena is
+            // exclusively borrowed and initialized for the whole call.
+            // The caller establishes array buffer validity; no arbitrary
             // pointer from source reaches the JIT. Machine code lives in self.
             self.calls.set(self.calls.get().saturating_add(1));
-            let status = unsafe { entry(args.as_ptr(), &mut out) };
+            let status = unsafe {
+                entry(
+                    args.as_ptr(),
+                    out.as_mut_ptr(),
+                    arena.as_mut_ptr(),
+                    arena.len() as u64,
+                )
+            };
             Ok((status, out))
         }
         pub(in crate::llvm_cpu) fn calls(&self) -> usize {
@@ -493,7 +503,12 @@ impl Engine {
     pub(super) fn compile(_: &str, _: &[usize]) -> Result<Self, String> {
         Err("Native LLVM scalar JIT currently requires Linux x86_64 LLVM 19.1".into())
     }
-    pub(super) unsafe fn call(&self, _: usize, _: &[u64]) -> Result<(u32, u64), String> {
+    pub(super) unsafe fn call(
+        &self,
+        _: usize,
+        _: &[u64],
+        _: &mut [u32],
+    ) -> Result<(u32, [u64; 3]), String> {
         Err("Native LLVM unavailable".into())
     }
     pub(super) fn calls(&self) -> usize {

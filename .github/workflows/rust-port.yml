@@ -81,7 +81,7 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/contract_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native real LLVM scalar CPU JIT (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/llvm_cpu_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
-      - name: Native LLVM Array staging and real loop JIT (Python absent from PATH)
+      - name: Native LLVM Array staging, allocation and real loop JIT (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/llvm_arrays_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native machine-safe LLVM refinements (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/llvm_refinements_smoke.py --probe rust-compiler/target/debug/aeon-port-probe

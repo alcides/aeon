@@ -1,7 +1,8 @@
 //! Native CPU backend for scalars and the initial concrete Array subset.
 //! Emits checked typed LLVM IR and invokes actual verified machine code
 //! through a fixed slot ABI; Arrays carry checked buffer length sidecars.
-//! Allocating vectors, managed/foreign buffers, ADTs, general higher-order
+//! Bounded allocating map/zip use native-owned temporary storage. Filter,
+//! managed/foreign buffers, ADTs, general higher-order
 //! lowering and GPU remain separate.
 
 mod arrays;
@@ -1052,7 +1053,7 @@ impl<'a> Emitter<'a> {
         ));
         self.start("fuel");
         // Slots 0=first runtime failure, 1=call fuel, 2=call depth.
-        // The fixed trampoline allocates and initializes all three.
+        // The fixed trampoline allocates and initializes all six.
         self.line("%fuelptr = getelementptr i64, ptr %state, i64 1");
         self.line("%depthptr = getelementptr i64, ptr %state, i64 2");
         let fuel = self.reg(Scalar::I64, "load i64, ptr %fuelptr, align 8");
@@ -1125,7 +1126,7 @@ impl<'a> Emitter<'a> {
 
 fn trampoline(index: usize, sig: &Signature) -> String {
     let mut out = format!(
-        "define i32 @aeon_entry_{index}(ptr %args, ptr %out) {{\nentry:\n  %state = alloca [3 x i64], align 8\n  %sf = getelementptr i64, ptr %state, i64 1\n  %sd = getelementptr i64, ptr %state, i64 2\n  store i64 0, ptr %state, align 8\n  store i64 {FUEL}, ptr %sf, align 8\n  store i64 0, ptr %sd, align 8\n"
+        "define i32 @aeon_entry_{index}(ptr %args, ptr %out, ptr %arena, i64 %capacity) {{\nentry:\n  %state = alloca [6 x i64], align 8\n  %sf = getelementptr i64, ptr %state, i64 1\n  %sd = getelementptr i64, ptr %state, i64 2\n  store i64 0, ptr %state, align 8\n  store i64 {FUEL}, ptr %sf, align 8\n  store i64 0, ptr %sd, align 8\n  %sa = getelementptr i64, ptr %state, i64 3\n  %sc = getelementptr i64, ptr %state, i64 4\n  %su = getelementptr i64, ptr %state, i64 5\n  store ptr %arena, ptr %sa, align 8\n  store i64 %capacity, ptr %sc, align 8\n  store i64 0, ptr %su, align 8\n"
     );
     let mut typed = vec!["ptr %state".to_owned()];
     let mut slot = 0;
@@ -1164,7 +1165,7 @@ fn trampoline(index: usize, sig: &Signature) -> String {
     ));
     let v = match sig.result {
         Scalar::ArrayI32 | Scalar::ArrayF32 => {
-            out.push_str("  %retptr = extractvalue { ptr, i64 } %r, 0\n  %bits = ptrtoint ptr %retptr to i64\n");
+            out.push_str("  %retptr = extractvalue { ptr, i64 } %r, 0\n  %bits = ptrtoint ptr %retptr to i64\n  %retlen = extractvalue { ptr, i64 } %r, 1\n  %ol = getelementptr i64, ptr %out, i64 1\n  store i64 %retlen, ptr %ol, align 8\n");
             "%bits"
         }
         Scalar::Ptr => unreachable!("not a source ABI type"),
@@ -1182,7 +1183,7 @@ fn trampoline(index: usize, sig: &Signature) -> String {
             "%bits"
         }
     };
-    out.push_str(&format!("  store i64 {v}, ptr %out, align 8\n  %status = load i64, ptr %state, align 8\n  %s = trunc i64 %status to i32\n  ret i32 %s\n}}\n"));
+    out.push_str(&format!("  store i64 {v}, ptr %out, align 8\n  %ou = getelementptr i64, ptr %out, i64 2\n  %used = load i64, ptr %su, align 8\n  store i64 %used, ptr %ou, align 8\n  %status = load i64, ptr %state, align 8\n  %s = trunc i64 %status to i32\n  ret i32 %s\n}}\n"));
     out
 }
 
@@ -1349,11 +1350,17 @@ impl CpuProgram {
         // SAFETY: scalar slots are width-checked; array pointers and
         // actual extents originate only in exclusively owned, aligned
         // staging buffers, alive and unmodified by Rust until JIT returns.
-        let (status, result) =
-            unsafe { self.engine.call(index, &slots) }.map_err(RuntimeError::BackendRuntime)?;
+        let mut arena = if buffers.is_empty() {
+            vec![]
+        } else {
+            vec![0u32; arrays::MAX_ARENA]
+        };
+        let (status, output) = unsafe { self.engine.call(index, &slots, &mut arena) }
+            .map_err(RuntimeError::BackendRuntime)?;
+        let result = output[0];
         match status {
             0 if sig.result.array_element().is_some() => {
-                arrays::copy_result(result, sig, args, &buffers)
+                arrays::copy_result(output, sig, args, &buffers, &arena)
             }
             0 => Ok(Rc::new(match sig.result {
                 Scalar::ArrayI32 | Scalar::ArrayF32 | Scalar::Ptr => {
@@ -1461,7 +1468,9 @@ mod tests {
         assert!(ir.contains("sdiv i64"));
         assert!(ir.contains("select i1"));
         assert!(ir.contains("-9223372036854775808"));
-        assert!(ir.contains("define i32 @aeon_entry_0(ptr %args, ptr %out)"));
+        assert!(
+            ir.contains("define i32 @aeon_entry_0(ptr %args, ptr %out, ptr %arena, i64 %capacity)")
+        );
     }
 
     #[test]
@@ -1550,7 +1559,8 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn scalar_test_call(jit: &engine::Engine, index: usize, slots: &[u64]) -> (u32, u64) {
         // SAFETY: the two tests below compile exclusively scalar signatures.
-        unsafe { jit.call(index, slots) }.unwrap()
+        let (status, output) = unsafe { jit.call(index, slots, &mut []) }.unwrap();
+        (status, output[0])
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -2953,3 +2953,53 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   (31 cvc5 API incompatibilities, one removed sklearn classifier);
   optional RL_MCTS one cvc5 failure / 42 passed. No source production
   changes; #746 is a separate task.
+
+## 42. CPU LLVM fresh allocating map and zip
+
+- **Native machine code:** exact linked monomorphic Int/Float map
+  and Int zipWith callbacks, LLVM loops with real loads, calls and
+  stores, new output each time. The ordinary source list is unchanged.
+  Nested selected calls and map-to-reduce compose; signed overflow
+  and f32 follow the actual machine behavior.
+- **Storage seam:** bounded invocation-owned u32 arena, initialized
+  and aligned; six-slot shared state carries base/capacity/used as
+  well as existing error/fuel/depth. Each independent allocation
+  reserves a length header and at least one cell. Actual widened
+  count checked against every input, real available capacity checked
+  before pointer arithmetic. Callback failure stops writes. Explicit
+  resource error if the arena fills; no raw host dereferences of
+  returned machine addresses. The result descriptor and used extent
+  allow checking exact owned allocation starts and lengths, then
+  copying through safe slices with the legacy inferred result size.
+- **Characterization:** actual source CPU map/zip return fresh
+  ordinary lists, both original inputs unchanged. Separately,
+  direct selected filter compacts and returns the original owner
+  with dynamic length, not a fresh map or legacy length. The
+  source CPU generator has a special `__filter` wrapper only
+  for a selected top-level filter with direct vector/size args
+  or literal count; nested expressions use different allocation.
+- **Remaining:** direct and nested filter, distinct managed/read-only
+  and NDArray storage, broader element types, LLVM aggregates and
+  general higher-order lowering, GPU, native providers, synthesis,
+  LSP/full CLI/package parity. Python remains authoritative.
+- **Validation:** **66,231 aggregate independent requests, zero
+  mismatches**; 53 actual checked Array LLVM requests (19 new),
+  repeated with Python absent from PATH; separate source identity
+  witnesses outside the denominator. **209 Rust tests** required
+  real LLVM, including bounded arena exhaustion, unknown/interior
+  pointer rejection, first callback error, exact header extent,
+  distinct empty allocations and composition. Focused source
+  LLVM/refinements/decorators/Array borrowing and DataFrame integration
+  106 passed, six warnings. Installed LLVM CLI 31 exact successes,
+  one contract, three resource, three unsupported, three library
+  guards. Normal CLI 53/52, check 43, contract 40/40, artifacts 46/14;
+  zero mismatches under stated contracts. All-target/all-feature
+  build, fmt, Clippy -D warnings, twelve previous PATH-absent
+  smoke suites, three generators and precommit passed. Actual
+  LLVM 19.1.7 versus reference LLVM 22.1.0; native Z3 5.4.1.0.
+- **Prior exact CI:** checkpoint 41 Rust 52495889142 and Docs
+  52495888858 succeeded. Independent Python application full suite
+  52495888874 job 162405329924: 32 failed / 7,551 passed / 302
+  skipped (31 cvc5 API incompatibilities, one removed sklearn
+  classifier); optional RL_MCTS job 162405329850 one cvc5 failure /
+  42 passed. No source production changes; #746 remains separate.
