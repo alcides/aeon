@@ -48,6 +48,7 @@ import ownership_differential  # noqa: E402
 import smt_prepare_differential  # noqa: E402
 import runtime_differential  # noqa: E402
 import llvm_cpu_differential  # noqa: E402
+import llvm_arrays_differential  # noqa: E402
 import llvm_refinements_differential  # noqa: E402
 import refinement_exec_differential  # noqa: E402
 import verification_driver_differential  # noqa: E402
@@ -295,6 +296,7 @@ def main():
         runtime_differential.scalar_native_corpus(),
         runtime_differential.contract_runtime_corpus(),
         llvm_cpu_differential.corpus(),
+        llvm_arrays_differential.corpus(),
         llvm_refinements_differential.range_corpus(),
         llvm_refinements_differential.checked_corpus(),
         runtime_differential.connected_corpus(),

@@ -1,8 +1,10 @@
-//! Native scalar CPU backend. Emits actual typed LLVM IR from the checked
-//! core, verifies it with LLVM, and invokes compiled machine code through
-//! a fixed slot ABI. No source-language evaluator in the LLVM path.
-//! Vector/pointer/ADT/higher-order LLVM lowering and GPU remain separate.
+//! Native CPU backend for scalars and the initial concrete Array subset.
+//! Emits checked typed LLVM IR and invokes actual verified machine code
+//! through a fixed slot ABI; Arrays carry checked buffer length sidecars.
+//! Allocating vectors, managed/foreign buffers, ADTs, general higher-order
+//! lowering and GPU remain separate.
 
+mod arrays;
 mod engine;
 mod refinements;
 
@@ -35,6 +37,10 @@ enum Scalar {
     I64,
     F32,
     F64,
+    ArrayI32,
+    ArrayF32,
+    // Internal SSA pointer, never a source ABI type.
+    Ptr,
 }
 
 impl Scalar {
@@ -45,6 +51,8 @@ impl Scalar {
             Self::I64 => "i64",
             Self::F32 => "float",
             Self::F64 => "double",
+            Self::ArrayI32 | Self::ArrayF32 => "{ ptr, i64 }",
+            Self::Ptr => "ptr",
         }
     }
     fn int_width(self) -> Option<u32> {
@@ -59,7 +67,12 @@ impl Scalar {
         matches!(self, Self::F32 | Self::F64)
     }
     fn zero(self) -> &'static str {
-        if self.is_float() { "0.0" } else { "0" }
+        match self {
+            Self::ArrayI32 | Self::ArrayF32 => "zeroinitializer",
+            Self::Ptr => "null",
+            t if t.is_float() => "0.0",
+            _ => "0",
+        }
     }
     fn of(ty: &Type) -> Result<Self, String> {
         let mut ty = ty;
@@ -80,7 +93,18 @@ impl Scalar {
                         n => Err(format!("LLVM CPU scalar type {n} is not implemented")),
                     };
                 }
-                _ => return Err("LLVM CPU target requires a concrete scalar signature".into()),
+                TypeNode::Constructor { name, args, .. }
+                    if matches!(name.pretty(), "Array" | "Array_Array") && args.len() == 1 =>
+                {
+                    return match arrays::element_type(&args[0])? {
+                        Self::I32 => Ok(Self::ArrayI32),
+                        Self::F32 => Ok(Self::ArrayF32),
+                        _ => Err("LLVM CPU Array element type is not implemented".into()),
+                    };
+                }
+                _ => {
+                    return Err("LLVM CPU target requires a concrete scalar/Array signature".into());
+                }
             }
         }
         Err("LLVM CPU type depth limit".into())
@@ -93,6 +117,12 @@ struct Signature {
     result: Scalar,
 }
 impl Signature {
+    fn slot_count(&self) -> usize {
+        self.args
+            .iter()
+            .map(|t| if t.array_element().is_some() { 2 } else { 1 })
+            .sum()
+    }
     fn of(mut ty: &Type) -> Result<Self, String> {
         let mut args = vec![];
         loop {
@@ -270,6 +300,7 @@ struct Emitter<'a> {
     work: usize,
     functions: &'a HashMap<Name, usize>,
     defs: &'a [Definition],
+    array_ops: &'a HashMap<Name, arrays::ArrayOp>,
     safe: bool,
     hints: bool,
     // Result range proven independently on the all-machine-input plain pass.
@@ -288,6 +319,7 @@ impl<'a> Emitter<'a> {
     fn new(
         functions: &'a HashMap<Name, usize>,
         defs: &'a [Definition],
+        array_ops: &'a HashMap<Name, arrays::ArrayOp>,
         return_bounds: &'a [Option<Range>],
     ) -> Self {
         Self {
@@ -298,6 +330,7 @@ impl<'a> Emitter<'a> {
             work: MAX_NODES,
             functions,
             defs,
+            array_ops,
             safe: true,
             hints: false,
             return_bounds,
@@ -906,6 +939,9 @@ impl<'a> Emitter<'a> {
                 let TermNode::Var { name } = &*root.node else {
                     return Err("LLVM CPU higher-order application not yet lowered".into());
                 };
+                if let Some(op) = self.array_ops.get(name).copied() {
+                    return self.array_access(op, &raw_args, env, depth);
+                }
                 let args = raw_args
                     .into_iter()
                     .map(|a| self.expr(a, env, depth + 1))
@@ -1092,9 +1128,17 @@ fn trampoline(index: usize, sig: &Signature) -> String {
         "define i32 @aeon_entry_{index}(ptr %args, ptr %out) {{\nentry:\n  %state = alloca [3 x i64], align 8\n  %sf = getelementptr i64, ptr %state, i64 1\n  %sd = getelementptr i64, ptr %state, i64 2\n  store i64 0, ptr %state, align 8\n  store i64 {FUEL}, ptr %sf, align 8\n  store i64 0, ptr %sd, align 8\n"
     );
     let mut typed = vec!["ptr %state".to_owned()];
+    let mut slot = 0;
     for (i, t) in sig.args.iter().enumerate() {
-        out.push_str(&format!("  %p{i} = getelementptr i64, ptr %args, i64 {i}\n  %raw{i} = load i64, ptr %p{i}, align 8\n"));
+        out.push_str(&format!("  %p{i} = getelementptr i64, ptr %args, i64 {slot}\n  %raw{i} = load i64, ptr %p{i}, align 8\n"));
+        slot += 1;
         let v = match t {
+            Scalar::ArrayI32 | Scalar::ArrayF32 => {
+                out.push_str(&format!("  %ptr{i} = inttoptr i64 %raw{i} to ptr\n  %lp{i} = getelementptr i64, ptr %args, i64 {slot}\n  %len{i} = load i64, ptr %lp{i}, align 8\n  %a0_{i} = insertvalue {{ ptr, i64 }} zeroinitializer, ptr %ptr{i}, 0\n  %a{i} = insertvalue {{ ptr, i64 }} %a0_{i}, i64 %len{i}, 1\n"));
+                slot += 1;
+                format!("%a{i}")
+            }
+            Scalar::Ptr => unreachable!("not a source ABI type"),
             Scalar::I64 => format!("%raw{i}"),
             Scalar::Bool | Scalar::I32 => {
                 out.push_str(&format!("  %a{i} = trunc i64 %raw{i} to {}\n", t.ir()));
@@ -1119,6 +1163,11 @@ fn trampoline(index: usize, sig: &Signature) -> String {
         typed.join(", ")
     ));
     let v = match sig.result {
+        Scalar::ArrayI32 | Scalar::ArrayF32 => {
+            out.push_str("  %retptr = extractvalue { ptr, i64 } %r, 0\n  %bits = ptrtoint ptr %retptr to i64\n");
+            "%bits"
+        }
+        Scalar::Ptr => unreachable!("not a source ABI type"),
         Scalar::I64 => "%r",
         Scalar::I32 | Scalar::Bool => {
             out.push_str(&format!("  %bits = zext {} %r to i64\n", sig.result.ir()));
@@ -1137,7 +1186,15 @@ fn trampoline(index: usize, sig: &Signature) -> String {
     out
 }
 
+#[cfg(test)]
 fn module_ir(defs: &[Definition]) -> Result<String, String> {
+    module_ir_with_arrays(defs, &HashMap::new())
+}
+
+fn module_ir_with_arrays(
+    defs: &[Definition],
+    array_ops: &HashMap<Name, arrays::ArrayOp>,
+) -> Result<String, String> {
     let functions = defs
         .iter()
         .enumerate()
@@ -1151,7 +1208,7 @@ fn module_ir(defs: &[Definition]) -> Result<String, String> {
     // hypotheses during this pass. A return fact is reusable only when
     // every possible machine input (and error-state zero) proves it.
     for (i, d) in defs.iter().enumerate() {
-        let (_, _, actual) = Emitter::new(&functions, defs, &[])
+        let (_, _, actual) = Emitter::new(&functions, defs, array_ops, &[])
             .function(i, d, Mode::Plain)
             .map_err(|e| format!("{}: {e}", d.name.pretty()))?;
         return_bounds.push(
@@ -1161,7 +1218,7 @@ fn module_ir(defs: &[Definition]) -> Result<String, String> {
     }
     let mut safe = true;
     for (i, d) in defs.iter().enumerate() {
-        let (_, definition_safe, _) = Emitter::new(&functions, defs, &return_bounds)
+        let (_, definition_safe, _) = Emitter::new(&functions, defs, array_ops, &return_bounds)
             .function(i, d, Mode::Analyze)
             .map_err(|e| format!("{}: {e}", d.name.pretty()))?;
         safe &= definition_safe;
@@ -1169,7 +1226,7 @@ fn module_ir(defs: &[Definition]) -> Result<String, String> {
     let generate = |mode| -> Result<String, String> {
         let mut code = String::from("; aeon-native scalar LLVM CPU module\n");
         for (i, d) in defs.iter().enumerate() {
-            let (ir, _, _) = Emitter::new(&functions, defs, &return_bounds)
+            let (ir, _, _) = Emitter::new(&functions, defs, array_ops, &return_bounds)
                 .function(i, d, mode)
                 .map_err(|e| format!("{}: {e}", d.name.pretty()))?;
             code.push_str(&ir);
@@ -1232,8 +1289,9 @@ impl CpuProgram {
             return Err("LLVM CPU preparation requires actual CPU-only selected targets".into());
         }
         let defs = definitions(core, targets)?;
-        let ir = module_ir(&defs)?;
-        let arities = defs.iter().map(|d| d.sig.args.len()).collect::<Vec<_>>();
+        let ops = arrays::linked_ops(core);
+        let ir = module_ir_with_arrays(&defs, &ops)?;
+        let arities = defs.iter().map(|d| d.sig.slot_count()).collect::<Vec<_>>();
         let engine = engine::Engine::compile(&ir, &arities)?;
         Ok(Self {
             engine,
@@ -1277,17 +1335,30 @@ impl CpuProgram {
         if sig.args.len() != args.len() {
             return Err(RuntimeError::TypeError);
         }
-        let slots = args
-            .iter()
-            .zip(&sig.args)
-            .map(|(value, t)| slot(value, *t))
-            .collect::<Result<Vec<_>, _>>()?;
-        let (status, result) = self
-            .engine
-            .call(index, &slots)
-            .map_err(RuntimeError::BackendRuntime)?;
+        let mut buffers = vec![];
+        let mut slots = Vec::with_capacity(sig.slot_count());
+        for (value, t) in args.iter().zip(&sig.args) {
+            if let Some(element) = t.array_element() {
+                let mut buffer = arrays::Buffer::stage(value, element)?;
+                slots.extend(buffer.slots());
+                buffers.push(buffer);
+            } else {
+                slots.push(slot(value, *t)?);
+            }
+        }
+        // SAFETY: scalar slots are width-checked; array pointers and
+        // actual extents originate only in exclusively owned, aligned
+        // staging buffers, alive and unmodified by Rust until JIT returns.
+        let (status, result) =
+            unsafe { self.engine.call(index, &slots) }.map_err(RuntimeError::BackendRuntime)?;
         match status {
+            0 if sig.result.array_element().is_some() => {
+                arrays::copy_result(result, sig, args, &buffers)
+            }
             0 => Ok(Rc::new(match sig.result {
+                Scalar::ArrayI32 | Scalar::ArrayF32 | Scalar::Ptr => {
+                    return Err(RuntimeError::TypeError);
+                }
                 Scalar::Bool => RuntimeValue::Bool(result & 1 != 0),
                 Scalar::I32 => RuntimeValue::Int(BigInt::from(result as u32 as i32)),
                 Scalar::I64 => RuntimeValue::Int(BigInt::from(result as i64)),
@@ -1297,6 +1368,7 @@ impl CpuProgram {
             1 => Err(RuntimeError::ZeroDivision),
             2 => Err(RuntimeError::Overflow),
             3 => Err(RuntimeError::ResourceLimit),
+            4 => Err(RuntimeError::Index),
             _ => Err(RuntimeError::BackendRuntime(
                 "unexpected LLVM scalar status".into(),
             )),
@@ -1306,6 +1378,7 @@ impl CpuProgram {
 
 fn slot(v: &RuntimeValue, t: Scalar) -> Result<u64, RuntimeError> {
     match t {
+        Scalar::ArrayI32 | Scalar::ArrayF32 | Scalar::Ptr => Err(RuntimeError::TypeError),
         Scalar::Bool => Ok(u64::from(match v {
             RuntimeValue::Bool(b) => *b,
             RuntimeValue::Int(i) => i.sign() != Sign::NoSign,
@@ -1475,6 +1548,12 @@ mod tests {
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn scalar_test_call(jit: &engine::Engine, index: usize, slots: &[u64]) -> (u32, u64) {
+        // SAFETY: the two tests below compile exclusively scalar signatures.
+        unsafe { jit.call(index, slots) }.unwrap()
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn actual_guarded_machine_code_keeps_generic_and_range_proof_safe() {
         let x = var(&Name::new("x", 1));
@@ -1524,9 +1603,12 @@ mod tests {
         for n in [i32::MIN, -17, -7, -1, 0, 1, 17, i32::MAX] {
             // Negative inputs here are native-only machine ABI tests;
             // executing the source with violated assumptions is undefined.
-            assert_eq!(jit.call(0, &[slot(n)]).unwrap(), (0, slot(n.div_euclid(2))));
-            assert_eq!(jit.call(2, &[slot(n)]).unwrap(), (0, 0));
-            assert_eq!(jit.call(4, &[slot(n)]).unwrap(), (0, slot(n)));
+            assert_eq!(
+                scalar_test_call(&jit, 0, &[slot(n)]),
+                (0, slot(n.div_euclid(2)))
+            );
+            assert_eq!(scalar_test_call(&jit, 2, &[slot(n)]), (0, 0));
+            assert_eq!(scalar_test_call(&jit, 4, &[slot(n)]), (0, slot(n)));
         }
     }
 
@@ -1565,21 +1647,20 @@ mod tests {
             Err(e) => panic!("actual LLVM JIT: {e}"),
         };
         assert!(jit.version().starts_with("19.1."));
-        assert_eq!(jit.call(0, &[2147483647, 1]).unwrap(), (0, 2147483648));
+        assert_eq!(scalar_test_call(&jit, 0, &[2147483647, 1]), (0, 2147483648));
         assert_eq!(
-            jit.call(1, &[(-7i32) as u32 as u64, 3]).unwrap(),
+            scalar_test_call(&jit, 1, &[(-7i32) as u32 as u64, 3]),
             (0, (-3i32) as u32 as u64)
         );
-        assert_eq!(jit.call(1, &[1, 0]).unwrap().0, 1);
+        assert_eq!(scalar_test_call(&jit, 1, &[1, 0]).0, 1);
         assert_eq!(
-            jit.call(2, &[i64::MIN as u64, (-1i64) as u64]).unwrap().0,
+            scalar_test_call(&jit, 2, &[i64::MIN as u64, (-1i64) as u64]).0,
             2
         );
         assert_eq!(
-            jit.call(3, &[0.1f32.to_bits() as u64, 0.2f32.to_bits() as u64])
-                .unwrap(),
+            scalar_test_call(&jit, 3, &[0.1f32.to_bits() as u64, 0.2f32.to_bits() as u64]),
             (0, (0.1f32 + 0.2f32).to_bits() as u64)
         );
-        assert_eq!(jit.call(4, &[1]).unwrap().0, 3);
+        assert_eq!(scalar_test_call(&jit, 4, &[1]).0, 3);
     }
 }

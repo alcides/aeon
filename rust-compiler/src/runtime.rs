@@ -29,12 +29,15 @@ type Bindings = Vec<(Name, Value)>;
 pub enum NativeProvider {
     Math,
     Functools,
+    // Provider identity only. NumPy conversion/operators are not ported.
+    NumPy,
 }
 impl NativeProvider {
     pub fn name(self) -> &'static str {
         match self {
             Self::Math => "math",
             Self::Functools => "functools",
+            Self::NumPy => "numpy",
         }
     }
 }
@@ -819,6 +822,7 @@ impl<'a> Evaluator<'a> {
             "native_import" => match &**a {
                 String(s) if s == "math" => Ok(val(NativeModule(NativeProvider::Math))),
                 String(s) if s == "functools" => Ok(val(NativeModule(NativeProvider::Functools))),
+                String(s) if s == "numpy" => Ok(val(NativeModule(NativeProvider::NumPy))),
                 _ => Err(RuntimeError::UnsupportedNative("native_import".into())),
             },
             "print" => {

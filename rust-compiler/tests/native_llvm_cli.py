@@ -1,4 +1,4 @@
-"""Actual installed scalar CPU LLVM backend and no-fallback controls.
+"""Actual installed scalar/Array CPU LLVM backend and no-fallback controls.
 
 Positive width/rounding cases differ from ordinary interpretation and
 the direct probe independently witnesses actual LLVM machine-code calls.
@@ -117,6 +117,26 @@ def cases():
             "branch-scope",
             "@llvm\ndef f(x:Int):Int:=if x>=0 then ((x):{v:Int | v>=0}) else x; def main(u:Int):Unit:=print (f (0-17));",
             "-17\n",
+        ),
+        (
+            "array-store-return",
+            "open Array\n@llvm\ndef change(1 arr:{r:(Array Int)|size r>1}):{r:(Array Int)|size r=size arr}:=Array.set arr 1 42; "
+            "def main(u:Int):Unit:=let 1 a:=change #[1,2,3] in print (Array.take a 1);",
+            "42\n",
+        ),
+        (
+            "array-reduce",
+            "open Array\nopen ArrayKernels\n@llvm\ndef add(acc:Int)(curr:Int):Int:=acc+curr; "
+            "@llvm\ndef sum_n(1 arr:(Array Int))(n:{k:Int|k=Array.size arr}):Int:=reduce_n_int add 0 arr n; "
+            "def main(u:Int):Unit:=print (sum_n #[1,2,3,4] 4);",
+            "10\n",
+        ),
+        (
+            "array-count",
+            "open Array\nopen ArrayKernels\n@llvm\ndef pred(x:Int):Bool:=x>10; "
+            "@llvm\ndef c(1 arr:(Array Int))(n:{k:Int|k=Array.size arr}):Int:=count_n_int pred arr n; "
+            "def main(u:Int):Unit:=print (c #[5,15,8,25,3] 5);",
+            "2\n",
         ),
         (
             "fold-output",
@@ -251,7 +271,7 @@ def verify(binary, native_only=False):
                 assert run(p, ("--check",), source=True) == (0, "", ""), name
             counts["resource_guard"] += 1
 
-        print(f"Native installed LLVM scalar CLI: {counts}; zero mismatches in stated comparison/gate contract")
+        print(f"Native installed LLVM scalar/Array CLI: {counts}; zero mismatches in stated comparison/gate contract")
 
 
 if __name__ == "__main__":

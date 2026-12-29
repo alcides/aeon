@@ -2043,3 +2043,89 @@ all zero mismatches in stated contracts. All-target/all-feature build,
 fmt, Clippy, ten previous native PATH-absent smokes, three generation
 checks and precommit pass; neither executable directly links Python or
 Z3. Selected LLVM requires the separately installed LLVM library.
+
+## Stage 41: concrete CPU Array staging and selected reduction/count loops
+
+The source CPU executor has two distinct storage contracts, not one.
+The ordinary language Array is a Python list; `CPULLVMExecutionEngine` stages it
+into an independent ctypes buffer and does **not** write that buffer
+back to the list. An input-backed pointer result is reconstructed as a
+new list using the last original host integer argument (regardless of
+its machine-width narrowing), otherwise the first list's length. This
+historical extent rule may return a prefix even when the declared
+result refinement says the entire input length. The independent source
+storage witness explicitly distinguishes this case from
+`ManagedArray`, which is registered for write-back and same-object return.
+The ordinary Rust runtime Array currently represents the former,
+not the latter. The source CPU path does not automatically wrap ordinary
+lists into ManagedArray; the source CUDA path does. No managed/foreign
+buffer identity claim is made for this checkpoint.
+
+Concrete Array Int and Array Float arguments now pass through a typed
+native ABI. Aligned owned Rust i32/f32 buffers are staged separately for
+each source argument, including independently addressable zero-length
+buffers. The source arity stays unchanged; private machine slots pass
+the staged pointer plus the actual length. Internal LLVM calls, typed
+local values and conditional joins carry a `{ ptr, i64 }` descriptor.
+There is no way for a source integer to become an arbitrary pointer.
+A return is copied only from a matching live input buffer of the same
+element type. Where the source's legacy inferred extent would read
+outside a real allocation, the native path reports an explicit
+IndexError; it does not attempt to reproduce undefined behavior. Native
+input staging is capped at 100,000 elements per array.
+
+Actual LLVM load/store, no interpreter substitute: exact linked
+`Array_get` and `Array_set` identities must have the expected native
+operation body and lambda parameters. Indexed access checks the signed
+machine Int index (unsigned comparison rejects negatives) against the
+true buffer extent before any GEP/load/store. It also checks the first
+prior failure; an invalid native access sets explicit status 4 without
+accessing memory. Stores return the same descriptor **within** the
+machine invocation; ordinary host lists are still copied on return, and
+the host original remains unchanged. LLVM never receives an unchecked
+refinement as proof of pointer validity. The native `get` path erases a
+static Copy evidence variable; the frozen source compiler's checked
+`Array.get` case fails during LLVM generation (undefined Array_get).
+That native-only success is explicitly a separate control, not a
+successful differential request. A source store of a widened integer
+expression can also fail LLVM generation; the native store narrows
+at its real ABI, and that source-failure case is not claimed as parity.
+
+The exact linked monomorphic ArrayKernels `reduce_n_int`,
+`reduce_n_float` and `count_n_int` compile to actual loops with SSA
+index/accumulator PHIs and live machine-code calls to an exact selected
+concrete scalar callback. Negative or oversized counts fail before any
+read; callbacks share the existing first-error/fuel/depth state and
+stop on failure. Zero length returns the initial reduction or zero
+count. Numerical results preserve real i32/f32 ABI and sequential order,
+not the arbitrary-precision host evaluator. The NumPy provider has only
+an explicit native identity (required for importing ArrayKernels);
+conversion and NumPy operations remain unsupported. No Python
+interpreter, fallback, or foreign operation was added.
+
+Allocating map/zip outputs and actual filter count/ownership semantics
+are distinct: the source CPU map allocates a new output buffer, **not**
+an in-place update. ManagedArray, ReadOnlyBuffer, NDArray descriptors,
+additional array element types, arbitrary higher-order captures, GPU,
+remaining providers and synthesis/LSP/product parity remain separate.
+
+Validation: **66,212 aggregate independent requests, zero mismatches**
+on the final widened-index guarded binary, including 34 new actual
+checked Array LLVM cases (ordinary copy, empty and width controls,
+stores, copied prefix, nested/conditional machine calls, real sequential
+reduction/count). Independent PATH-absent smoke repeats all 34; native
+get versus source generation failure and source ordinary/managed storage
+identity are separately recorded, not in the parity denominator.
+**207 Rust tests** with LLVM required, including real native-only
+out-of-bounds, widened i64 index, invalid extent, callback failure and
+copy/identity controls. Frozen source LLVM/decorators/Array borrowing
+and DataFrame/Array integration: 106 passed, six warnings. Installed
+LLVM CLI 29 independent exact successes, one contract, three resource,
+three unsupported and three library controls. Existing normal CLI
+53 native/52 source invocations, check CLI 43 file invocations,
+runtime contracts 40/40, cache 46/14; all zero mismatches under the
+respective stated contracts. All-target/all-feature build, fmt,
+Clippy -D warnings, twelve prior native PATH-absent smokes, three
+generated-table checks and precommit passed. Neither native executable
+directly links Python or Z3, and actual selected LLVM is the installed
+LLVM 19 library.

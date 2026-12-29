@@ -2879,3 +2879,77 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   Next: actual managed CPU Array bridge and loop kernels, then remaining
   aggregate/vector/ADT/higher-order/NDArray, GPU, native providers,
   synthesis and LSP/product parity. Python remains authoritative.
+
+### 41. Concrete CPU Array staging, real indexed access and reduction/count
+
+- **Source boundary:** `aeon/llvm/cpu/executor.py` stages ctypes list
+  buffers and only registers actual ManagedArray instances for
+  write-back/identity. `aeon/llvm/pipeline.py` wraps ordinary lists only
+  for CUDA. `_infer_result_size` uses the last original host integer or
+  first list length for the ordinary pointer-copy result.
+  `cpu/converter.py` returns the input buffer from indexed stores,
+  allocates a distinct output for vector map, and emits sequential
+  loops for reduce/count. An independent source executor witness
+  verifies plain list [1,2,3] stays unchanged while returned
+  [1,42,3] is a new object; actual ManagedArray is updated and returned
+  by identity. The current native Array models a plain list, so
+  ManagedArray parity is **not** claimed from the host Rc type.
+- **Native boundary:** `llvm_cpu/arrays.rs` stages bounded aligned
+  i32/f32 buffers and passes pointer/actual length in separate private
+  fixed slots, retaining source currying arity. Internal IR descriptors
+  carry real extents through selected calls and typed conditional
+  joins; only real staged input pointers can yield copied host results.
+  No unowned pointer is dereferenced. The raw entry call is now unsafe
+  internally with explicit buffer validity requirements; only the
+  checked typed bridge supplies those pointers. Distinct empty inputs
+  have real separate backing addresses. Ordinary list copy/prefix
+  semantics and independent host storage are preserved, with explicit
+  native IndexError for oversized/negative historical result extents.
+- **Actual machine code:** exact linked native operation bodies and
+  lambda identities (not arbitrary suffix matching) identify indexed
+  get/set and monomorphic selected reduce/count kernels. Bounds and
+  first-failure checks dominate every memory operation. The native
+  `Array.get` static-evidence erasure is witnessed separately because
+  the frozen checked source fails LLVM generation at Array_get.
+  Source widened integer store generation can also fail; native casts
+  at the machine store ABI, so these failures are not counted as exact
+  reference successes. No unproved memory refinement metadata.
+  Reduce Int/Float and count Int use real machine-code loop PHIs,
+  callback signatures, shared fuel/depth/error state and actual loads.
+  Callback failures stop the loop; empty reduction retains the initial
+  value, empty count returns zero; raw native tests guard negative and
+  oversized counts and indices without executing unsafe source cases.
+  ArrayKernels requires the native NumPy provider identity when linked;
+  its NumPy operations/conversions remain explicitly unsupported.
+- **Remaining:** source map allocates distinct output, so the next
+  slice needs actual bounded native allocation and verified result
+  extents, then map/zip/filter (including source filter's separate
+  selected count and ownership), ManagedArray/ReadOnlyBuffer/NDArray,
+  general aggregates, higher-order calls, GPU and other providers.
+  No production Python changes, automatic merge or default switch.
+- **Validation:** **66,212 aggregate independent differential requests,
+  zero mismatches** on the final widened-index guarded executable,
+  including 34 new actual source/native LLVM Array requests. Separate
+  PATH-absent smoke repeats the 34 and explicitly witnesses native
+  evidence-erased get against a known source generation failure and
+  source ordinary-list versus ManagedArray storage identity, outside
+  the exact differential denominator. **207 Rust tests** with LLVM
+  required, including real JIT bounds, widened i64 index that must not
+  be truncated back into bounds, invalid inferred extent, callback
+  failure, copy/identity and exact linked intrinsic identity.
+  Frozen source LLVM end-to-end, refinements, decorators, Array/DataFrame
+  integration and borrowing: 106 passed, six warnings. Installed LLVM
+  CLI 29 exact native/source successes plus one contract and three
+  resource, three unsupported and three library gates. Normal CLI
+  53/52, check 43 invocations, contract 40/40, artifact 46/14; zero
+  mismatches within stated contracts. All-target/all-feature build,
+  fmt, Clippy -D warnings, prior native PATH-absent smoke suite, three
+  generator checks and precommit passed. Native Z3 5.4.1.0; actual
+  selected LLVM 19.1.7 versus reference LLVM 22.1.0. No direct Python
+  or Z3 shared-library link in either native executable.
+- **Prior exact CI:** checkpoint 40 Rust 52485915384 and Docs
+  52485915312 completed successfully. Independent Python application
+  52485915366 full-suite: 32 failed / 7,550 passed / 303 skipped
+  (31 cvc5 API incompatibilities, one removed sklearn classifier);
+  optional RL_MCTS one cvc5 failure / 42 passed. No source production
+  changes; #746 is a separate task.

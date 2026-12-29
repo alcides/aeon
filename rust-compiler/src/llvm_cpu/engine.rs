@@ -356,7 +356,7 @@ mod linux {
         pub(in crate::llvm_cpu) fn compile(ir: &str, arities: &[usize]) -> Result<Self, String> {
             let api = api()?;
             // SAFETY: LLVM owns the copied IR, parse consumes its buffer;
-            // this method is private to the typed scalar IR generator.
+            // this method is private to the typed CPU IR generator.
             unsafe {
                 let context = (api.context_create)();
                 if context.is_null() {
@@ -448,7 +448,11 @@ mod linux {
                 Ok(result)
             }
         }
-        pub(in crate::llvm_cpu) fn call(
+        /// Safety: for entries containing Array slots, all pointer/extent
+        /// pairs must designate live, writable, correctly aligned buffers
+        /// of the declared element type, exclusively staged for this call.
+        /// Scalar-only entries have no additional pointer requirements.
+        pub(in crate::llvm_cpu) unsafe fn call(
             &self,
             index: usize,
             args: &[u64],
@@ -460,8 +464,8 @@ mod linux {
             let mut out = 0u64;
             // SAFETY: generated verified entry has fixed slot ABI; the
             // input slice holds exactly the required number of u64 values
-            // and output is one aligned valid slot. No arbitrary pointer
-            // from source reaches the JIT. Machine code lives in self.
+            // and output is one aligned valid slot. The caller establishes array buffer validity; no arbitrary
+            // pointer from source reaches the JIT. Machine code lives in self.
             self.calls.set(self.calls.get().saturating_add(1));
             let status = unsafe { entry(args.as_ptr(), &mut out) };
             Ok((status, out))
@@ -489,7 +493,7 @@ impl Engine {
     pub(super) fn compile(_: &str, _: &[usize]) -> Result<Self, String> {
         Err("Native LLVM scalar JIT currently requires Linux x86_64 LLVM 19.1".into())
     }
-    pub(super) fn call(&self, _: usize, _: &[u64]) -> Result<(u32, u64), String> {
+    pub(super) unsafe fn call(&self, _: usize, _: &[u64]) -> Result<(u32, u64), String> {
         Err("Native LLVM unavailable".into())
     }
     pub(super) fn calls(&self) -> usize {
