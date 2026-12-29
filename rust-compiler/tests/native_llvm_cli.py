@@ -251,6 +251,26 @@ def cases():
             "0.0\n",
         ),
         (
+            "ndarray-scheduled-filter",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef scheduled(1 a:(NDArray Int Rank2))(cutoff:Int):(NDArray Int Rank1):="
+            "let 1 b:=NDArray.scan (NDArray.map a (fun x => x+3)) (fun x => fun y => x+y) (6+1) "
+            "in NDArray.filter b (fun x => x>cutoff); "
+            "def main(u:Int):Unit:=let 1 a:=to_array (scheduled (from_1d2 (from_array #[1,2,3,4,5,6]) 2 3) 16) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "134\n",
+        ),
+        (
+            "ndarray-scheduled-type-change",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef scheduled(1 a:(NDArray Int Rank1)):(NDArray Int Rank1):="
+            "let 1 b:=NDArray.map a (fun x => x>2) in let 1 c:=NDArray.scan b (fun x => fun y => x||y) false "
+            "in NDArray.map c (fun x => if x then 1 else 0); "
+            "def main(u:Int):Unit:=let 1 a:=to_array (scheduled (from_array #[1,2,3,4])) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "2\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

@@ -237,6 +237,39 @@ def reference_elementwise_owner_witness():
     a = NDArray([16777216.0] * 257, (257,))
     before = calls
     assert run(a) is a and calls == before + 1 and list(a.data) == [0.0] * 257
+    # A genuinely non-fused pipeline: the seed expression is a separate
+    # scalar launch and the filter compacts the actual preceding owner.
+    one = LLVMNDArrayType(LLVMInt, 1)
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun cutoff => let b = NDArray_scan (NDArray_map a (fun x => x+3)) "
+        "(fun x => fun y => x+y) (6+1) in NDArray_filter b (fun x => x>cutoff)",
+        [two, LLVMInt],
+        one,
+    )
+    assert len(plan.steps) == 4
+    a = NDArray(ManagedArray([1, 2, 3, 4, 5, 6]), (2, 3))
+    before, version = calls, a._storage.version
+    result = run(a, 16)
+    assert result is a and a.shape == (4,) and list(a.data) == [22, 29, 37, 46]
+    assert calls == before + 4 and a._storage.version - version == 4
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun axis => NDArray_reduce_axis (NDArray_map a (fun x => x+3)) axis (fun x => fun y => x+y) 1",
+        [two, LLVMInt],
+        two,
+    )
+    assert len(plan.steps) == 2
+    a = NDArray(ManagedArray([2] * 6), (2, 3))
+    before = calls
+    try:
+        run(a, 2)
+    except IndexError:
+        # The earlier map ran and was published before axis validation;
+        # the invalid reduction never invokes the machine.
+        assert calls == before + 1 and list(a.data) == [5] * 6
+    else:
+        raise AssertionError("Invalid downstream host axis accepted")
     backend.executor.execute = execute
     # Inclusive and exclusive scans each reuse the original owner.
     for exclusive in (False, True):
@@ -319,7 +352,7 @@ def main():
         f"Native LLVM NDArray CPU: {len(requests)} actual checked-source machine comparisons, zero mismatches; LLVM {version}"
     )
     print(
-        "Separate reference raw descriptor ordering, scalar reshape, nested rows, filter, fusion, prefix and axis destination-plan owner/version witnesses; native counterparts exercised in Rust tests."
+        "Separate reference raw descriptor ordering, scalar reshape, nested rows, filter, fusion, multi-stage, prefix and axis destination-plan owner/version witnesses; native counterparts exercised in Rust tests."
     )
 
 

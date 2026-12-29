@@ -12,7 +12,7 @@ pub(super) enum Element {
     Bool,
 }
 impl Element {
-    fn scalar(self) -> Scalar {
+    pub(super) fn scalar(self) -> Scalar {
         match self {
             Self::Int => Scalar::I32,
             Self::Float => Scalar::F32,

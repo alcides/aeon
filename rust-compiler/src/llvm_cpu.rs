@@ -11,6 +11,7 @@ mod arrays;
 mod engine;
 mod ndarrays;
 mod refinements;
+mod schedule;
 
 use refinements::{Atom, Compare, Operand, Range, atoms, parameter_atoms, range_for};
 
@@ -1221,9 +1222,18 @@ fn module_ir(defs: &[Definition]) -> Result<String, String> {
     module_ir_with_arrays(defs, &HashMap::new())
 }
 
+#[cfg(test)]
 fn module_ir_with_arrays(
     defs: &[Definition],
     array_ops: &HashMap<Name, arrays::ArrayOp>,
+) -> Result<String, String> {
+    module_ir_entries(defs, array_ops, &HashSet::new())
+}
+
+fn module_ir_entries(
+    defs: &[Definition],
+    array_ops: &HashMap<Name, arrays::ArrayOp>,
+    private: &HashSet<usize>,
 ) -> Result<String, String> {
     let plans = defs
         .iter()
@@ -1234,7 +1244,7 @@ fn module_ir_with_arrays(
     let functions = defs
         .iter()
         .enumerate()
-        .filter(|(i, _)| plans[*i].is_none())
+        .filter(|(i, _)| plans[*i].is_none() && !private.contains(i))
         .map(|(i, d)| (d.name.clone(), i))
         .collect();
     let stages = defs
@@ -1349,6 +1359,7 @@ pub struct CpuProgram {
     signatures: Vec<Signature>,
     filters: Vec<Option<arrays::FilterEntry>>,
     plans: Vec<Option<ndarrays::PlanEntry>>,
+    schedules: HashMap<usize, schedule::Schedule>,
     names: Vec<Name>,
     ir: String,
 }
@@ -1359,10 +1370,17 @@ impl CpuProgram {
         }
         let defs = definitions(core, targets)?;
         let ops = arrays::linked_ops(core);
-        let ir = module_ir_with_arrays(&defs, &ops)?;
+        Self::compile(&defs, &ops)
+    }
+
+    fn compile(defs: &[Definition], ops: &HashMap<Name, arrays::ArrayOp>) -> Result<Self, String> {
+        let names = defs.iter().map(|d| d.name.clone()).collect();
+        let expanded = schedule::expand(defs, ops)?;
+        let defs = expanded.definitions;
+        let ir = module_ir_entries(&defs, ops, &expanded.private)?;
         let plans = defs
             .iter()
-            .map(|d| ndarrays::PlanEntry::select(d, &ops))
+            .map(|d| ndarrays::PlanEntry::select(d, ops))
             .collect::<Vec<_>>();
         let arities = defs
             .iter()
@@ -1378,10 +1396,11 @@ impl CpuProgram {
             signatures: defs.iter().map(|d| d.sig.clone()).collect(),
             filters: defs
                 .iter()
-                .map(|d| arrays::FilterEntry::select(d, &ops))
+                .map(|d| arrays::FilterEntry::select(d, ops))
                 .collect(),
             plans,
-            names: defs.into_iter().map(|d| d.name).collect(),
+            schedules: expanded.schedules,
+            names,
             ir,
         })
     }
@@ -1406,9 +1425,47 @@ impl CpuProgram {
             .iter()
             .position(|n| n == name)
             .or_else(|| self.names.iter().rposition(|n| n.pretty() == name.pretty()))
-            .map(|i| (i, self.signatures[i].args.len()))
+            .map(|i| {
+                (
+                    i,
+                    self.schedules
+                        .get(&i)
+                        .map_or(self.signatures[i].args.len(), |s| s.signature.args.len()),
+                )
+            })
     }
     pub(crate) fn invoke(
+        &self,
+        index: usize,
+        args: &[Rc<RuntimeValue>],
+    ) -> Result<Rc<RuntimeValue>, RuntimeError> {
+        if index >= self.names.len() {
+            return Err(RuntimeError::BackendRuntime(
+                "unknown LLVM CPU target".into(),
+            ));
+        }
+        if let Some(schedule) = self.schedules.get(&index) {
+            if args.len() != schedule.signature.args.len() {
+                return Err(RuntimeError::TypeError);
+            }
+            let mut values = args.to_vec();
+            for step in &schedule.steps {
+                let stage_args = step
+                    .inputs
+                    .iter()
+                    .map(|&i| values.get(i).cloned().ok_or(RuntimeError::TypeError))
+                    .collect::<Result<Vec<_>, _>>()?;
+                values.push(self.invoke_stage(step.entry, &stage_args)?);
+            }
+            return values
+                .get(schedule.result)
+                .cloned()
+                .ok_or(RuntimeError::TypeError);
+        }
+        self.invoke_stage(index, args)
+    }
+
+    fn invoke_stage(
         &self,
         index: usize,
         args: &[Rc<RuntimeValue>],

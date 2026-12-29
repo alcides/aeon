@@ -2699,3 +2699,57 @@ All-target/all-feature build, fmt, Clippy -D warnings, three
 generator checks and precommit pass. LLVM 19.1.7 vs source 22.1.0.
 Prior exact Rust and Docs CI passed; existing Python dependency
 failures remain separate.
+
+### Checkpoint 52: typed straight-line host schedules
+
+The public entry table retains original names, arities and signatures.
+A supported multi-stage collective entry instead expands into private
+typed stage definitions, with a value-slot schedule recording the
+input slots and exact result slot. Machine entries are explicitly
+excluded from ordinary selected helper name lookup; only the public
+target can dispatch its schedule. Each step invokes the actual LLVM
+engine and uses the existing checked staging and destination-owner
+or filter-compaction boundary. No Rust expression interpreter is used
+for the stages.
+
+The bounded scheduler accepts one dependency chain among map, zipWith,
+inclusive/exclusive scan, axis reduction and filter, with linear let
+bindings or nesting and inline callbacks. Concrete intermediate
+element and rank come from exact linked type applications (map
+[input, output, rank], zipWith [left, right, output, rank], other
+collectives [element, rank]); filter explicitly produces rank one.
+Each stage has actual runtime free variables in lexical traversal
+order. Computed scalar seed and axis expressions with scalar captures
+are independently compiled stages, not host arithmetic. Each step
+publishes the actual owning result before scheduling the next; downstream
+validation failure does not roll back a successful upstream operation.
+
+This slice deliberately refuses independent linear array binding
+chains whose order can change during source normalization, and inline
+map fusion internal to otherwise non-fused pipelines, which would
+otherwise produce the wrong launch count. The direct fused path is
+unchanged. General selected helper/function binding inlining, branches,
+scalar-result reduction composition and Unit/discard remain future
+work. Resource bounds limit private stages, expression traversal and
+total machine entries. No GPU or full product parity claim.
+
+Characterization includes actual CPU execution of two, three and four
+stages, ranks 1–3, zero extents, filter packing and rank change, mixed
+Int/Bool zip, intermediate type change and Float rounding across real
+launches, scalar capture and computed seed/axis. Raw owner, managed
+version, call count and failure ordering witnesses use both real
+reference and native engines; native private launch indices cannot be
+invoked as public targets.
+
+Final validation: **66,791 independent requests, zero mismatches**
+(66,756 previous corpus plus 35 checked-source multi-stage CPU
+cases), 245 Rust tests with LLVM required, 43 focused original CPU
+tests (six warnings), and 194 PATH-absent checked NDArray machine
+comparisons plus independent raw reference witnesses. Installed
+CLI 46 exact source comparisons and 46 native-only successes,
+one contract and three each unsupported/resource/library controls.
+All-target/all-feature build, fmt, Clippy -D warnings, three
+generator checks and precommit pass. LLVM 19.1.7 vs source 22.1.0.
+Prior exact Rust and Docs CI passed; Python application failures
+remain separately documented in PORTING.md, including the isolated
+synthesis budget-exhaustion control which passed locally.

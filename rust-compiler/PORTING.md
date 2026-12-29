@@ -3575,3 +3575,76 @@ contract, three each unsupported/resource/library guard controls.
 All-target/all-feature build, fmt, Clippy -D warnings, three
 generator checks and precommit pass. Actual LLVM 19.1.7 vs source
 22.1.0; no linked Python or CUDA execution claim.
+
+### Checkpoint 52: typed multi-stage host dispatch
+
+- **Source seam:** aeon/llvm/array_plan.py collects runtime variables
+  into stage signatures, invokes machine functions through the host,
+  and keeps each actual result as the next input. Native
+  llvm_cpu/schedule.rs provides a bounded equivalent for one dependency
+  chain of map, zipWith, scan, scan_exclusive, reduce_axis and filter.
+  Parse exact linked applications and optional erased Copy evidence.
+  Determine intermediate type from concrete checked type arguments,
+  validate source and second-operand rank/element, and set filter result
+  rank one. Cover inline callbacks, lexical linear aliases and captures.
+- **Dispatch:** preserve public signature and exact target name while
+  replacing its machine entry with the first private stage and appending
+  further entries. A typed definition per stage has only its actual
+  runtime free-variable parameters; the host schedule stores parameter
+  and previous-result slot indices. Exclude all private stage names
+  from ordinary machine calls. Public lookup/arity and internal machine
+  invocation are distinct, including unchanged ordinary targets at
+  subsequent public indices. Limit 64 stages per schedule, 256 machine
+  entries per module and bounded original expression traversal.
+- **Ownership and errors:** reuse the existing PlanEntry and FilterEntry
+  destination/compaction validators per step, preserving owner, shape,
+  managed version, error and actual launch count. Scalar seed/axis
+  expressions are themselves typed native machine stages, not computed
+  by the host. A failed later stage must not launch after invalid host
+  axis/shape; earlier completed writes remain published as in source.
+  Stage functions discard eliminated local refinement facts.
+- **Explicit partiality:** reject independent linear-let chains before
+  choosing lexical execution order (source normalizes into dependency
+  order), nested inline-map fusion within otherwise multiple stages,
+  non-inline callbacks, arbitrary scalar/array expression scheduling,
+  branch and scalar-result composition. Existing direct fused path
+  remains unchanged. Broader normalization, helper/function binding
+  inlining, reduction/Unit/discard, GPU, synthesis and public LSP/CLI
+  product parity are not claimed. Python remains untouched.
+- **Characterization:** 35 independent checked surface cases exercise
+  two-/three-stage chains, empty rank 1–3 shapes, computed scalar seed
+  and axis, map-to-Bool scan then map back to Int (fresh managed owner
+  rather than the original), Float-width rounding, mixed zip, map/filter
+  and filter/scan compaction, scan/axis. Source raw four-stage
+  map/seed/scan/filter witness verifies actual launch count, owner and
+  managed version; downstream invalid axis verifies partial publication
+  and absence of a later launch. Native raw counterpart also tests
+  ordinary/public indices and private index rejection. Tests reject
+  unsupported internal fusion and independent-let ordering rather than
+  fake extra launches. Installed CLI adds compaction and type-change
+  examples.
+
+Prior exact CI: checkpoint 51 Rust 52601591403 and Docs
+52601591357 passed. Python application 52601591258 full-suite
+job 162768605731: 33 failed/7,549 passed/303 skipped. 31
+failures retain the pre-existing cvc5 API incompatibility, one
+is the removed scikit-learn classifier, and one is
+test_imported_class_identity_survives_linking exhausting its
+TDSynSynthesizer budget. This last test passed in isolation locally
+(1 passed, six warnings), which is evidence of a budget-dependent
+failure, not proof of its cause. Optional RL_MCTS job 162768605748
+one cvc5 failure/42 passed. The Python production implementation
+remains untouched in this stage.
+
+Final validation: **66,791 independent requests, zero mismatches**
+(66,756 prior full corpus plus 35 actual checked-source multi-stage
+CPU cases). All 194 PATH-absent checked NDArray machine comparisons
+passed, with separate real reference planner/engine call-count,
+owner/version, compaction and invalid-axis failure-order witnesses.
+245 Rust tests with LLVM required; 43 focused original Python
+CPU pipeline tests (54 deselected, six warnings). Installed CLI
+46 exact source comparisons and 46 native-only successes, one
+contract, three each unsupported/resource/library guard controls.
+All-target/all-feature build, fmt, Clippy -D warnings, three
+generator checks and precommit pass. Actual LLVM 19.1.7 vs source
+22.1.0; no linked Python or CUDA execution claim.

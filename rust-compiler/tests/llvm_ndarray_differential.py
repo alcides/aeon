@@ -73,6 +73,7 @@ def corpus():
     yield from elementwise_corpus()
     yield from prefix_axis_corpus()
     yield from fusion_corpus()
+    yield from schedule_corpus()
 
 
 def row_corpus():
@@ -289,4 +290,64 @@ def fusion_corpus():
     yield request(
         pre
         + "@llvm\ndef fused(1 a:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4})(1 b:{r:(NDArray Bool Rank1)|r.ndim=1 && r.dimension_size 0=4})(bias:Int):(NDArray Int Rank1):=NDArray.map (NDArray.zipWith a b (fun x => fun y => if y then x+bias else x-bias)) (fun x => x+x); def main(u:Int):(Array Int):=to_array (fused (from_array #[4,1,6,2]) (full1 4 true) 3);"
+    )
+
+
+def schedule_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for dims in [(4,), (2, 3), (2, 1, 3), (0,), (5, 0), (0, 7, 2)]:
+        rank = len(dims)
+        ty = f"(NDArray Int Rank{rank})"
+        shape = " ".join(map(str, dims))
+        create = f"(full{rank} {shape} 7)"
+        for body in [
+            "NDArray.scan (NDArray.map a (fun x => x+bias)) (fun x => fun y => x+y) 7",
+            "let 1 b:=NDArray.scan a (fun x => fun y => x+y) 7 in NDArray.map b (fun x => x*bias)",
+            "let 1 b:=NDArray.scan a (fun x => fun y => x-y) 7 in NDArray.scan_exclusive b (fun x => fun y => x-y) bias",
+        ]:
+            yield request(
+                pre
+                + f"@llvm\ndef scheduled(1 a:{ty})(bias:Int):{ty}:={body}; def main(u:Int):(Array Int):=to_array (to_1d (scheduled {create} 3));"
+            )
+    for n in [0, 4]:
+        yield request(
+            pre
+            + f"@llvm\ndef scheduled(1 a:(NDArray Int Rank1))(bias:Int):(NDArray Int Rank1):=NDArray.scan a (fun x => fun y => x+y) (bias+1); def main(u:Int):(Array Int):=to_array (scheduled (full1 {n} 3) 7);"
+        )
+        yield request(
+            pre
+            + f"@llvm\ndef scheduled(1 a:(NDArray Int Rank1)):(NDArray Bool Rank1):=let 1 b:=NDArray.map a (fun x => x>2) in NDArray.scan b (fun x => fun y => x||y) false; def main(u:Int):(Array Bool):=to_array (scheduled (full1 {n} 3));"
+        )
+    yield request(
+        pre
+        + "@llvm\ndef scheduled(1 a:(NDArray Int Rank1)):(NDArray Int Rank1):=let 1 b:=NDArray.map a (fun x => x>2) in let 1 c:=NDArray.scan b (fun x => fun y => x||y) false in NDArray.map c (fun x => if x then 1 else 0); def main(u:Int):(Array Int):=to_array (scheduled (from_array #[1,2,3,4]));"
+    )
+    for cutoff in [0, 4, 9]:
+        yield request(
+            pre
+            + f"@llvm\ndef scheduled(1 a:(NDArray Int Rank2))(cutoff:Int):(NDArray Int Rank1):=let 1 b:=NDArray.map a (fun x => x+3) in NDArray.filter b (fun x => x>cutoff); def main(u:Int):(Array Int):=to_array (scheduled (from_1d2 (from_array #[1,2,3,4,5,6]) 2 3) {cutoff});"
+        )
+        yield request(
+            pre
+            + f"@llvm\ndef scheduled(1 a:(NDArray Int Rank2))(cutoff:Int):(NDArray Int Rank1):=let 1 b:=NDArray.filter a (fun x => x>cutoff) in NDArray.scan b (fun x => fun y => x+y) 7; def main(u:Int):(Array Int):=to_array (scheduled (from_1d2 (from_array #[1,2,3,4,5,6]) 2 3) {cutoff});"
+        )
+    for dims in [(2, 3), (0, 3), (2, 0)]:
+        d0, d1 = dims
+        # The source axis proof requires the output of the first operation
+        # to retain its rank fact. Characterize checked nested calls.
+        yield request(
+            pre
+            + f"@llvm\ndef scheduled(1 a:{{r:(NDArray Int Rank2)|r.ndim=2}})(seed:Int):(NDArray Int Rank2):=let 1 b:=NDArray.scan a (fun x => fun y => x+y) seed in NDArray.reduce_axis b 1 (fun x => fun y => x-y) (seed+1); def main(u:Int):(Array Int):=to_array (to_1d (scheduled (full2 {d0} {d1} 3) 7));"
+        )
+    yield request(
+        pre
+        + "@llvm\ndef scheduled(1 a:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4})(1 b:{r:(NDArray Bool Rank1)|r.ndim=1 && r.dimension_size 0=4}):(NDArray Int Rank1):=NDArray.scan (NDArray.zipWith a b (fun x => fun y => if y then x+1 else x-1)) (fun x => fun y => x+y) 7; def main(u:Int):(Array Int):=to_array (scheduled (from_array #[1,2,3,4]) (full1 4 true));"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef scheduled(1 a:{r:(NDArray Int Rank2)|r.ndim=2})(axis:{v:Int|v>=0 && v<2}):(NDArray Int Rank2):=NDArray.reduce_axis a (axis+0) (fun x => fun y => x-y) 7; def main(u:Int):(Array Int):=to_array (to_1d (scheduled (full2 2 3 3) 1));"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef scheduled(1 a:(NDArray Float Rank1)):(NDArray Float Rank1):=NDArray.scan (NDArray.map a (fun x => x + 1.0)) (fun x => fun y => x + y) 0.0; def main(u:Int):(Array Float):=to_array (scheduled (full1 4 16777216.0));"
     )

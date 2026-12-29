@@ -1166,38 +1166,17 @@ mod tests {
         }
     }
     fn machine(defs: Vec<Definition>, ops: &HashMap<Name, ArrayOp>) -> Option<CpuProgram> {
-        let ir = module_ir_with_arrays(&defs, ops).unwrap();
-        let plans = defs
-            .iter()
-            .map(|d| ndarrays::PlanEntry::select(d, ops))
-            .collect::<Vec<_>>();
-        let sizes = defs
-            .iter()
-            .zip(&plans)
-            .map(|(d, p)| {
-                p.as_ref()
-                    .map_or_else(|| d.sig.slot_count(), |p| p.signature(&d.sig).slot_count())
-            })
-            .collect::<Vec<_>>();
-        let engine = match engine::Engine::compile(&ir, &sizes) {
-            Ok(jit) => jit,
+        match CpuProgram::compile(&defs, ops) {
+            Ok(program) => Some(program),
             Err(e)
                 if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
                     && e.contains("shared library not found") =>
             {
                 eprintln!("optional LLVM19 runtime unavailable: {e}");
-                return None;
+                None
             }
             Err(e) => panic!("actual array LLVM JIT: {e}"),
-        };
-        Some(CpuProgram {
-            engine,
-            signatures: defs.iter().map(|d| d.sig.clone()).collect(),
-            filters: defs.iter().map(|d| FilterEntry::select(d, ops)).collect(),
-            plans,
-            names: defs.into_iter().map(|d| d.name).collect(),
-            ir,
-        })
+        }
     }
     fn host_int(n: i64) -> Rc<RuntimeValue> {
         Rc::new(RuntimeValue::Int(n.into()))
