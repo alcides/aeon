@@ -18,7 +18,7 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "Usage: aeon-native [--check] [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Concrete verified programs run natively; synthesis, runtime contracts and LLVM/GPU execution are not yet implemented.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
+const HELP: &str = "Usage: aeon-native [--check] [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Concrete verified programs run natively; synthesis and LLVM/GPU execution are not yet implemented.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\n--runtime-verification enables native runtime refinement contracts.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
 struct Args {
     path: PathBuf,
     check: bool,
@@ -373,6 +373,15 @@ fn execute(
             }
             match run.result {
                 Ok(_) => 0, // source CLI intentionally discards the main result
+                Err(RuntimeError::ContractViolation(error)) => {
+                    header(
+                        "Contract violation",
+                        Some(&error.location),
+                        &error.to_string(),
+                        Some("A runtime refinement check failed; see blame (caller vs callee)."),
+                    );
+                    16
+                }
                 Err(e @ (RuntimeError::UnsupportedNative(_) | RuntimeError::ResourceLimit)) => {
                     eprintln!("Native runtime incomplete: {e:?}");
                     16
@@ -393,12 +402,6 @@ fn execute(
                 .join(", ");
             eprintln!(
                 "Native execution unavailable: selected LLVM/GPU backend for {names}; no interpreter fallback."
-            );
-            16
-        }
-        Err(PreparationError::RuntimeContracts) => {
-            eprintln!(
-                "Native runtime verification is not implemented yet; use --check only or the Python reference."
             );
             16
         }

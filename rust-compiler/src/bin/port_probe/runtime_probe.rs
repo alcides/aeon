@@ -1,7 +1,10 @@
 use aeon_compiler::{
-    ast::Term,
+    ast::{Term, Type, TypeNode, default_location},
+    bindings::BinderData,
+    core_typing::TypingContext,
     inductives::ConstructorRegistry,
-    runtime::{Evaluator, RuntimeValue},
+    name::Name,
+    runtime::{Evaluator, RuntimeError, RuntimeValue},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -13,6 +16,8 @@ pub struct Request {
     registry: ConstructorRegistry,
     #[serde(default)]
     trace: bool,
+    #[serde(default)]
+    contracts: Option<Vec<Name>>,
 }
 fn wire(v: &RuntimeValue) -> Value {
     if let Some(s) = v.scalar() {
@@ -38,15 +43,35 @@ fn wire(v: &RuntimeValue) -> Value {
     json!({"tag":tag,"value":items})
 }
 pub fn connected(term: &Term, reg: &ConstructorRegistry) -> Value {
-    evaluate(term, reg, false)
+    evaluate(term, reg, false, None)
 }
-fn evaluate(term: &Term, reg: &ConstructorRegistry, trace: bool) -> Value {
+fn evaluate(
+    term: &Term,
+    reg: &ConstructorRegistry,
+    trace: bool,
+    contracts: Option<&[Name]>,
+) -> Value {
     let mut evaluator = Evaluator::new(reg);
     if trace {
         evaluator.enable_trace();
     }
+    if let Some(names) = contracts {
+        let mut ctx = TypingContext::new(vec![]);
+        for name in names {
+            ctx = ctx.with_binding(
+                name.clone(),
+                BinderData::Uninterpreted(Type::new(TypeNode::Top, default_location())),
+            );
+        }
+        evaluator.enable_contracts(&ctx);
+    }
     let result = match evaluator.evaluate(term) {
         Ok(value) => json!({"value":wire(&value)}),
+        Err(RuntimeError::ContractViolation(error)) => json!({
+            "error":"ContractViolationError",
+            "contract":{"blame":error.blame.to_string(),"binding":error.binding.pretty(),
+                        "predicate":error.predicate,"location":error.location}
+        }),
         Err(error) => json!({"error":error.category()}),
     };
     let trace = evaluator.trace.as_ref().map(|entries| {
@@ -69,5 +94,10 @@ fn evaluate(term: &Term, reg: &ConstructorRegistry, trace: bool) -> Value {
     json!({"stage":"runtime","result":result,"output":evaluator.output,"trace":trace})
 }
 pub fn run(req: Request) -> Value {
-    evaluate(&req.term, &req.registry, req.trace)
+    evaluate(
+        &req.term,
+        &req.registry,
+        req.trace,
+        req.contracts.as_deref(),
+    )
 }

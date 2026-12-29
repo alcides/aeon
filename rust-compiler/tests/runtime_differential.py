@@ -16,7 +16,7 @@ from aeon.backend.evaluator import eval as source_eval, EvaluationContext
 from aeon.core import terms as T, types as Y, multiplicity as M
 from aeon.prelude.prelude import evaluation_vars
 from aeon.utils.name import Name
-from ast_differential import encode, decode, encode_literal
+from ast_differential import encode, decode, encode_literal, encode_location
 
 
 def wire(value):
@@ -37,9 +37,16 @@ def wire(value):
     return encode_literal(value)
 
 
-def evaluate(term, trace=False):
+def evaluate(term, trace=False, contracts=None):
     out = io.StringIO()
     sink = [] if trace else None
+    state = None
+    if contracts is not None:
+        from aeon.backend.contracts import ContractState, build_runtime_liquid_env, collect_top_level_fn_types
+
+        state = ContractState(
+            {n: Y.t_int for n in contracts}, build_runtime_liquid_env(evaluation_vars), collect_top_level_fn_types(term)
+        )
     with contextlib.redirect_stdout(out):
         try:
             result = {
@@ -47,13 +54,24 @@ def evaluate(term, trace=False):
                     source_eval(
                         term,
                         EvaluationContext(
-                            evaluation_vars, reject_holes=True, trace=sink, trace_stack=[] if trace else None
+                            evaluation_vars,
+                            reject_holes=True,
+                            trace=sink,
+                            trace_stack=[] if trace else None,
+                            contract_state=state,
                         ),
                     )
                 )
             }
         except Exception as e:
             result = {"error": type(e).__name__}
+            if type(e).__name__ == "ContractViolationError":
+                result["contract"] = {
+                    "blame": e.blame,
+                    "binding": e.binding,
+                    "predicate": encode("liquid", e.predicate),
+                    "location": encode_location(e.loc),
+                }
     return {
         "stage": "runtime",
         "result": result,
@@ -67,7 +85,9 @@ def evaluate(term, trace=False):
 
 
 def oracle(request):
-    return evaluate(decode("term", request["request"]["term"]), request["request"].get("trace", False))
+    r = request["request"]
+    contracts = [decode("name", n) for n in r["contracts"]] if "contracts" in r else None
+    return evaluate(decode("term", r["term"]), r.get("trace", False), contracts)
 
 
 def v(n, i=0):
@@ -416,3 +436,120 @@ def array_corpus():
             native("consume(token[0])(token[1])"),
         )
     )
+
+
+def scalar_native_corpus():
+    """Independent source oracle for bounded host-scalar expressions."""
+
+    def native(text):
+        return app("native", lit(text))
+
+    for text in [
+        "-1",
+        "+0",
+        "-0.0",
+        "True",
+        "False",
+        "None",
+        "'é😀'",
+        "1 + 2",
+        "0 / -2",
+        "7 // -3",
+        "7 % -3",
+        "2 ** 80",
+        "1/0",
+        "(-1) / 3",
+        "5.0 / 2",
+        "1208925819614629174706176 / 1208925819614629174706177",
+        "1 < 2 < 3",
+        "2 < 1 < 3",
+        "not 5",
+        "0 and (1/0)",
+        "7 or (1/0)",
+        "1 if 2 else (1/0)",
+    ]:
+        yield request(native(text))
+    for a in [-7, 0, 7, 2**80, 2.5, -0.0]:
+        for b in [-3, 0, 3]:
+            for op in ["+", "-", "*", "/", "%", "<", "=="]:
+                yield request(let("a", lit(a), let("b", lit(b), native(f"a {op} b"))))
+    for n in [-1, 0, 7]:
+        yield request(let("f", lam("x", app("+", v("x"), lit(1))), native(f"f({n})")))
+        yield request(let("f", lam("x", lam("y", app("-", v("x"), v("y")))), native(f"f({n})(2)")))
+    yield request(let("f", lam("x", let("p", app("print", v("x")), v("x"))), native("f(1) < f(2) < f(3)")))
+
+
+def contract_runtime_corpus():
+    """Direct typed core requests with real source ContractState."""
+    from aeon.core.parser import parse_type
+
+    def native(text):
+        return app("native", lit(text))
+
+    def rfun(name, ty, value, body, i=0):
+        return T.Rec(Name(name, i), parse_type(ty), value, body)
+
+    def req(t, uninterpreted=(), trace=False):
+        r = request(t, trace=trace)
+        r["request"]["contracts"] = [encode("name", n) for n in uninterpreted]
+        return r
+
+    for n in [-2, 0, 2]:
+        yield req(rfun("f", "(x:{v:Int | v>0})->Int", lam("x", v("x")), app("f", lit(n))))
+        yield req(rfun("f", "(x:Int)->{v:Int | v>x}", lam("x", native("x + 1")), app("f", lit(n))))
+        yield req(rfun("f", "(x:Int)->{v:Int | v>x}", lam("x", v("x")), app("f", lit(n))))
+        yield req(T.Annotation(lit(n), parse_type("{v:Int | v>0}")))
+        yield req(rfun("value", "{v:Int | v>0}", lit(n), v("value")))
+    for x, y in [(0, 1), (10, 5), (-3, -2)]:
+        yield req(
+            rfun("f", "(x:Int)->(y:{v:Int | v>x})->{r:Int | r>x}", lam("x", lam("y", v("y"))), app("f", lit(x), lit(y)))
+        )
+        yield req(
+            rfun("f", "(x:Int)->(y:Int)->{r:Int | r>x+y}", lam("x", lam("y", native("x+y"))), app("f", lit(x), lit(y)))
+        )
+    # Separate partial applications capture different dependent binders.
+    continuation = let("out", app("print", app("low", lit(5))), app("high", lit(5)))
+    continuation = let("high", app("f", lit(10)), continuation)
+    continuation = let("low", app("f", lit(1)), continuation)
+    yield req(rfun("f", "(x:Int)->(y:{v:Int | v>x})->{r:Int | r>x}", lam("x", lam("y", v("y"))), continuation))
+    for n in [-1, 1]:
+        callback = lam("x", v("x"))
+        yield req(rfun("use", "(f:((x:{v:Int | v>0})->Int))->Int", lam("f", native(f"f({n})")), app("use", callback)))
+        yield req(
+            rfun("use", "(f:((x:Int)->{v:Int | v>0}))->Int", lam("f", app("f", lit(1))), app("use", lam("x", lit(n))))
+        )
+        callback = lam("x", lam("y", app("+", app("+", v("x"), v("y")), lit(n))))
+        yield req(
+            rfun(
+                "use",
+                "(f:((x:Int)->(y:Int)->{v:Int | v>x+y}))->Int",
+                lam("f", app("f", lit(2), lit(3))),
+                app("use", callback),
+            )
+        )
+    # Higher-order callback accepting a callback: blame flips twice.
+    for n in [-1, 1]:
+        callback = lam("g", app("g", lit(n)))
+        body = lam("f", app("f", lam("x", v("x"))))
+        yield req(rfun("use", "(f:((g:((x:{v:Int | v>0})->Int))->Int))->Int", body, app("use", callback)))
+    # A resolved lexical predicate takes precedence over later runtime
+    # registrations; source name identity must be respected.
+    yield req(
+        rfun(
+            "p",
+            "(x:Int)->Bool",
+            lam("x", app(">", v("x"), lit(0))),
+            rfun(
+                "f",
+                "(x:Int)->{v:Int | p v}",
+                lam("x", lit(-1)),
+                rfun("p", "(x:Int)->Bool", lam("x", lit(True)), app("f", lit(1)), i=2),
+            ),
+        )
+    )
+    yield req(rfun("f", "(x:Int)->{v:Int | p v}", lam("x", v("x")), app("f", lit(-1))), [Name("p", 0)])
+    yield req(rfun("f", "(x:Int)->{v:Int | unknown v}", lam("x", v("x")), app("f", lit(-1))))
+    yield req(rfun("f", "(x:Int)->{v:Int | v / 0 > 0}", lam("x", v("x")), app("f", lit(-1))))
+    yield req(rfun("f", "(x:Float)->{v:Float | v / 2.0 > 0.0}", lam("x", v("x")), app("f", lit(-1.0))))
+    # A recursive native call must tie the knot over the *wrapped* callee.
+    yield req(rfun("f", "(x:{v:Int | v>=0})->Int", lam("x", native("f(-1)")), app("f", lit(1))), trace=True)

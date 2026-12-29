@@ -24,7 +24,7 @@ permissions:
 jobs:
   native-and-differential:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4
@@ -72,6 +72,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native Array runtime ABI (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/array_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native scalar expressions and runtime contracts (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/contract_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native whole checked-core smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/verification_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native theorem completion smoke (Python absent from PATH)
@@ -88,6 +90,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/native_check_cli.py --binary rust-compiler/target/debug/aeon-native
       - name: Standalone installed native normal CLI parity (outside checkout)
         run: .venv/bin/python rust-compiler/tests/native_run_cli.py --binary rust-compiler/target/debug/aeon-native
+      - name: Standalone installed native runtime contract parity (outside checkout)
+        run: .venv/bin/python rust-compiler/tests/native_contract_cli.py --binary rust-compiler/target/debug/aeon-native
       - name: Native authenticated artifact persistence across processes
         run: .venv/bin/python rust-compiler/tests/native_artifact_cli.py --binary rust-compiler/target/debug/aeon-native
       - run: .venv/bin/python rust-compiler/tests/differential.py --probe rust-compiler/target/debug/aeon-port-probe

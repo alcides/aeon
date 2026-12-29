@@ -84,7 +84,6 @@ pub fn discover_backends(core: &Term, metadata: &Metadata) -> Vec<BackendTarget>
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreparationError {
     Backend(Vec<BackendTarget>),
-    RuntimeContracts,
     OpenHoles(Vec<Name>),
     Unverified,
 }
@@ -97,7 +96,7 @@ pub struct NativeExecution {
 }
 
 /// Source prepare_execution precedes has_synth/run. For this migration
-/// stage, explicitly defer active LLVM/GPU backends and runtime contracts.
+/// stage, explicitly defer active LLVM/GPU backends.
 /// Do not reinterpret a failed check, hole, or unsupported stage as a
 /// successful execution. Constructors use the exact compiled registry.
 pub fn execute(
@@ -109,9 +108,6 @@ pub fn execute(
     if !targets.is_empty() {
         return Err(PreparationError::Backend(targets));
     }
-    if runtime_contracts {
-        return Err(PreparationError::RuntimeContracts);
-    }
     if !unit.remaining_holes.is_empty() {
         return Err(PreparationError::OpenHoles(unit.remaining_holes.clone()));
     }
@@ -119,6 +115,9 @@ pub fn execute(
         return Err(PreparationError::Unverified);
     }
     let mut evaluator = Evaluator::new(&unit.registry);
+    if runtime_contracts {
+        evaluator.enable_contracts(&program.context);
+    }
     let result = evaluator.evaluate(&program.core);
     Ok(NativeExecution {
         result,

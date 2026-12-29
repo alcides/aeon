@@ -2633,3 +2633,102 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   frozen focused suite; underlying reason for CI search exhaustion
   is not established). Optional RL_MCTS 1 failure/42 passed, cvc5 API.
   No production Python change, merge, or cutover.
+
+### 38. Runtime refinement contracts and restricted native scalar expressions
+
+- Actual opt-in `--runtime-verification` (and `--contracts` alias)
+  now creates a per-program native contract state from the real linked
+  typing context and callable prelude. The existing actual evaluator
+  checks non-erased recursive value bindings, annotations and wrapped
+  recursive/callback functions. Source exact lexical Name identity takes
+  precedence over later callable registrations, which are updated on
+  real context extension. Dependent return/parameter checks retain
+  captured lexical values, with independent environments for each
+  curried partial application. An ordinary recursive lambda ties its
+  self-reference to the actual wrapper (not an unchecked inner
+  callback); mutual recursion retains the source shared group and
+  snapshot locations. A function argument crosses the boundary in the
+  opposite direction, swapping positive/negative blame, including
+  higher-order callbacks that themselves accept a callback.
+- The liquid runtime evaluator uses source ID-zero builtin recognition
+  and exact Name lookup, eagerly evaluates builtin operands, converts
+  logical results to Bool, permits only integral division/modulo in
+  the liquid builtin layer, and evaluates captured native closures
+  through the real evaluator. The reference intentionally skips
+  uninterpreted predicates and unevaluable fragments (unbound liquid
+  variables/heads, unsupported liquid forms, type/zero division/
+  overflow conditions). Keep that partial-contract rule. Actual
+  unported native runtime effects, resource limits or nested contract
+  violations propagate, rather than silently report a successful
+  observation. Charge captured contract environments to the existing
+  binding budget, bound expanded predicate depth/work before recursive
+  substitution/evaluation. A real failure produces the source
+  ContractViolationError category, actual blame, callee, predicate and
+  location, and exit 16. The normal CLI preserves actual prior stdout
+  and emits the same source header/hint; generated binder suffixes may
+  differ and are normalized only in selected installed comparisons.
+  The static verifier remains independent, and --check never enables
+  runtime contracts or executes the program. LLVM/GPU execution is
+  still explicitly unavailable, including annotated contract cases.
+- A restricted native scalar expression ABI now evaluates actual
+  bounded Python-shaped expressions from the source with the existing
+  RustPython **syntax parser only**, no Python runtime/eval, host
+  attributes, host globals/builtin lookup, imports, comprehension or
+  arbitrary code execution. Validate the entire supported AST shape
+  before effects; use actual lexical names and one-argument curried
+  callbacks, exact integer arithmetic, Python-shaped integer floor
+  division, remainder, nonnegative Int power and correctly rounded
+  Int/Int true division (distinct from Aeon's integral prelude /).
+  Also scalar constants, signed float values, unary operations, short
+  circuit and/or, comparisons and conditional expressions. Keep
+  guarded unsupported cases such as host globals (abs in a plain
+  native call), arbitrary calls, float floor division, negative/float
+  exponentiation, and general FFI. Existing exact Array and generated
+  constructor/typeclass operations remain ahead of scalar parsing.
+  Compiler-side folding can now evaluate supported scalar forms like
+  native "True"; the existing unsupported-native tripwire uses the
+  unported safe expression native "bool(1)" instead. No unported host
+  expression is treated as a verified refinement.
+- Actual independently evaluated direct typed-core contracts exercise
+  caller/callee, return/argument, lexical/dependent/partial, value
+  and annotation checks, uninterpreted/unknown/zero/Float division
+  skips, callback/recursive wrapper behavior and exact predicate
+  identity. Actual independently compiled installed files include
+  dishonest explicit native signatures with runtime rejection, the
+  matching disabled contract paths, previous effects before failure,
+  source-compatible blame and nested predicate failure propagation.
+  An unported global called by a predicate must explicitly fail the
+  native runtime, not be mislabeled as checked.
+- Next: further native library/foreign provider interop and actual
+  LLVM/GPU compilation/execution; complete general native synthesis
+  worklist/search orchestration and validation, public CLI/LSP/
+  packaging. Python remains authoritative and unchanged.
+- Final verification: **65,113 aggregate native/source differential
+  requests, zero mismatches** (7m50.854s), including **191 new direct
+  independent comparisons** (155 scalar native expressions, 36 actual
+  runtime contract core requests with exact typed predicate, location,
+  blame and trace). **198 Rust tests** passed; all-target/all-feature
+  build, fmt and Clippy -D warnings passed. All eight previous native
+  PATH-absent smoke scripts, the 160-case Array smoke and new 191-case
+  scalar/contract smoke passed; all three generation checks passed.
+  Installed runtime-contract parity **40 native and 40 independent
+  source invocations**: ten exact successes, 15 actual violations
+  (location/message/blame/predicate retained; fresh binder IDs only
+  normalized), 14 disabled counterparts and one explicitly unsupported
+  predicate provider with independent successful source control;
+  zero mismatches in stated comparison/gate contract. Existing installed
+  normal CLI **53 native/52 independent source invocations** (44 exact,
+  one runtime class, six unsupported gates, two runtime cache), check
+  CLI **43 file invocations** (30 exact streams, three binder-only
+  normalized, three assertion-message cases), authenticated cache
+  **46 native OS invocations/14 independent reference comparisons**,
+  all zero mismatches. Neither executable dynamically links Python or
+  Z3. Frozen focused Python contract/callback/native constant/Array
+  reference tests **52 passed** (six warnings, 61.51s). All precommit
+  hooks passed. Prior exact checkpoint 37 Docs 52469843933 green;
+  Rust 52469843921 and independent Python 52469843955 still running
+  at publication. Last completed checkpoint 36 Rust CI 52460811330
+  and Docs 52460811241 green; its independent Python application
+  52460811257 had 33 failures (cvc5/sklearn API drift and one source
+  TDSyn search-budget exhaustion; see stage 37). No source Python
+  production change, default switch or merge.

@@ -1,5 +1,5 @@
 //! Pure operational semantics of the core interpreter, without Python eval,
-//! runtime contracts, metadata-selected LLVM/GPU implementations or a TTY.
+//! metadata-selected LLVM/GPU implementations or a TTY.
 //! Generated inductive operations are a narrow, registry-checked native ABI.
 use crate::{
     ast::{CoreValue, DecimalInt, Term, TermNode},
@@ -12,6 +12,12 @@ use num_bigint::{BigInt, Sign};
 use std::{cell::RefCell, cmp::Ordering, rc::Rc};
 #[path = "runtime_array.rs"]
 mod runtime_array;
+#[path = "runtime_contracts.rs"]
+mod runtime_contracts;
+#[path = "runtime_native_scalar.rs"]
+mod runtime_native_scalar;
+pub use runtime_contracts::{Blame, ContractViolation};
+use runtime_contracts::{ContractClosure, ContractState};
 
 type Value = Rc<RuntimeValue>;
 type Env = usize;
@@ -51,6 +57,7 @@ pub enum RuntimeValue {
 }
 #[derive(Clone, Debug)]
 pub enum Callable {
+    Contract(ContractClosure),
     Closure {
         env: Env,
         parameter: Name,
@@ -76,6 +83,7 @@ pub enum RuntimeError {
     Assertion,
     UnsupportedNative(String),
     ResourceLimit,
+    ContractViolation(Box<ContractViolation>),
 }
 impl RuntimeError {
     pub fn category(&self) -> &'static str {
@@ -91,6 +99,7 @@ impl RuntimeError {
             Self::Assertion => "AssertionError",
             Self::UnsupportedNative(_) => "UnsupportedNative",
             Self::ResourceLimit => "ResourceLimit",
+            Self::ContractViolation(_) => "ContractViolationError",
         }
     }
 }
@@ -358,6 +367,7 @@ pub struct Evaluator<'a> {
     binding_budget: usize,
     math_imported: bool,
     functools_imported: bool,
+    contracts: Option<ContractState>,
     pub output: String,
     pub trace: Option<Vec<TraceEntry>>,
     trace_stack: Vec<usize>,
@@ -417,6 +427,7 @@ impl<'a> Evaluator<'a> {
             binding_budget: 4_000_000,
             math_imported: false,
             functools_imported: false,
+            contracts: None,
             output: String::new(),
             trace: None,
             trace_stack: vec![],
@@ -451,6 +462,7 @@ impl<'a> Evaluator<'a> {
     }
     fn child(&mut self, env: Env, name: Name, v: Value) -> Result<Env> {
         let child = self.snapshot(env)?;
+        self.register_contract_callable(&name, &v);
         put(&mut self.envs[child], name, v);
         Ok(child)
     }
@@ -551,6 +563,7 @@ impl<'a> Evaluator<'a> {
                     let shared = self.snapshot(env)?;
                     while let Rec {
                         var_name,
+                        var_type,
                         var_value,
                         body,
                         mutual_group_id: Some(g),
@@ -560,11 +573,26 @@ impl<'a> Evaluator<'a> {
                         if g != gid {
                             break;
                         }
-                        let v = if let Abstraction { var_name: p, body } = &*peel(var_value).node {
-                            Self::closure(shared, p, body, None, Some(var_name.clone()))
+                        let inner = peel(var_value);
+                        let v = if let Abstraction { var_name: p, body } = &*inner.node {
+                            let closure =
+                                Self::closure(shared, p, body, None, Some(var_name.clone()));
+                            self.wrap_rec_contract(
+                                closure, var_type, var_name, &inner.loc, shared, false,
+                            )?
                         } else {
                             put(&mut self.envs[shared], var_name.clone(), unit());
-                            self.eval(var_value, shared, depth + 1)?
+                            let v = self.eval(var_value, shared, depth + 1)?;
+                            put(&mut self.envs[shared], var_name.clone(), v.clone());
+                            self.check_binding_contract(
+                                &v,
+                                var_type,
+                                var_name,
+                                &t.loc,
+                                shared,
+                                depth + 1,
+                            )?;
+                            v
                         };
                         put(&mut self.envs[shared], var_name.clone(), v);
                         t = body;
@@ -574,16 +602,32 @@ impl<'a> Evaluator<'a> {
                 }
                 Rec {
                     var_name,
+                    var_type,
                     var_value,
                     body,
                     ..
                 } => {
                     let v = if let Abstraction { var_name: p, body } = &*peel(var_value).node {
-                        Self::closure(env, p, body, Some(var_name.clone()), Some(var_name.clone()))
+                        let closure = Self::closure(
+                            env,
+                            p,
+                            body,
+                            Some(var_name.clone()),
+                            Some(var_name.clone()),
+                        );
+                        self.wrap_rec_contract(closure, var_type, var_name, &t.loc, env, true)?
                     } else {
                         let shared = self.child(env, var_name.clone(), unit())?;
                         let v = self.eval(var_value, shared, depth + 1)?;
                         put(&mut self.envs[shared], var_name.clone(), v.clone());
+                        self.check_binding_contract(
+                            &v,
+                            var_type,
+                            var_name,
+                            &t.loc,
+                            shared,
+                            depth + 1,
+                        )?;
                         v
                     };
                     env = self.child(env, var_name.clone(), v)?;
@@ -600,7 +644,21 @@ impl<'a> Evaluator<'a> {
                         otherwise
                     }
                 }
-                Annotation { expr, .. } => t = expr,
+                Annotation { expr, ty } => {
+                    if self.contracts.is_some() {
+                        let v = self.eval(expr, env, depth + 1)?;
+                        self.check_binding_contract(
+                            &v,
+                            ty,
+                            &Name::new("<annotation>", 0),
+                            &expr.loc,
+                            env,
+                            depth + 1,
+                        )?;
+                        return Ok(v);
+                    }
+                    t = expr;
+                }
                 TypeAbstraction { body, .. }
                 | RefinementAbstraction { body, .. }
                 | TypeApplication { body, .. }
@@ -609,11 +667,24 @@ impl<'a> Evaluator<'a> {
         }
     }
     fn apply(&mut self, f: Value, a: Value, caller: Env, depth: usize) -> Result<Value> {
+        self.apply_with_self(f, a, caller, depth, None)
+    }
+    fn apply_with_self(
+        &mut self,
+        f: Value,
+        a: Value,
+        caller: Env,
+        depth: usize,
+        recursive_self: Option<Value>,
+    ) -> Result<Value> {
         self.tick(depth)?;
         let RuntimeValue::Callable(fun) = &*f else {
             return Err(RuntimeError::TypeError);
         };
         match fun {
+            Callable::Contract(contract) => {
+                self.apply_contract(f.clone(), contract, a, caller, depth)
+            }
             Callable::Closure {
                 env,
                 parameter,
@@ -623,7 +694,11 @@ impl<'a> Evaluator<'a> {
             } => {
                 let mut env = *env;
                 if let Some(name) = recursive {
-                    env = self.child(env, name.clone(), f.clone())?;
+                    env = self.child(
+                        env,
+                        name.clone(),
+                        recursive_self.unwrap_or_else(|| f.clone()),
+                    )?;
                 }
                 let env = self.child(env, parameter.clone(), a.clone())?;
                 if let (Some(name), Some(trace)) = (trace_name, self.trace.as_mut()) {
@@ -984,6 +1059,9 @@ impl<'a> Evaluator<'a> {
         {
             return Ok(v);
         }
+        if let Some(result) = self.scalar_native(s, env, depth) {
+            return result;
+        }
         Err(RuntimeError::UnsupportedNative(s.into()))
     }
 }
@@ -1047,9 +1125,10 @@ mod tests {
         let reg = ConstructorRegistry::default();
         let mut e = Evaluator::new(&reg);
         assert!(matches!(
-            e.generated("1 + 2", 0, 0),
+            e.generated("abs(-3)", 0, 0),
             Err(RuntimeError::UnsupportedNative(_))
         ));
+        assert!(equal(&e.generated("1 + 2", 0, 0).unwrap(), &int(3)));
         assert!(matches!(
             e.generated("('D_nil', )", 0, 0),
             Err(RuntimeError::UnsupportedNative(_))

@@ -663,10 +663,14 @@ mod tests {
         let mut fresh = FreshCounter::default();
         let t = annotation(app(
             var("native", 0),
-            STerm::literal(Literal::String("True".into()), "String", default_location()),
+            STerm::literal(
+                Literal::String("bool(1)".into()),
+                "String",
+                default_location(),
+            ),
         ));
         let r = Folder::new(&t, &[], &reg, &mut fresh).run().unwrap();
-        assert_eq!(r.deferred, vec!["True"]);
+        assert_eq!(r.deferred, vec!["bool(1)"]);
         assert!(matches!(
             &*predicate(&r.term).node,
             STermNode::SApplication { .. }

@@ -1876,3 +1876,50 @@ comparison/gate contract. Existing check and cache CLI suites also
 passed: 43 check file invocations and 46 native cache process
 invocations/14 independent source comparisons. No full foreign host,
 runtime-contract, LLVM/GPU or synthesis parity claim.
+
+## Stage 38: opt-in native runtime contracts and scalar native ABI
+
+Normal concrete native execution can now enable the source runtime
+contract mode. Contract state is built from the actual linked typing
+context, with exact uninterpreted names and actual callable bindings.
+Recursive and mutual functions, non-erased value bindings and expression
+annotations execute the same checks as the reference; curried closures
+capture dependent arguments and lexical values, and recursive self calls
+use the wrapped callable. A callback boundary reverses positive/negative
+blame; nested callback boundaries can reverse it again. Source
+uninterpreted and unevaluable liquid forms are deliberately skipped, as
+in the original runtime. This is partial runtime contract enforcement,
+not a new proof of all liquid predicates. Runtime errors outside the
+source's ordinary skipped TypeError/zero division/overflow cases,
+actual nested violations, unported native operations and explicit
+resource bounds remain failures rather than false runtime success.
+The native CLI preserves actual runtime-contract violation blame,
+binding, predicate and location, returning exit 16 with the source
+header/hint and any prior stdout. The independent static checker still
+runs first; no contracts run in --check.
+
+The native evaluator also implements a bounded scalar/native expression
+subset using only RustPython's syntax parser. Its whole accepted grammar
+is validated first. Scalar literals, lexical names, numeric operators,
+exact Int/Int true-division rounding, short-circuit logical operations,
+ordered comparisons, conditional expressions and actual lexical curried
+callbacks run in Rust. This is not a general Python interpreter or a host
+global/module import path. Arbitrary host attributes/calls, unported
+Python builtins and providers, unsupported nonnumeric operations,
+float floor division and unsupported exponentiation fail explicitly.
+Known bundled Array and generated ADT/dictionary ABI paths remain
+separate. No Python executable, arbitrary host eval or claimed FFI
+coverage is involved. LLVM/GPU execution and full synthesis are still
+explicitly unavailable in this stage. No default cutover is implied.
+
+Validation: 65,113 aggregate native/source differential requests,
+zero mismatches; 191 new actual independent direct scalar/contract
+comparisons; 198 native Rust tests and 52 focused frozen source tests
+passed. Installed runtime contract CLI 40 native/40 source invocations
+(ten exact successes, 15 actual violations with only generated binder
+suffix normalization, 14 disabled cases, one unsupported-provider
+gate with source control); normal CLI 53 native/52 reference,
+check CLI 43 file invocations and cache CLI 46 native/14 source
+comparisons, all passed under their respective stated parity and gate
+contracts. Neither executable dynamically links Python or Z3.
+No general foreign host, LLVM/GPU, synthesis or full product parity claim.

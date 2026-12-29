@@ -81,6 +81,7 @@ def main(u:Int):Unit:=let p:=print (even 7) in print (odd 7);
         ("typeclass", "open Copy; def main(u:Int):Unit:=print (duplicate 5);", (), "5\n"),
         ("math", "import Math; def main(u:Int):Unit:=print Math.PI;", (), "3.141592653589793\n"),
         ("local-native", 'def pass(x:Int):Int:=native "x"; def main(u:Int):Unit:=print (pass 7);', (), "7\n"),
+        ("scalar-native", 'def main(u:Int):Unit:=print (native "1+2" : Int);', (), "3\n"),
         (
             "backend-disabled",
             "@llvm(llvm:=false)\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f u);",
@@ -278,17 +279,8 @@ def verify(binary, native_only=False):
                 (0, "", ""),
             ),
             (
-                "contracts",
-                "def main(u:Int):Unit:=print u;",
-                ("--runtime-verification",),
-                "runtime verification is not implemented",
-                "",
-                ("--runtime-verification",),
-                (0, "1\n", ""),
-            ),
-            (
                 "foreign",
-                'def main(u:Int):Unit:=let p:=print 9 in print (native "1 + 2" : Int);',
+                'def main(u:Int):Unit:=let p:=print 9 in print (native "abs(-3)" : Int);',
                 (),
                 "UnsupportedNative",
                 "9\n",
