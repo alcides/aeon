@@ -271,6 +271,28 @@ def cases():
             "2\n",
         ),
         (
+            "ndarray-scheduled-fused-width",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef normalized(1 a:(NDArray Float Rank1)):(NDArray Float Rank1):="
+            "NDArray.scan (NDArray.map (NDArray.map a (fun x => x + 1.0)) "
+            "(fun x => x - 16777216.0)) (fun x => fun y => x + y) 0.0; "
+            "def main(u:Int):Unit:=let 1 m:=normalized (full1 4 16777216.0) in "
+            "let n:=NDArray.reduce m (fun x => fun y => x + y) 0.0 in let _:=discard m in print n;",
+            "0.0\n",
+        ),
+        (
+            "ndarray-scheduled-reordered-lets",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef normalized(1 a:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4})"
+            "(1 b:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4}):(NDArray Int Rank1):="
+            "let 1 left:=NDArray.scan a (fun x => fun y => x+y) 1 in "
+            "let 1 right:=NDArray.scan b (fun x => fun y => x+y) 1 in "
+            "NDArray.zipWith right left (fun x => fun y => x-y); "
+            "def main(u:Int):Unit:=let 1 a:=to_array (normalized (full1 4 2) (full1 4 3)) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "10\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

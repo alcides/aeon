@@ -3648,3 +3648,67 @@ contract, three each unsupported/resource/library guard controls.
 All-target/all-feature build, fmt, Clippy -D warnings, three
 generator checks and precommit pass. Actual LLVM 19.1.7 vs source
 22.1.0; no linked Python or CUDA execution claim.
+
+## Checkpoint 53 — normalized dependency order and internal fused CPU stages
+
+- **Source correspondence:** `aeon/llvm/array_plan.py` normalizes
+  single-consumer NDArray aliases before lowering. Native
+  `llvm_cpu/schedule.rs` now builds a bounded, typed dependency
+  tree, consuming exact-name linear array aliases once, without
+  launching their values eagerly. Operand order determines the
+  actual stage order, including independent left/right dependencies.
+  Checked operation/type applications are retained until stage lowering;
+  stage boundaries do not retain refinement facts about eliminated locals.
+  Unused/multiply consumed bindings, non-linear lets and array alias
+  capture by scalar operands/callbacks are rejected rather than silently
+  discarded or duplicated.
+- **Internal fusion:** recursively construct one stage body for inline
+  map-after-map or map-after-zip, scheduling any nonfused preceding
+  dependencies first. The existing destination planner emits a single
+  LLVM loop with intermediate callback width/rounding and error guards,
+  and chooses owner reuse according to the final result's type/shape.
+  No intermediate buffer or machine launch is invented. Existing direct
+  wrappers and public entry signatures remain unchanged.
+- **Characterization:** 24 additional independently checked surface
+  programs compare real engine invocation counts, values and compilation
+  status: nested and let-bound map chains before/after scan, rank 1–3
+  including empty shapes, Bool/Int changes, Float intermediate rounding,
+  Int wrap before a following callback, zipped map then filter, and
+  independent reversed let chains. Rust and source raw witnesses check
+  two launches for fused-map/scan, same owner and version +2, operand
+  order for independent scans zipped into the second lexical input,
+  publication of both scans before a failed zip shape validation,
+  and invalid axis in the first dependency before the lexically prior
+  map executes. Raw duplicate/unused aliases are rejected. Added
+  installed native CLI controls for Float fusion and reordered lets.
+- **Boundaries:** only supported straight-line collective operations with
+  inline callbacks and checked concrete type applications are included.
+  The broader source normalizer supports arbitrary function bindings,
+  selected helper inlining, shared scalar lets, branch scheduling,
+  additional collectives, scalar result and Unit/discard composition;
+  these remain partial. GPU, synthesis and public LSP/CLI full parity
+  remain unclaimed. The Python production implementation is untouched.
+
+Prior exact CI: checkpoint 52 Rust run 52613630150 and Docs
+52613630258 passed. Python application 52613630187 full-suite job
+162809937716 recorded 32 failed/7,551 passed/302 skipped (31 pre-existing
+cvc5 API incompatibilities, one removed scikit-learn classifier).
+The checkpoint 51 isolated synthesis budget failure did not recur in
+this full suite. Optional RL_MCTS job 162809937846: one cvc5 failure,
+42 passed. Example shard 10 job 162809938744: 252 passed, the reference
+checker on rubikscube.ae reached its existing 600-second limit (no
+native Rust execution; cause not independently established).
+
+Final validation: **66,815 independent requests, zero mismatches**
+(66,791 prior full corpus plus 24 actual checked-source normalized
+schedule CPU cases). All 218 PATH-absent checked NDArray machine
+comparisons passed; independent raw owner/version and actual launch
+and failure-order witnesses passed. 247 Rust tests with LLVM required;
+43 focused original Python CPU pipeline tests (54 deselected, six
+warnings). Installed CLI 48 exact source comparisons and 48 native-only
+successes, one contract, three each unsupported/resource/library guard
+controls. All-target/all-feature build, fmt, Clippy -D warnings, three
+generator checks and precommit pass. Actual LLVM 19.1.7 vs source 22.1.0.
+Next: conditional host schedules with taken-only steps, then selected
+helper/function binding normalization, scalar-result/Unit composition,
+additional collectives and backends, synthesis and public LSP/CLI.

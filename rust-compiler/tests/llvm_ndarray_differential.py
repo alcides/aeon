@@ -74,6 +74,7 @@ def corpus():
     yield from prefix_axis_corpus()
     yield from fusion_corpus()
     yield from schedule_corpus()
+    yield from normalized_schedule_corpus()
 
 
 def row_corpus():
@@ -350,4 +351,41 @@ def schedule_corpus():
     yield request(
         pre
         + "@llvm\ndef scheduled(1 a:(NDArray Float Rank1)):(NDArray Float Rank1):=NDArray.scan (NDArray.map a (fun x => x + 1.0)) (fun x => fun y => x + y) 0.0; def main(u:Int):(Array Float):=to_array (scheduled (full1 4 16777216.0));"
+    )
+
+
+def normalized_schedule_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for dims in [(4,), (2, 3), (2, 1, 3), (0,), (5, 0), (0, 7, 2)]:
+        rank = len(dims)
+        ty = f"(NDArray Int Rank{rank})"
+        create = f"(full{rank} {' '.join(map(str, dims))} 7)"
+        for body in [
+            "let 1 b:=NDArray.map a (fun x => x+bias) in let 1 c:=NDArray.map b (fun x => x*2) in NDArray.scan c (fun x => fun y => x+y) 7",
+            "NDArray.map (NDArray.map (NDArray.scan a (fun x => fun y => x-y) 7) (fun x => x+bias)) (fun x => x*2)",
+            "NDArray.scan (NDArray.map (NDArray.map a (fun x => x>bias)) (fun x => if x then 1 else 0)) (fun x => fun y => x+y) 0",
+        ]:
+            yield request(
+                pre
+                + f"@llvm\ndef normalized(1 a:{ty})(bias:Int):{ty}:={body}; def main(u:Int):(Array Int):=to_array (to_1d (normalized {create} 3));"
+            )
+    for n in [0, 4, 257]:
+        yield request(
+            pre
+            + f"@llvm\ndef normalized(1 a:(NDArray Float Rank1)):(NDArray Float Rank1):=NDArray.scan (NDArray.map (NDArray.map a (fun x => x + 1.0)) (fun x => x - 16777216.0)) (fun x => fun y => x + y) 0.0; def main(u:Int):(Array Float):=to_array (normalized (full1 {n} 16777216.0));"
+        )
+    yield request(
+        pre
+        + "@llvm\ndef normalized(1 a:(NDArray Int Rank1)):(NDArray Int Rank1):=NDArray.scan (NDArray.map (NDArray.map a (fun x => x+1)) (fun x => x/2)) (fun x => fun y => x+y) 0; def main(u:Int):(Array Int):=to_array (normalized (full1 4 2147483647));"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef normalized(1 a:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4})(1 b:{r:(NDArray Bool Rank1)|r.ndim=1 && r.dimension_size 0=4}):(NDArray Int Rank1):=NDArray.filter (NDArray.map (NDArray.zipWith a b (fun x => fun y => if y then x+1 else x-1)) (fun x => x*2)) (fun x => x>5); def main(u:Int):(Array Int):=to_array (normalized (from_array #[1,2,3,4]) (full1 4 true));"
+    )
+    # The source type system carries the shape facts through the input
+    # pair; checked independent bindings must resolve in operand order.
+    # Raw witnesses additionally cover the failure before later launches.
+    yield request(
+        pre
+        + "@llvm\ndef normalized(1 a:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4})(1 b:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4}):(NDArray Int Rank1):=let 1 left:=NDArray.scan a (fun x => fun y => x+y) 1 in let 1 right:=NDArray.scan b (fun x => fun y => x+y) 1 in NDArray.zipWith right left (fun x => fun y => x-y); def main(u:Int):(Array Int):=to_array (normalized (full1 4 2) (full1 4 3));"
     )

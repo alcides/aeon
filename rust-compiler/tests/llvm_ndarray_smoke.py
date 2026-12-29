@@ -270,6 +270,60 @@ def reference_elementwise_owner_witness():
         assert calls == before + 1 and list(a.data) == [5] * 6
     else:
         raise AssertionError("Invalid downstream host axis accepted")
+    # Fused inner stage followed by a real scan; no intermediate owner.
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => let b = NDArray_map a (fun x => x+1) in "
+        "NDArray_scan (NDArray_map b (fun x => x*2)) (fun x => fun y => x+y) 0",
+        [one],
+        one,
+    )
+    assert len(plan.steps) == 2
+    a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+    before, version = calls, a._storage.version
+    assert run(a) is a and list(a.data) == [4, 10, 18, 28]
+    assert calls == before + 2 and a._storage.version - version == 2
+    # The source normalizer substitutes independent array lets into
+    # dependency order, not declaration order.
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun b => let left = NDArray_scan a (fun x => fun y => x+y) 1 in "
+        "let right = NDArray_scan b (fun x => fun y => x+y) 1 in "
+        "NDArray_zipWith right left (fun x => fun y => x+y)",
+        [one, one],
+        one,
+    )
+    assert len(plan.steps) == 3
+    a, b = NDArray(ManagedArray([2] * 3), (3,)), NDArray(ManagedArray([3] * 3), (3,))
+    before = calls
+    assert run(a, b) is b and calls == before + 3
+    assert list(a.data) == [3, 5, 7] and list(b.data) == [7, 12, 17]
+    a, b = NDArray(ManagedArray([2] * 3), (3,)), NDArray(ManagedArray([3] * 2), (2,))
+    before = calls
+    try:
+        run(a, b)
+    except ValueError:
+        assert calls == before + 2 and list(a.data) == [3, 5, 7] and list(b.data) == [4, 7]
+    else:
+        raise AssertionError("Mismatched downstream zip shape accepted")
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun b => fun dim => let left = NDArray_map a (fun x => x+10) in "
+        "let right = NDArray_reduce_axis b dim (fun x => fun y => x+y) 1 in "
+        "NDArray_zipWith right left (fun x => fun y => x+y)",
+        [one, one, LLVMInt],
+        one,
+    )
+    assert len(plan.steps) == 3
+    a, b = NDArray(ManagedArray([2] * 3), (3,)), NDArray(ManagedArray([3] * 3), (3,))
+    before = calls
+    try:
+        run(a, b, 1)
+    except IndexError:
+        # The right dependency fails before the lexically first let.
+        assert calls == before and list(a.data) == [2] * 3 and list(b.data) == [3] * 3
+    else:
+        raise AssertionError("Invalid first dependency axis accepted")
     backend.executor.execute = execute
     # Inclusive and exclusive scans each reuse the original owner.
     for exclusive in (False, True):

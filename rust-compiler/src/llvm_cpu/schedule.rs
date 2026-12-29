@@ -29,7 +29,6 @@ struct Ref {
     name: Name,
     slot: usize,
     ty: Scalar,
-    producer: Option<Op>,
 }
 impl Ref {
     fn term(&self, original: &Term) -> Term {
@@ -176,15 +175,166 @@ fn used(
     Some(())
 }
 
+/// A normalized expression tree contains only arrays and exact checked
+/// collective applications; other operands retain their original scalar
+/// terms. Each substituted array binding is consumed once. Unlike eager
+/// let scheduling, constructing the tree does not execute any stage.
+struct ArrayExpr {
+    term: Term,
+    ty: Scalar,
+}
+
+struct Normalizer<'a> {
+    ops: &'a HashMap<Name, arrays::ArrayOp>,
+    params: &'a HashMap<Name, Ref>,
+    aliases: HashMap<Name, Option<ArrayExpr>>,
+    budget: usize,
+}
+
+impl Normalizer<'_> {
+    fn scalar_term(&mut self, t: &Term) -> Option<Term> {
+        // Do not move an owned alias under a callback, scalar expression
+        // or lexical binder. Only array operand positions are substituted.
+        let scope = self
+            .aliases
+            .keys()
+            .map(|name| {
+                (
+                    name.clone(),
+                    Ref {
+                        name: name.clone(),
+                        slot: 0,
+                        ty: Scalar::Bool,
+                    },
+                )
+            })
+            .collect();
+        let mut refs = vec![];
+        used(t, &scope, &mut vec![], &mut refs, &mut self.budget, 0)?;
+        refs.is_empty().then(|| t.clone())
+    }
+
+    fn normalize(&mut self, t: &Term, depth: usize) -> Option<ArrayExpr> {
+        self.budget = self.budget.checked_sub(1)?;
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        match &*peel(t).ok()?.node {
+            TermNode::Var { name } => {
+                if let Some(alias) = self.aliases.get_mut(name) {
+                    return alias.take();
+                }
+                let param = self.params.get(name)?;
+                return matches!(param.ty, Scalar::NDArray(..)).then(|| ArrayExpr {
+                    term: param.term(t),
+                    ty: param.ty,
+                });
+            }
+            TermNode::Let {
+                var_name,
+                var_value,
+                body,
+                multiplicity,
+            } => {
+                if *multiplicity != Multiplicity::One
+                    || self.params.contains_key(var_name)
+                    || self.aliases.contains_key(var_name)
+                {
+                    return None;
+                }
+                let value = self.normalize(var_value, depth + 1)?;
+                self.aliases.insert(var_name.clone(), Some(value));
+                let result = self.normalize(body, depth + 1);
+                // Unused or multiply used aliases are not eliminated.
+                if self.aliases.remove(var_name)?.is_some() {
+                    return None;
+                }
+                return result;
+            }
+            _ => (),
+        }
+        let a = application(t, self.ops)?;
+        let source = self.normalize(a.args[0], depth + 1)?;
+        let (expected, output, rank_index) = match a.op {
+            Op::Map => (3, 1, 2),
+            Op::ZipWith => (4, 2, 3),
+            _ => (2, 0, 1),
+        };
+        if a.types.len() != expected {
+            return None;
+        }
+        let concrete = |at: usize| {
+            ndarrays::nd_type(&[(*a.types[at]).clone(), (*a.types[rank_index]).clone()]).ok()
+        };
+        if concrete(0)? != source.ty {
+            return None;
+        }
+        let Scalar::NDArray(element, rank) = source.ty else {
+            return None;
+        };
+        let mut result = concrete(output)?;
+        let mut args = vec![source.term];
+        let mut remaining = 1;
+        if matches!(a.op, Op::ZipWith) {
+            let other = self.normalize(a.args[1], depth + 1)?;
+            if concrete(1)? != other.ty {
+                return None;
+            }
+            args.push(other.term);
+            remaining += 1;
+        }
+        for arg in &a.args[remaining..] {
+            args.push(self.scalar_term(arg)?);
+        }
+        let callback = if matches!(a.op, Op::ReduceAxis | Op::ZipWith) {
+            2
+        } else {
+            1
+        };
+        if !matches!(
+            &*peel(&args[callback]).ok()?.node,
+            TermNode::Abstraction { .. }
+        ) {
+            return None;
+        }
+        if matches!(a.op, Op::Filter) {
+            result = Scalar::NDArray(element, 1);
+        }
+        if !matches!(result, Scalar::NDArray(_, r) if r == rank || matches!(a.op, Op::Filter)) {
+            return None;
+        }
+        // Preserve the checked type applications. Runtime copy evidence
+        // is erased only after identifying the exact linked operation.
+        let head = a.types.iter().fold(
+            Term::new(
+                TermNode::Var {
+                    name: a.head.clone(),
+                },
+                t.loc.clone(),
+            ),
+            |body, ty| {
+                Term::new(
+                    TermNode::TypeApplication {
+                        body,
+                        ty: (*ty).clone(),
+                    },
+                    t.loc.clone(),
+                )
+            },
+        );
+        let term = args.into_iter().fold(head, |fun, arg| {
+            Term::new(TermNode::Application { fun, arg }, t.loc.clone())
+        });
+        Some(ArrayExpr { term, ty: result })
+    }
+}
+
 struct Builder<'a> {
     ops: &'a HashMap<Name, arrays::ArrayOp>,
     scope: HashMap<Name, Ref>,
     stages: Vec<Pending>,
     params: usize,
     public_index: usize,
-    // The first scheduler only admits a single dependency chain.
-    // Independent linear bindings can be reordered by source normalization.
-    last_array: Option<usize>,
     budget: usize,
 }
 impl Builder<'_> {
@@ -233,11 +383,7 @@ impl Builder<'_> {
             name,
             slot: self.params + n,
             ty: result,
-            producer,
         };
-        if producer.is_some() {
-            self.last_array = Some(reference.slot);
-        }
         self.stages.push(Pending {
             definition,
             inputs: refs.into_iter().map(|r| r.slot).collect(),
@@ -271,44 +417,23 @@ impl Builder<'_> {
         if depth > MAX_DEPTH {
             return None;
         }
-        match &*peel(t).ok()?.node {
-            TermNode::Var { name } => return self.scope.get(name).cloned(),
-            TermNode::Let {
-                var_name,
-                var_value,
-                body,
-                multiplicity,
-            } => {
-                if *multiplicity != Multiplicity::One {
-                    return None;
-                }
-                let mut value = self.lower(var_value, depth + 1)?;
-                value.name = var_name.clone();
-                let previous = self.scope.insert(var_name.clone(), value);
-                let result = self.lower(body, depth + 1);
-                if let Some(v) = previous {
-                    self.scope.insert(var_name.clone(), v);
-                } else {
-                    self.scope.remove(var_name);
-                }
-                return result;
-            }
-            _ => (),
+        if let TermNode::Var { name } = &*peel(t).ok()?.node {
+            return self.scope.get(name).cloned();
+        }
+        let (body, result, op) = self.stage_body(t, depth + 1)?;
+        self.allocate(body, result, Some(op))
+    }
+
+    /// Build one actual machine stage. Follow only inline map-after-map
+    /// or map-after-zip edges; other dependencies execute first as their
+    /// own stages, in normalized operand order. The existing destination
+    /// planner owns the fused callback widths and error/owner semantics.
+    fn stage_body(&mut self, t: &Term, depth: usize) -> Option<(Term, Scalar, Op)> {
+        self.budget = self.budget.checked_sub(1)?;
+        if depth > MAX_DEPTH {
+            return None;
         }
         let a = application(t, self.ops)?;
-        let source = self.lower(a.args[0], depth + 1)?;
-        let Scalar::NDArray(element, rank) = source.ty else {
-            return None;
-        };
-        // This slice does not yet fuse within a non-fused schedule.
-        // Never split an inline-map chain into incorrect extra launches.
-        if matches!(a.op, Op::Map)
-            && source
-                .producer
-                .is_some_and(|p| matches!(p, Op::Map | Op::ZipWith))
-        {
-            return None;
-        }
         let (expected_types, output_index, rank_index) = match a.op {
             Op::Map => (3, 1, 2),
             Op::ZipWith => (4, 2, 3),
@@ -317,45 +442,43 @@ impl Builder<'_> {
         if a.types.len() != expected_types {
             return None;
         }
-        let concrete = |at: usize| -> Option<Scalar> {
-            ndarrays::nd_type(&[
-                (*a.types.get(at)?).clone(),
-                (*a.types.get(rank_index)?).clone(),
-            ])
-            .ok()
+        let concrete = |at: usize| {
+            ndarrays::nd_type(&[(*a.types[at]).clone(), (*a.types[rank_index]).clone()]).ok()
         };
-        if concrete(0)? != source.ty {
+        let (source, source_ty) = if matches!(a.op, Op::Map)
+            && application(a.args[0], self.ops)
+                .is_some_and(|inner| matches!(inner.op, Op::Map | Op::ZipWith))
+        {
+            let (body, result, _) = self.stage_body(a.args[0], depth + 1)?;
+            (body, result)
+        } else {
+            let source = self.lower(a.args[0], depth + 1)?;
+            (source.term(t), source.ty)
+        };
+        if concrete(0)? != source_ty {
             return None;
         }
+        let Scalar::NDArray(element, rank) = source_ty else {
+            return None;
+        };
         let mut result = concrete(output_index)?;
-        let (other, callback_index) = if matches!(a.op, Op::ZipWith) {
+        let mut args = vec![source];
+        let callback_index = if matches!(a.op, Op::ZipWith) {
             let rhs = self.lower(a.args[1], depth + 1)?;
             if concrete(1)? != rhs.ty {
                 return None;
             }
-            (Some(rhs), 2)
+            args.push(rhs.term(t));
+            2
+        } else if matches!(a.op, Op::ReduceAxis) {
+            args.push(self.scalar_operand(a.args[1], Scalar::I32)?);
+            2
         } else {
-            (None, if matches!(a.op, Op::ReduceAxis) { 2 } else { 1 })
+            1
         };
-        // A producer on an independent chain would be scheduled in
-        // source operand order after linear-let substitution, which is
-        // not necessarily lexical order. Refuse that case until the
-        // general normalizer is available.
-        if self.last_array.is_some_and(|last| {
-            last != source.slot && other.as_ref().is_none_or(|rhs| rhs.slot != last)
-        }) {
-            return None;
-        }
         let callback = a.args[callback_index];
         if !matches!(&*peel(callback).ok()?.node, TermNode::Abstraction { .. }) {
             return None;
-        }
-        let mut args = vec![source.term(t)];
-        if let Some(rhs) = other {
-            args.push(rhs.term(t));
-        }
-        if matches!(a.op, Op::ReduceAxis) {
-            args.push(self.scalar_operand(a.args[1], Scalar::I32)?);
         }
         args.push(callback.clone());
         if matches!(a.op, Op::Scan(_) | Op::ReduceAxis) {
@@ -364,11 +487,9 @@ impl Builder<'_> {
         if matches!(a.op, Op::Filter) {
             result = Scalar::NDArray(element, 1);
         }
-        if !matches!(result,Scalar::NDArray(_,r) if r == rank || matches!(a.op,Op::Filter)) {
+        if !matches!(result, Scalar::NDArray(_, r) if r == rank || matches!(a.op, Op::Filter)) {
             return None;
         }
-        // Copy evidence and type applications are erased here only
-        // after checking the exact linked operation and concrete types.
         let body = args.into_iter().fold(
             Term::new(
                 TermNode::Var {
@@ -378,7 +499,7 @@ impl Builder<'_> {
             ),
             |fun, arg| Term::new(TermNode::Application { fun, arg }, t.loc.clone()),
         );
-        self.allocate(body, result, Some(a.op))
+        Some((body, result, a.op))
     }
 }
 
@@ -420,7 +541,6 @@ pub(super) fn expand(
                             name: name.clone(),
                             slot,
                             ty: *ty,
-                            producer: None,
                         },
                     )
                 })
@@ -428,10 +548,21 @@ pub(super) fn expand(
             stages: vec![],
             params: d.params.len(),
             public_index: index,
-            last_array: None,
             budget: MAX_NODES,
         };
-        let Some(result) = builder.lower(&d.body, 0) else {
+        let mut normalizer = Normalizer {
+            ops,
+            params: &builder.scope,
+            aliases: HashMap::new(),
+            budget: MAX_NODES,
+        };
+        let Some(normalized) = normalizer.normalize(&d.body, 0) else {
+            continue;
+        };
+        if normalized.ty != d.sig.result {
+            continue;
+        }
+        let Some(result) = builder.lower(&normalized.term, 0) else {
             continue;
         };
         if result.ty != d.sig.result || builder.stages.len() < 2 {
@@ -666,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn no_extra_launch_for_unhandled_intermediate_fusion() {
+    fn fused_stage_inside_pipeline_executes_once() {
         let map = Name::new("NDArray_map", 1);
         let scan = Name::new("NDArray_scan", 2);
         let a = Name::new("a", 3);
@@ -680,12 +811,12 @@ mod tests {
         let first = operation(
             &map,
             &["Int", "Int", "Rank1"],
-            vec![var(&a), lambda(&x, var(&x))],
+            vec![var(&a), lambda(&x, bin("+", var(&x), int(1)))],
         );
         let second = operation(
             &map,
             &["Int", "Int", "Rank1"],
-            vec![first, lambda(&x, var(&x))],
+            vec![first, lambda(&x, bin("*", var(&x), int(2)))],
         );
         let t = operation(
             &scan,
@@ -697,16 +828,34 @@ mod tests {
             ],
         );
         let d = definition("needs_fusion", 9, vec![(a, ty)], ty, t);
-        assert!(
-            expand(std::slice::from_ref(&d), &ops)
-                .unwrap()
-                .schedules
-                .is_empty()
-        );
-        assert!(CpuProgram::compile(&[d], &ops).is_err());
+        let expanded = expand(std::slice::from_ref(&d), &ops).unwrap();
+        assert_eq!(expanded.schedules[&0].steps.len(), 2);
+        let program = match CpuProgram::compile(&[d], &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("fused schedule: {e}"),
+        };
+        let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+            [1, 2, 3, 4].into_iter().map(value).collect(),
+        )));
+        let a = NDArray::from_host(host.clone(), vec![4]).unwrap();
+        let calls = program.calls();
+        let result = program.invoke(0, std::slice::from_ref(&a)).unwrap();
+        assert!(Rc::ptr_eq(&a, &result));
+        assert_eq!(cells(&a), vec![4, 10, 18, 28]);
+        assert_eq!(program.calls(), calls + 2);
+        let RuntimeValue::ManagedArray(host) = &*host else {
+            panic!()
+        };
+        assert_eq!(host.version(), 2);
     }
     #[test]
-    fn rejects_independent_let_chains_until_source_dependency_normalization() {
+    fn independent_let_chains_execute_in_operand_order() {
         let scan = Name::new("NDArray_scan", 1);
         let zip = Name::new("NDArray_zipWith", 2);
         let a = Name::new("a", 3);
@@ -739,12 +888,208 @@ mod tests {
                 body: zipped,
             }),
         });
-        let d = definition("independent", 9, vec![(a, ty), (b, ty)], ty, body);
-        assert!(
-            expand(std::slice::from_ref(&d), &ops)
-                .unwrap()
-                .schedules
-                .is_empty()
+        let d = definition(
+            "independent",
+            9,
+            vec![(a.clone(), ty), (b.clone(), ty)],
+            ty,
+            body,
         );
+        let expanded = expand(std::slice::from_ref(&d), &ops).unwrap();
+        let steps = &expanded.schedules[&0].steps;
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].inputs, vec![1]);
+        assert_eq!(steps[1].inputs, vec![0]);
+        assert_eq!(steps[2].inputs, vec![2, 3]);
+        let program = match CpuProgram::compile(&[d], &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("independent schedule: {e}"),
+        };
+        let a = NDArray::from_host(
+            Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(vec![
+                value(2);
+                3
+            ]))),
+            vec![3],
+        )
+        .unwrap();
+        let b = NDArray::from_host(
+            Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(vec![
+                value(3);
+                3
+            ]))),
+            vec![3],
+        )
+        .unwrap();
+        let calls = program.calls();
+        let result = program.invoke(0, &[a.clone(), b.clone()]).unwrap();
+        assert!(Rc::ptr_eq(&result, &b));
+        assert_eq!(program.calls(), calls + 3);
+        assert_eq!(cells(&a), vec![3, 5, 7]);
+        assert_eq!(cells(&b), vec![7, 12, 17]);
+        // A shape failure occurs after both successfully published stages.
+        let a = NDArray::from_host(
+            Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(vec![
+                value(2);
+                3
+            ]))),
+            vec![3],
+        )
+        .unwrap();
+        let b = NDArray::from_host(
+            Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(vec![
+                value(3);
+                2
+            ]))),
+            vec![2],
+        )
+        .unwrap();
+        let calls = program.calls();
+        assert!(program.invoke(0, &[a.clone(), b.clone()]).is_err());
+        assert_eq!(program.calls(), calls + 2);
+        assert_eq!(cells(&a), vec![3, 5, 7]);
+        assert_eq!(cells(&b), vec![4, 7]);
+    }
+    #[test]
+    fn normalized_dependency_failure_precedes_unrelated_lexical_let() {
+        let map = Name::new("NDArray_map", 1);
+        let axis = Name::new("NDArray_reduce_axis", 2);
+        let zip = Name::new("NDArray_zipWith", 3);
+        let a = Name::new("a", 4);
+        let b = Name::new("b", 5);
+        let left = Name::new("left", 6);
+        let right = Name::new("right", 7);
+        let x = Name::new("x", 8);
+        let y = Name::new("y", 9);
+        let dim = Name::new("dim", 10);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let ops = HashMap::from([
+            (map.clone(), arrays::ArrayOp::ND(Op::Map)),
+            (axis.clone(), arrays::ArrayOp::ND(Op::ReduceAxis)),
+            (zip.clone(), arrays::ArrayOp::ND(Op::ZipWith)),
+        ]);
+        let callback = lambda(&x, lambda(&y, bin("+", var(&x), var(&y))));
+        let body = term(TermNode::Let {
+            var_name: left.clone(),
+            var_value: operation(
+                &map,
+                &["Int", "Int", "Rank1"],
+                vec![var(&a), lambda(&x, bin("+", var(&x), int(10)))],
+            ),
+            multiplicity: Multiplicity::One,
+            body: term(TermNode::Let {
+                var_name: right.clone(),
+                var_value: operation(
+                    &axis,
+                    &["Int", "Rank1"],
+                    vec![var(&b), var(&dim), callback.clone(), int(1)],
+                ),
+                multiplicity: Multiplicity::One,
+                body: operation(
+                    &zip,
+                    &["Int", "Int", "Int", "Rank1"],
+                    vec![var(&right), var(&left), callback],
+                ),
+            }),
+        });
+        let d = definition(
+            "dependency_failure",
+            11,
+            vec![(a, ty), (b, ty), (dim, Scalar::I32)],
+            ty,
+            body,
+        );
+        let program = match CpuProgram::compile(&[d], &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("dependency failure schedule: {e}"),
+        };
+        let a = NDArray::from_host(
+            Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(vec![
+                value(2);
+                3
+            ]))),
+            vec![3],
+        )
+        .unwrap();
+        let b = NDArray::from_host(
+            Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(vec![
+                value(3);
+                3
+            ]))),
+            vec![3],
+        )
+        .unwrap();
+        let calls = program.calls();
+        assert_eq!(
+            program
+                .invoke(0, &[a.clone(), b.clone(), value(1)])
+                .unwrap_err(),
+            RuntimeError::Index
+        );
+        assert_eq!(program.calls(), calls);
+        assert_eq!(cells(&a), vec![2; 3]);
+        assert_eq!(cells(&b), vec![3; 3]);
+    }
+
+    #[test]
+    fn rejects_non_single_use_array_aliases() {
+        let map = Name::new("NDArray_map", 1);
+        let zip = Name::new("NDArray_zipWith", 2);
+        let scan = Name::new("NDArray_scan", 3);
+        let a = Name::new("a", 4);
+        let b = Name::new("b", 5);
+        let x = Name::new("x", 6);
+        let y = Name::new("y", 7);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let ops = HashMap::from([
+            (map.clone(), arrays::ArrayOp::ND(Op::Map)),
+            (zip.clone(), arrays::ArrayOp::ND(Op::ZipWith)),
+            (scan.clone(), arrays::ArrayOp::ND(Op::Scan(false))),
+        ]);
+        let callback = lambda(&x, lambda(&y, bin("+", var(&x), var(&y))));
+        let mapped = operation(
+            &map,
+            &["Int", "Int", "Rank1"],
+            vec![var(&a), lambda(&x, var(&x))],
+        );
+        let duplicated = operation(
+            &zip,
+            &["Int", "Int", "Int", "Rank1"],
+            vec![var(&b), var(&b), callback.clone()],
+        );
+        let unused = operation(&scan, &["Int", "Rank1"], vec![var(&a), callback, int(0)]);
+        for body in [duplicated, unused] {
+            let d = definition(
+                "not_linear",
+                9,
+                vec![(a.clone(), ty)],
+                ty,
+                term(TermNode::Let {
+                    var_name: b.clone(),
+                    var_value: mapped.clone(),
+                    body,
+                    multiplicity: Multiplicity::One,
+                }),
+            );
+            assert!(
+                expand(std::slice::from_ref(&d), &ops)
+                    .unwrap()
+                    .schedules
+                    .is_empty()
+            );
+            assert!(CpuProgram::compile(&[d], &ops).is_err());
+        }
     }
 }
