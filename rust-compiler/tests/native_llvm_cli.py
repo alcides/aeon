@@ -233,6 +233,24 @@ def cases():
             "41\n",
         ),
         (
+            "ndarray-fused-wrap",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef fused(1 a:(NDArray Int Rank1)):(NDArray Int Rank1):="
+            "NDArray.map (NDArray.map a (fun x => x+2147483647)) (fun x => if x<0 then 99 else 48); "
+            "def main(u:Int):Unit:=let 1 a:=to_array (fused (from_array #[4,1,6,2])) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "396\n",
+        ),
+        (
+            "ndarray-fused-float-round",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef fused(1 a:(NDArray Float Rank1)):(NDArray Float Rank1):="
+            "NDArray.map (NDArray.map a (fun x => x + 1.0)) (fun x => x - 16777216.0); "
+            "def main(u:Int):Unit:=let 1 m:=fused (full1 4 16777216.0) in "
+            "let n:=NDArray.reduce m (fun x => fun y => x + y) 0.0 in let _:=discard m in print n;",
+            "0.0\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

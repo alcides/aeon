@@ -188,6 +188,56 @@ def reference_elementwise_owner_witness():
     assert result is not a and isinstance(result._storage.host, ManagedArray)
     assert list(result.data) == [True, False, True, False, True, False]
     assert list(a.data) == [4, 1, 6, 2, 7, 0]
+    # Fused pipelines execute one real source stage, not two interpreter
+    # maps. The final type decides owner reuse; no intermediate array
+    # survives, but its scalar width must be preserved.
+    run, _, plan = compile_plan(
+        backend,
+        "fun b => fun a => fun bias => let c = NDArray_zipWith a b (fun x => fun y => x-y) in "
+        "let d = NDArray_map c (fun x => x*2) in NDArray_map d (fun x => x+bias)",
+        [two, two, LLVMInt],
+        two,
+    )
+    assert len(plan.steps) == 1
+    execute = backend.executor.execute
+    calls = 0
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return execute(*args, **kwargs)
+
+    backend.executor.execute = counted
+    for shape, values in [((2, 3), [1, 2, 3, 4, 5, 6]), ((0, 7), [])]:
+        host = ManagedArray(values.copy())
+        a, b = NDArray(host, shape), NDArray([3] * len(values), shape)
+        version, before = a._storage.version, calls
+        assert run(b, a, 11) is a
+        assert calls == before + 1 and a._storage.version - version == int(bool(values))
+        assert list(host) == [2 * (v - 3) + 11 for v in values] and list(b.data) == [3] * len(values)
+    run, _, plan = compile_plan(
+        backend, "fun a => NDArray_map (NDArray_map a (fun x => x>2)) (fun b => !b)", [two], boolean
+    )
+    assert len(plan.steps) == 1
+    a = NDArray([4, 1, 6, 2, 7, 0], (2, 3))
+    before = calls
+    result = run(a)
+    assert calls == before + 1 and result is not a and isinstance(result._storage.host, ManagedArray)
+    assert list(a.data) == [4, 1, 6, 2, 7, 0] and list(result.data) == [False, True, False, True, False, True]
+    from aeon.llvm.llvm_ast import LLVMFloat
+
+    floats = LLVMNDArrayType(LLVMFloat, 1)
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => NDArray_map (NDArray_map a (fun x => x + 1.0)) (fun x => x - 16777216.0)",
+        [floats],
+        floats,
+    )
+    assert len(plan.steps) == 1
+    a = NDArray([16777216.0] * 257, (257,))
+    before = calls
+    assert run(a) is a and calls == before + 1 and list(a.data) == [0.0] * 257
+    backend.executor.execute = execute
     # Inclusive and exclusive scans each reuse the original owner.
     for exclusive in (False, True):
         op = "scan_exclusive" if exclusive else "scan"
@@ -269,7 +319,7 @@ def main():
         f"Native LLVM NDArray CPU: {len(requests)} actual checked-source machine comparisons, zero mismatches; LLVM {version}"
     )
     print(
-        "Separate reference raw descriptor ordering, scalar reshape, nested rows, filter, prefix and axis destination-plan owner/version witnesses; native counterparts exercised in Rust tests."
+        "Separate reference raw descriptor ordering, scalar reshape, nested rows, filter, fusion, prefix and axis destination-plan owner/version witnesses; native counterparts exercised in Rust tests."
     )
 
 

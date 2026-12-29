@@ -175,53 +175,118 @@ enum PlanKind {
     ReduceAxis { axis: AxisOperand, initial: Term },
 }
 
-/// Direct ArrayPlan destination stage. Only exact linked applications
-/// are admitted here. The ordinary checked signature and the machine
-/// stage signature are deliberately separate.
+/// Extract an exact linked collective application, with optional erased
+/// Copy evidence. This does not infer a type from an intrinsic's spelling.
+fn plan_application<'a>(
+    t: &'a Term,
+    ops: &HashMap<Name, arrays::ArrayOp>,
+) -> Option<(Op, Vec<&'a Term>)> {
+    let mut term = peel(t).ok()?;
+    let mut args = vec![];
+    while let TermNode::Application { fun, arg } = &*term.node {
+        args.push(arg);
+        if args.len() > 5 {
+            return None;
+        }
+        term = peel(fun).ok()?;
+    }
+    let TermNode::Var { name } = &*term.node else {
+        return None;
+    };
+    let arrays::ArrayOp::ND(op) = ops.get(name)? else {
+        return None;
+    };
+    let (arity, evidence) = match op {
+        Op::Map => (2, 1),
+        Op::ZipWith => (3, 2),
+        Op::Scan(_) => (3, 1),
+        Op::ReduceAxis => (4, 1),
+        _ => return None,
+    };
+    args.reverse();
+    if args.len() == arity + evidence {
+        if !args[..evidence]
+            .iter()
+            .all(|t| matches!(peel(t).ok().map(|t| &*t.node), Some(TermNode::Var { .. })))
+        {
+            return None;
+        }
+        args.drain(..evidence);
+    }
+    (args.len() == arity).then_some((*op, args))
+}
+
+/// ArrayPlan destination stage. Only exact linked applications are
+/// admitted here. The ordinary checked signature and machine stage
+/// signature are deliberately separate. Fused callbacks execute in
+/// source dependency order in one destination loop, not separate calls.
 #[derive(Clone, Debug)]
 pub(super) struct PlanEntry {
     indices: Vec<usize>,
     input_count: usize,
+    /// Intermediate inline callbacks, innermost first.
+    prefix: Vec<Term>,
     callback: Term,
     kind: PlanKind,
 }
 impl PlanEntry {
     pub(super) fn select(def: &Definition, ops: &HashMap<Name, arrays::ArrayOp>) -> Option<Self> {
+        // A straight-line chain may use linear lets instead of nested
+        // maps. Consume aliases in reverse lexical order, only in the
+        // array operand of a map; no substitution across scalar binders.
         let mut term = peel(&def.body).ok()?;
-        let mut args = vec![];
-        while let TermNode::Application { fun, arg } = &*term.node {
-            args.push(arg);
-            if args.len() > 5 {
+        let mut aliases = vec![];
+        while let TermNode::Let {
+            var_name,
+            var_value,
+            body,
+            multiplicity,
+        } = &*term.node
+        {
+            if *multiplicity != Multiplicity::One || aliases.len() >= MAX_DEPTH {
                 return None;
             }
-            term = peel(fun).ok()?;
-        }
-        let TermNode::Var { name } = &*term.node else {
-            return None;
-        };
-        let arrays::ArrayOp::ND(op) = ops.get(name)? else {
-            return None;
-        };
-        let (count, arity, evidence) = match op {
-            Op::Map => (1, 2, 1),
-            Op::ZipWith => (2, 3, 2),
-            Op::Scan(_) => (1, 3, 1),
-            Op::ReduceAxis => (1, 4, 1),
-            _ => return None,
-        };
-        args.reverse();
-        if args.len() == arity + evidence {
-            if !args[..evidence]
-                .iter()
-                .all(|t| matches!(peel(t).ok().map(|t| &*t.node), Some(TermNode::Var { .. })))
-            {
+            if !matches!(plan_application(var_value, ops)?.0, Op::Map | Op::ZipWith) {
                 return None;
             }
-            args.drain(..evidence);
+            aliases.push((var_name, var_value));
+            term = peel(body).ok()?;
         }
-        if args.len() != arity {
+        let eliminated = aliases
+            .iter()
+            .map(|(name, _)| (*name).clone())
+            .collect::<Vec<_>>();
+        let mut outer = vec![];
+        let (op, args) = loop {
+            let (op, args) = plan_application(term, ops)?;
+            if matches!(op, Op::Map) {
+                let mut source = args[0];
+                if let Some((name, value)) = aliases.last()
+                    && matches!(&*peel(source).ok()?.node, TermNode::Var { name: n } if n == *name)
+                {
+                    source = value;
+                    aliases.pop();
+                }
+                if let Some((Op::Map | Op::ZipWith, _)) = plan_application(source, ops) {
+                    if outer.len() >= MAX_DEPTH
+                        || !matches!(&*peel(args[1]).ok()?.node, TermNode::Abstraction { .. })
+                    {
+                        return None;
+                    }
+                    outer.push(args[1].clone());
+                    term = peel(source).ok()?;
+                    continue;
+                }
+            }
+            break (op, args);
+        };
+        // Any unscheduled binding or non-inline callback would require a
+        // different stage schedule. Never pretend that it was fused.
+        if !aliases.is_empty() || (!outer.is_empty() && !matches!(op, Op::Map | Op::ZipWith)) {
             return None;
         }
+        let count = if matches!(op, Op::ZipWith) { 2 } else { 1 };
+        let arity = args.len();
         let Scalar::NDArray(_, rank) = def.sig.result else {
             return None;
         };
@@ -246,7 +311,17 @@ impl PlanEntry {
         } else {
             count
         };
-        let callback = args[callback_index].clone();
+        let mut callback = args[callback_index].clone();
+        let mut prefix = vec![];
+        if !outer.is_empty() {
+            if !matches!(&*peel(&callback).ok()?.node, TermNode::Abstraction { .. }) {
+                return None;
+            }
+            prefix.push(callback);
+            outer.reverse();
+            callback = outer.pop()?;
+            prefix.extend(outer);
+        }
         // Non-leaf scalar operands in the reference become distinct
         // stages. Do not silently fuse them here.
         let initial = || -> Option<Term> {
@@ -257,7 +332,7 @@ impl PlanEntry {
             Op::Map => PlanKind::Map,
             Op::ZipWith => PlanKind::ZipWith,
             Op::Scan(exclusive) if def.sig.args[indices[0]] == def.sig.result => PlanKind::Scan {
-                exclusive: *exclusive,
+                exclusive,
                 initial: initial()?,
             },
             Op::ReduceAxis if def.sig.args[indices[0]] == def.sig.result => {
@@ -290,6 +365,7 @@ impl PlanEntry {
             t: &Term,
             def: &Definition,
             bound: &mut Vec<Name>,
+            eliminated: &[Name],
             out: &mut Vec<usize>,
             depth: usize,
         ) -> Option<()> {
@@ -298,6 +374,9 @@ impl PlanEntry {
             }
             match &*peel(t).ok()?.node {
                 TermNode::Var { name } if !bound.contains(name) => {
+                    if eliminated.contains(name) {
+                        return None;
+                    }
                     if let Some(i) = def.params.iter().position(|p| p == name) {
                         if !matches!(
                             def.sig.args[i],
@@ -311,12 +390,12 @@ impl PlanEntry {
                     }
                 }
                 TermNode::Application { fun, arg } => {
-                    collect(fun, def, bound, out, depth + 1)?;
-                    collect(arg, def, bound, out, depth + 1)?;
+                    collect(fun, def, bound, eliminated, out, depth + 1)?;
+                    collect(arg, def, bound, eliminated, out, depth + 1)?;
                 }
                 TermNode::Abstraction { var_name, body } => {
                     bound.push(var_name.clone());
-                    collect(body, def, bound, out, depth + 1)?;
+                    collect(body, def, bound, eliminated, out, depth + 1)?;
                     bound.pop();
                 }
                 TermNode::Let {
@@ -325,9 +404,9 @@ impl PlanEntry {
                     body,
                     ..
                 } => {
-                    collect(var_value, def, bound, out, depth + 1)?;
+                    collect(var_value, def, bound, eliminated, out, depth + 1)?;
                     bound.push(var_name.clone());
-                    collect(body, def, bound, out, depth + 1)?;
+                    collect(body, def, bound, eliminated, out, depth + 1)?;
                     bound.pop();
                 }
                 TermNode::If {
@@ -335,22 +414,25 @@ impl PlanEntry {
                     then,
                     otherwise,
                 } => {
-                    collect(cond, def, bound, out, depth + 1)?;
-                    collect(then, def, bound, out, depth + 1)?;
-                    collect(otherwise, def, bound, out, depth + 1)?;
+                    collect(cond, def, bound, eliminated, out, depth + 1)?;
+                    collect(then, def, bound, eliminated, out, depth + 1)?;
+                    collect(otherwise, def, bound, eliminated, out, depth + 1)?;
                 }
                 TermNode::Literal { .. } | TermNode::Var { .. } => (),
                 _ => return None,
             }
             Some(())
         }
-        collect(&callback, def, &mut vec![], &mut indices, 0)?;
+        for t in prefix.iter().chain(std::iter::once(&callback)) {
+            collect(t, def, &mut vec![], &eliminated, &mut indices, 0)?;
+        }
         if let PlanKind::Scan { initial, .. } | PlanKind::ReduceAxis { initial, .. } = &kind {
-            collect(initial, def, &mut vec![], &mut indices, 0)?;
+            collect(initial, def, &mut vec![], &eliminated, &mut indices, 0)?;
         }
         Some(Self {
             indices,
             input_count: count,
+            prefix,
             callback,
             kind,
         })
@@ -1004,6 +1086,29 @@ impl Emitter<'_> {
                 self.line(format!("store {}, ptr {}", after.typed(), acc.text));
                 if *exclusive { before } else { after }
             } else {
+                // In the reference lowerer, an intermediate unannotated
+                // map/zip's callback return type is its lowered body type.
+                // Preserve that logical element width at each eliminated
+                // boundary, not the final destination type. In particular
+                // Int arithmetic may be widened internally and Float must
+                // round before the following callback.
+                for callback in &plan.prefix {
+                    let value = self.nd_inline_callback(callback, &values, &captures, 0)?;
+                    let ty = value.logical;
+                    if !matches!(
+                        ty,
+                        Scalar::I32 | Scalar::I64 | Scalar::F32 | Scalar::F64 | Scalar::Bool
+                    ) {
+                        return Err("LLVM NDArray fused callback requires scalar result".into());
+                    }
+                    let value = self.cast(value, ty)?;
+                    let state = self.reg(Scalar::I64, "load i64, ptr %state, align 8");
+                    let clean = self.op("icmp eq", &state, &zero, Scalar::Bool);
+                    let following = self.label_name();
+                    self.cond(&clean, &following, &failed);
+                    self.start(following);
+                    values = vec![value];
+                }
                 self.nd_callback(&plan.callback, &values, scalar, &captures, 0)?
             }
         };
@@ -1058,8 +1163,22 @@ impl Emitter<'_> {
                 format!("call {} @aeon_fn_{id}({})", result.ir(), args.join(", ")),
             ));
         }
+        let value = self.nd_inline_callback(term, values, env, depth)?;
+        if value.logical != result {
+            return Err("LLVM NDArray scalar callback result type mismatch".into());
+        }
+        self.cast(value, result)
+    }
+
+    fn nd_inline_callback(
+        &mut self,
+        callback: &Term,
+        values: &[Value],
+        env: &HashMap<Name, Value>,
+        depth: usize,
+    ) -> Result<Value, String> {
         let mut local = env.clone();
-        let mut body = term;
+        let mut body = callback;
         for value in values {
             let TermNode::Abstraction {
                 var_name,
@@ -1071,11 +1190,7 @@ impl Emitter<'_> {
             local.insert(var_name.clone(), value.clone());
             body = next;
         }
-        let value = self.expr(body, &mut local, depth + 1)?;
-        if value.logical != result {
-            return Err("LLVM NDArray scalar callback result type mismatch".into());
-        }
-        self.cast(value, result)
+        self.expr(body, &mut local, depth + 1)
     }
 
     /// The reference CPU reduction is a left fold, and its filter

@@ -2647,3 +2647,55 @@ unsupported/resource/library controls. All-target/all-feature
 build, formatting, Clippy -D warnings, three generator checks
 and precommit pass. Prior exact migration and Docs CI passed.
 Python production remains unchanged.
+
+### Checkpoint 51: one-stage map/zipWith fusion
+
+A bounded straight-line chain of exact linked NDArray operations is
+normalized into one destination stage: a map or zipWith followed by
+one or more inline maps. Nested calls and ordered single-consumer
+linear let chains are accepted. Alias bindings are consumed in
+reverse lexical order only along the array operand, not substituted
+through arbitrary scalar scope. Any leftover binding, capture of an
+eliminated owner, unsupported collective or non-inline callback is
+not admitted by this plan selector; general scheduling and helper
+inlining remain separate.
+
+The stage signature contains the actual array operands followed by
+used scalar captures in dependency/lexical order, then the final
+destination. Each callback binds its own exact parameter identities.
+As in the source lowerer, an intermediate inline expression's lowered
+logical scalar type determines the eliminated map/zip result width.
+Explicitly convert at each intermediate boundary, including widened
+Int truncation and Float rounding; do not infer from the final
+destination. Check shared error status before any later callback or
+destination store. The final type and shape determine whether the
+original input owner is reused, including when a type-changing
+intermediate maps back to the original element type. Shape mismatch
+is rejected before launch. The other zip operand is not consumed
+as output storage. There is only one actual native invocation and
+no intermediate host NDArray or interpreter execution.
+
+Tests cover exact checked source direct nesting and linear let
+chains of two and three callbacks, rank 1–3 and zero extents, mixed
+zip element types, distinct lexical binders, capture order,
+Int-to-Bool-to-Int and fresh Bool outputs, signed Int wrap before a
+subsequent predicate, Float precision loss at 2^24, and branch/scalar
+let callbacks. The source oracle counts actual CPU engine calls,
+and native raw tests check exact identity, managed version, fresh
+owner, unchanged input where appropriate, and intermediate widths.
+Further work: general normalization of function bindings and
+selected helper calls, typed multi-stage/branch scheduling, computed
+scalar operands, filter/reduce composition, broader runtime,
+synthesis, GPU and public product parity.
+
+Final validation: **66,756 independent requests, zero mismatches**
+(66,735 previous corpus plus 21 checked-source fused CPU cases),
+242 Rust tests with LLVM required, 43 focused original CPU tests
+(six warnings), and 159 PATH-absent checked NDArray machine
+comparisons plus independent raw reference witnesses. Installed
+CLI 44 exact source comparisons and 44 native-only successes,
+one contract and three each unsupported/resource/library controls.
+All-target/all-feature build, fmt, Clippy -D warnings, three
+generator checks and precommit pass. LLVM 19.1.7 vs source 22.1.0.
+Prior exact Rust and Docs CI passed; existing Python dependency
+failures remain separate.

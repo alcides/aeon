@@ -3513,3 +3513,65 @@ resource and library guard controls. All-target/all-feature build,
 fmt, Clippy -D warnings, three generator checks and precommit
 passed. Actual LLVM 19.1.7 vs source 22.1.0; no linked Python
 runtime. No CUDA execution claimed.
+
+### Checkpoint 51: fuse map chains and map after zipWith
+
+- **Plan selection:** factor exact linked application extraction
+  into a bounded reusable helper. Recognize a chain composed only
+  of inline map callbacks following an inline map or zipWith.
+  Consume linear NDArray lets in reverse lexical order along the
+  single array operand. Do not duplicate or substitute arbitrary
+  ASTs across binders. Any unconsumed alias, capture of an eliminated
+  owner, distinct unsupported operation or named/unknown callback
+  in a fused chain is rejected instead of masquerading as one
+  machine launch.
+- **Machine:** retain the existing public/stage ABI split, with
+  array operands first and actual used scalar captures afterward.
+  Inline each callback with its own exact Name identities. Match
+  the source lowerer's inferred intermediate callback return
+  scalar type and cast at every eliminated boundary (not to the
+  final output type); preserve machine-width Int wrap and Float
+  precision. Guard shared error status between callbacks and
+  before the final destination store. Existing descriptor checks,
+  fuel, ownership and staging ordering remain in force. Fusing
+  a type-changing intermediate back to the original element type
+  can reuse the original owner because there is no intermediate
+  allocation. Unchanged final shape and element type determine
+  actual reuse. Do not allocate a disposable intermediate NDArray.
+- **Characterization:** 21 new actual checked-source cases include
+  direct nested maps, a three-operation linear-let zip/map/map
+  chain, mixed Int/Bool zip, rank 1–3 and empty extents, Bool
+  intermediate returning Int or Bool, signed overflow at the
+  intermediate Int boundary, Float rounding at 2^24, branch and
+  scalar-let callbacks. The independent Python oracle counts
+  real CPU executor invocations (one per fused entry); the
+  native probe counts actual engine calls. Distinct raw owner
+  and managed-version witnesses use the actual reference planner
+  and CPU execution engine and native Rust tests. Installed CLI
+  adds wrapping and Float-rounding cases with native PATH absent.
+- **Not yet ported:** arbitrary function bindings, selected
+  collective helper inlining, non-fused multi-stage schedules,
+  branch scheduling and computed scalar inputs, broader product
+  parity. No GPU execution, no change to the Python reference or
+  default compiler.
+
+Prior exact CI: checkpoint 50 Rust 52592183515 and Docs
+52592183541 completed successfully. Python application
+52592183545 full-suite job 162736252789: 32 failed/7,551 passed/
+302 skipped (31 pre-existing cvc5 API incompatibilities, one
+scikit-learn removed classifier); optional RL_MCTS job
+162736252559 one cvc5 failure/42 passed. No source production
+code changed in this slice.
+
+Final validation: **66,756 independent requests, zero mismatches**
+(66,735 prior full corpus plus 21 actual checked-source fused CPU
+cases). All 159 PATH-absent checked NDArray machine comparisons
+passed, with separate real reference planner/engine fusion
+owner, call-count, managed-version and scalar-rounding witnesses.
+242 Rust tests with LLVM required; 43 focused original Python
+CPU pipeline tests (54 deselected, six warnings). Installed CLI
+44 exact source comparisons and 44 native-only successes, one
+contract, three each unsupported/resource/library guard controls.
+All-target/all-feature build, fmt, Clippy -D warnings, three
+generator checks and precommit pass. Actual LLVM 19.1.7 vs source
+22.1.0; no linked Python or CUDA execution claim.

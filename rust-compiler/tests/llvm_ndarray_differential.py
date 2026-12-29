@@ -72,6 +72,7 @@ def corpus():
     yield from collective_corpus()
     yield from elementwise_corpus()
     yield from prefix_axis_corpus()
+    yield from fusion_corpus()
 
 
 def row_corpus():
@@ -250,4 +251,42 @@ def prefix_axis_corpus():
     yield request(
         pre
         + "@llvm\ndef axis_fold(1 a:{r:(NDArray Int Rank2)|r.ndim=2})(bias:Int):(NDArray Int Rank2):=NDArray.reduce_axis a 0 (fun x => fun y => if y>bias then x+y else x-y) 7; def main(u:Int):(Array Int):=to_array (to_1d (axis_fold (from_1d2 (from_array #[1,2,3,4,5,6]) 2 3) 3));"
+    )
+
+
+def fusion_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for dims in [(4,), (2, 3), (2, 1, 3), (0,), (5, 0), (0, 7, 2)]:
+        rank = len(dims)
+        ty = f"(NDArray Int Rank{rank})"
+        shape = " ".join(map(str, dims))
+        facts = " && ".join([f"r.ndim={rank}", *(f"r.dimension_size {axis}={n}" for axis, n in enumerate(dims))])
+        create = f"(full{rank} {shape} 7)"
+        other = f"(full{rank} {shape} 2)"
+        yield request(
+            pre
+            + f"@llvm\ndef fused(1 a:{ty})(bias:Int):{ty}:=NDArray.map (NDArray.map a (fun x => x+bias)) (fun x => x*2); def main(u:Int):(Array Int):=to_array (to_1d (fused {create} 3));"
+        )
+        yield request(
+            pre
+            + f"@llvm\ndef fused(1 b:{{r:{ty}|{facts}}})(1 a:{{r:{ty}|{facts}}})(bias:Int):{ty}:=let 1 c:=NDArray.zipWith a b (fun x => fun y => x-y) in let 1 d:=NDArray.map c (fun x => x*2) in NDArray.map d (fun x => x+bias); def main(u:Int):(Array Int):=to_array (to_1d (fused {other} {create} 11));"
+        )
+    for n in [0, 1, 4, 257]:
+        yield request(
+            pre
+            + f"@llvm\ndef fused(1 a:(NDArray Float Rank1)):(NDArray Float Rank1):=NDArray.map (NDArray.map a (fun x => x + 1.0)) (fun x => x - 16777216.0); def main(u:Int):(Array Float):=to_array (fused (full1 {n} 16777216.0));"
+        )
+    for typ, body in [
+        ("Int", "let 1 b:=NDArray.map a (fun x => x>2) in NDArray.map b (fun x => if x then 1 else 0)"),
+        ("Bool", "NDArray.map (NDArray.map a (fun x => x>2)) (fun x => !x)"),
+        ("Int", "NDArray.map (NDArray.map a (fun x => x+2147483647)) (fun x => if x<0 then 99 else 48)"),
+        ("Int", "NDArray.map (NDArray.map a (fun x => if x>2 then x+1 else x-1)) (fun x => let y:=x*2 in y+3)"),
+    ]:
+        yield request(
+            pre
+            + f"@llvm\ndef fused(1 a:(NDArray Int Rank1)):(NDArray {typ} Rank1):={body}; def main(u:Int):(Array {typ}):=to_array (fused (from_array #[4,1,6,2]));"
+        )
+    yield request(
+        pre
+        + "@llvm\ndef fused(1 a:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4})(1 b:{r:(NDArray Bool Rank1)|r.ndim=1 && r.dimension_size 0=4})(bias:Int):(NDArray Int Rank1):=NDArray.map (NDArray.zipWith a b (fun x => fun y => if y then x+bias else x-bias)) (fun x => x+x); def main(u:Int):(Array Int):=to_array (fused (from_array #[4,1,6,2]) (full1 4 true) 3);"
     )

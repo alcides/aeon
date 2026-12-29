@@ -2050,6 +2050,258 @@ mod tests {
     }
 
     #[test]
+    fn actual_ndarray_fusion_one_launch_owner_and_intermediate_width() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::{ManagedArray, NDArray};
+        let a = Name::new("a", 1);
+        let b = Name::new("b", 2);
+        let x = Name::new("x", 3);
+        let y = Name::new("y", 4);
+        let z = Name::new("x", 5); // same spelling, different lexical binder
+        let mid = Name::new("mid", 6);
+        let map = Name::new("NDArray_map", 7);
+        let zip = Name::new("NDArray_zipWith", 8);
+        let ops = HashMap::from([
+            (map.clone(), ArrayOp::ND(Op::Map)),
+            (zip.clone(), ArrayOp::ND(Op::ZipWith)),
+        ]);
+        let ty = Scalar::NDArray(Element::Int, 1);
+        let flo = Scalar::NDArray(Element::Float, 1);
+        let bool_ty = Scalar::NDArray(Element::Bool, 1);
+        let float = |f: f64| {
+            Term::new(
+                TermNode::Literal {
+                    literal: CoreValue::Float(f.to_bits()),
+                    ty: Type::builtin("Float"),
+                },
+                default_location(),
+            )
+        };
+        let binary = |op: &str, lhs: Term, rhs: Term| app(&Name::new(op, 0), vec![lhs, rhs]);
+        let map_it = |source, callback| app(&map, vec![source, callback]);
+        let bool_from_int = map_it(var(&a), lambda(&x, binary(">", var(&x), int(2))));
+        let from_bool = map_it(
+            var(&mid),
+            lambda(
+                &z,
+                Term::new(
+                    TermNode::If {
+                        cond: var(&z),
+                        then: int(1),
+                        otherwise: int(0),
+                    },
+                    default_location(),
+                ),
+            ),
+        );
+        let let_bool = Term::new(
+            TermNode::Let {
+                var_name: mid.clone(),
+                var_value: bool_from_int.clone(),
+                body: from_bool,
+                multiplicity: Multiplicity::One,
+            },
+            default_location(),
+        );
+        let Some(program) = machine(
+            vec![
+                def(
+                    "fused_zip",
+                    10,
+                    vec![b.clone(), a.clone()],
+                    vec![ty, ty],
+                    ty,
+                    map_it(
+                        app(
+                            &zip,
+                            vec![
+                                var(&a),
+                                var(&b),
+                                lambda(&x, lambda(&y, binary("-", var(&x), var(&y)))),
+                            ],
+                        ),
+                        lambda(&z, binary("*", var(&z), int(2))),
+                    ),
+                ),
+                def("fused_bool", 11, vec![a.clone()], vec![ty], ty, let_bool),
+                def(
+                    "fresh_bool",
+                    12,
+                    vec![a.clone()],
+                    vec![ty],
+                    bool_ty,
+                    map_it(
+                        bool_from_int,
+                        lambda(&z, app(&Name::new("!", 0), vec![var(&z)])),
+                    ),
+                ),
+                def(
+                    "round_float",
+                    13,
+                    vec![a.clone()],
+                    vec![flo],
+                    flo,
+                    map_it(
+                        map_it(var(&a), lambda(&x, binary("+", var(&x), float(1.0)))),
+                        lambda(&z, binary("-", var(&z), float(16777216.0))),
+                    ),
+                ),
+                def(
+                    "wrap_int",
+                    14,
+                    vec![a.clone()],
+                    vec![ty],
+                    ty,
+                    map_it(
+                        map_it(var(&a), lambda(&x, binary("+", var(&x), int(2147483647)))),
+                        lambda(
+                            &z,
+                            Term::new(
+                                TermNode::If {
+                                    cond: binary("<", var(&z), int(0)),
+                                    then: int(99),
+                                    otherwise: int(48),
+                                },
+                                default_location(),
+                            ),
+                        ),
+                    ),
+                ),
+            ],
+            &ops,
+        ) else {
+            return;
+        };
+        for shape in [vec![4], vec![0]] {
+            let input = if shape[0] == 0 {
+                vec![]
+            } else {
+                vec![4, 1, 6, 2]
+            };
+            let storage = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                input.iter().map(|&v| host_int(v)).collect(),
+            )));
+            let first = NDArray::from_host(storage.clone(), shape.clone()).unwrap();
+            let other_host = array(&vec![3; input.len()]);
+            let other = NDArray::from_host(other_host.clone(), shape.clone()).unwrap();
+            let RuntimeValue::ManagedArray(host) = &*storage else {
+                panic!()
+            };
+            let version = host.version();
+            let calls = program.calls();
+            let result = program.invoke(0, &[other, first.clone()]).unwrap();
+            assert!(Rc::ptr_eq(&first, &result));
+            assert_eq!(program.calls(), calls + 1);
+            assert_eq!(host.version(), version + u64::from(!input.is_empty()));
+            assert_eq!(
+                values(&storage),
+                input.iter().map(|x| (x - 3) * 2).collect::<Vec<_>>()
+            );
+            assert_eq!(values(&other_host), vec![3; input.len()]);
+        }
+        let first = NDArray::from_host(array(&[4, 1, 6, 2]), vec![4]).unwrap();
+        let calls = program.calls();
+        let result = program.invoke(2, std::slice::from_ref(&first)).unwrap();
+        assert!(!Rc::ptr_eq(&first, &result));
+        assert_eq!(program.calls(), calls + 1);
+        let RuntimeValue::NDArray(out) = &*result else {
+            panic!()
+        };
+        assert!(out.is_managed());
+        let (_, _, cells) = out.machine_stage().unwrap();
+        assert_eq!(
+            cells
+                .iter()
+                .map(|v| slot(v, Scalar::Bool).unwrap())
+                .collect::<Vec<_>>(),
+            vec![0, 1, 0, 1]
+        );
+        let RuntimeValue::NDArray(source) = &*first else {
+            panic!()
+        };
+        let (_, _, data) = source.machine_stage().unwrap();
+        assert_eq!(
+            data.iter()
+                .map(|v| slot(v, Scalar::I32).unwrap())
+                .collect::<Vec<_>>(),
+            vec![4, 1, 6, 2]
+        );
+        let calls = program.calls();
+        let result = program.invoke(1, std::slice::from_ref(&first)).unwrap();
+        assert!(Rc::ptr_eq(&first, &result));
+        assert_eq!(program.calls(), calls + 1);
+        let (_, _, data) = source.machine_stage().unwrap();
+        assert_eq!(
+            data.iter()
+                .map(|v| slot(v, Scalar::I32).unwrap())
+                .collect::<Vec<_>>(),
+            vec![1, 0, 1, 0]
+        );
+
+        let sample = Rc::new(RuntimeValue::Float(16777216.0));
+        let host = Rc::new(RuntimeValue::Array(RefCell::new(vec![sample; 257])));
+        let floats = NDArray::from_host(host.clone(), vec![257]).unwrap();
+        let calls = program.calls();
+        assert!(Rc::ptr_eq(
+            &floats,
+            &program.invoke(3, std::slice::from_ref(&floats)).unwrap()
+        ));
+        assert_eq!(program.calls(), calls + 1);
+        assert!(
+            host.array_cells()
+                .unwrap()
+                .borrow()
+                .iter()
+                .all(|v| slot(v, Scalar::F32).unwrap() == 0)
+        );
+        let host = array(&[4, 1, 6, 2]);
+        let ints = NDArray::from_host(host.clone(), vec![4]).unwrap();
+        assert!(Rc::ptr_eq(
+            &ints,
+            &program.invoke(4, std::slice::from_ref(&ints)).unwrap()
+        ));
+        assert_eq!(values(&host), vec![99; 4]);
+    }
+
+    #[test]
+    fn fusion_selector_rejects_unscheduled_bindings_and_noninline_callbacks() {
+        use super::ndarrays::{Element, Op};
+        let a = Name::new("a", 1);
+        let x = Name::new("x", 2);
+        let mid = Name::new("mid", 3);
+        let map = Name::new("NDArray_map", 4);
+        let named = Name::new("named", 5);
+        let ops = HashMap::from([(map.clone(), ArrayOp::ND(Op::Map))]);
+        let ty = Scalar::NDArray(Element::Int, 1);
+        let mapped = app(&map, vec![var(&a), lambda(&x, var(&x))]);
+        let let_body = |body| {
+            Term::new(
+                TermNode::Let {
+                    var_name: mid.clone(),
+                    var_value: mapped.clone(),
+                    body,
+                    multiplicity: Multiplicity::One,
+                },
+                default_location(),
+            )
+        };
+        // Unused binding would omit a whole operation; capturing the
+        // intermediate would make it live after the planned elimination.
+        for body in [
+            let_body(mapped.clone()),
+            let_body(app(&map, vec![var(&mid), lambda(&x, var(&mid))])),
+            app(&map, vec![mapped.clone(), var(&named)]),
+            app(
+                &map,
+                vec![app(&map, vec![var(&a), var(&named)]), lambda(&x, var(&x))],
+            ),
+        ] {
+            let d = def("not_fused", 9, vec![a.clone()], vec![ty], ty, body);
+            assert!(ndarrays::PlanEntry::select(&d, &ops).is_none());
+        }
+    }
+
+    #[test]
     fn planned_calls_without_normalization_are_rejected() {
         use super::ndarrays::{Element, Op};
         let a = Name::new("a", 1);
