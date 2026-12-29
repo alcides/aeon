@@ -2601,3 +2601,49 @@ migration CI passed build/test/Clippy and standalone smokes but
 the final differential step was cancelled at the 30-minute job
 limit; increase overall budget to 60 minutes without reducing
 the corpus, case expectations, or per-request limits.
+
+### Checkpoint 50: direct inclusive/exclusive scan and axis reduction
+
+Exact linked scan/exclusive/axis intrinsics select a distinct
+destination stage. Literal and direct scalar parameter seeds and
+axes are supported. Computed scalar seed/axis expressions become
+separate stages in the source and still require general scheduling;
+they cannot be disguised as a single machine call here.
+
+The CPU prefix loop evaluates the initial seed once, folds left in
+row-major order, writes the result for inclusive and the preceding
+accumulator for exclusive. Machine widths and callback lexical
+identity are preserved. For axis reduction the destination keeps its
+rank and replaces the selected extent with one. The native nested
+loop uses source selected length, stride, and descriptor-relative
+row-major address; initializes one seed per output; zero selected
+extent emits only the seed for survivors, zero other extent emits
+nothing. It guards stride before division, axis before dynamic
+descriptor field indexing and shared error state before later
+loads/stores. Fuel bounds output and inner combination work.
+
+Validate original host Int axis before narrowing or launch; negative,
+out-of-rank, very wide, Bool and non-Int produce IndexError before
+allocating. A scan reuses the original owner; axis reduction always
+allocates new managed storage, even if the reduced dimension has
+extent one. Check enlarged output size before allocating when the
+source is empty. Stage separate aligned CPU buffers and require
+the exact destination descriptor address and element type before
+ordered writeback and owner return. No partial unverified callback
+output is promised. No source interpreter fallback or GPU claim.
+
+General normalization/fusion, scalar/collective multi-stage and
+branch scheduling, broad runtime/synthesis/backend/product parity
+remain unimplemented.
+
+Final validation: **66,735 independent requests, zero mismatches**
+(66,704 prior full re-run plus 31 checked-source actual CPU
+comparisons), 240 Rust tests with LLVM required, 43 focused original
+source CPU pipeline tests (six warnings), 138 total PATH-absent
+checked NDArray machine comparisons and separate reference raw
+owner/version/invalid-axis witnesses. Installed CLI 42 exact
+comparisons and 42 native-only successes, one contract, three each
+unsupported/resource/library controls. All-target/all-feature
+build, formatting, Clippy -D warnings, three generator checks
+and precommit pass. Prior exact migration and Docs CI passed.
+Python production remains unchanged.

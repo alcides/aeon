@@ -3434,3 +3434,82 @@ unsupported/resource/library guard controls. All-target/all-feature
 build, formatting, Clippy -D warnings, three generator checks and
 precommit passed. Actual LLVM 19.1.7 vs source 22.1.0; no linked
 Python runtime.
+
+### Checkpoint 50: direct native CPU prefix scans and axis reduction
+
+- **Source seam:** `aeon/llvm/array_plan.py`,
+  `aeon/llvm/cpu/lowerer.py`, `aeon/llvm/array_kernels.py` and
+  `aeon/bindings/ndarray.py dimension`. Match exact linked
+  `arr.scan(f, z)`, `arr.scan(f, z, exclusive=True)` and
+  `arr.reduce_axis(axis, f, z)` bodies, with optional erased Copy
+  evidence. Direct leaf literal or parameter seeds and axes are
+  supported; a computed scalar operand in the source is a distinct
+  stage, and remains explicitly unsupported here rather than
+  reporting an incorrect fused invocation count.
+- **Plan ABI:** extend the original separate public/stage
+  signature with a concrete scan/axis plan kind. Stage arguments
+  follow operation order: source, optional axis parameter, lexical
+  scalar captures, seed if a parameter, then distinct destination.
+  A captured scalar already in the stage is not duplicated. Named
+  callbacks must match both concrete input elements and result.
+- **Machine scan:** evaluate/cast the seed once and use a left
+  fold over row-major source elements, including non-associative
+  source CPU behavior. Inclusive writes the newly combined result;
+  exclusive writes the preceding accumulator. Keep machine width
+  throughout, including Float and Double bit representations.
+  Empty input returns the identical empty owner without loop work.
+- **Machine axis:** validate actual descriptor rank and destination
+  shape (only the selected extent is one) before loading elements.
+  With source axis length and stride, the row-major starting index
+  is `(i/stride)*length*stride+i%stride`, then `j*stride` plus the
+  source descriptor's base offset. Reset the accumulator to the
+  initial seed for each output. A zero-length reduced axis emits
+  the seed for each survivor; if any nonreduced axis is empty there
+  are no outputs or divisions. Guard the positive suffix stride
+  before division and check shared first-error state before each
+  inner callback write or later element load. Bound both the outer
+  output and inner reduction iterations with shared fuel.
+- **Host ownership:** a scan reuses the exact source owner. Axis
+  reduction validates the original host Int before narrowing,
+  allocation or launch; negative, out-of-range, very wide, Bool
+  and non-Int axes return IndexError like the reference. Allocate a
+  fresh managed destination with selected extent one, even when
+  that extent was already one. Check allocation bound before
+  preparing buffers: an empty source does not imply a small output.
+  Use separate CPU staging, exact destination pointer/type and
+  source-before-destination writeback as in checkpoint 49.
+- **Tests:** source checked rank 1–3, zero axes, both scan variants,
+  changing values, nonidentity seed, noncommutative order, variable
+  and literal axis/seed, scalar capture, conditional and selected
+  named callbacks, Int, Float and Bool. Raw tests additionally
+  exercise all five widths, nonzero signed seed bit patterns,
+  original/fresh owner, managed version changes, invalid host
+  axes before launch, empty-source huge-destination resource guard,
+  and explicit non-leaf seed rejection. Independent reference
+  witnesses execute real CPU plan stages. No GPU execution claimed.
+- **Remaining:** general collective normalization/inlining/fusion,
+  multi-stage and branch scheduling, Unit/discard, runtime ghost
+  rank/extent operations, host-device coherence/GPU, more providers,
+  native synthesis and full public CLI/LSP/packaging. Python remains
+  authoritative; no merge or cutover.
+
+Prior exact CI: checkpoint 49 Rust 52581045493 and Docs 52581045506
+passed, including the complete expanded differential job within the
+60-minute overall budget. Python application 52581045514 full-suite
+job 162697741485: 32 failed/7,550 passed/303 skipped (31 pre-existing
+cvc5 API incompatibilities, one sklearn-removed classifier);
+optional RL_MCTS 162697741491 one cvc5 failure/42 passed.
+No production Python changes.
+
+Final validation: **66,735 independent requests, zero mismatches**
+(66,704 prior full corpus plus 31 actual checked-source machine
+comparisons). The PATH-absent 138-case NDArray machine smoke
+passed with independent raw source prefix/axis owner/version and
+invalid-axis witnesses. 240 Rust tests passed with LLVM required;
+43 focused original Python CPU pipeline tests (54 deselected, six
+warnings). Installed CLI 42 exact independent comparisons and 42
+native-only successes; one contract, three each unsupported,
+resource and library guard controls. All-target/all-feature build,
+fmt, Clippy -D warnings, three generator checks and precommit
+passed. Actual LLVM 19.1.7 vs source 22.1.0; no linked Python
+runtime. No CUDA execution claimed.

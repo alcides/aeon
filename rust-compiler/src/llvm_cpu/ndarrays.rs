@@ -60,6 +60,8 @@ pub(super) enum Op {
     MapRows,
     Map,
     ZipWith,
+    Scan(bool),
+    ReduceAxis,
     Reduce,
     Filter,
     Reshape(u8),
@@ -113,6 +115,21 @@ pub(super) fn pattern(name: &str) -> Option<(Op, &'static str, &'static [&'stati
             "arr.zipWith(other, f)",
             &["_evidence", "_evidence", "arr", "other", "f"],
         ),
+        "NDArray_scan" => (
+            Op::Scan(false),
+            "arr.scan(f, z)",
+            &["_evidence", "arr", "f", "z"],
+        ),
+        "NDArray_scan_exclusive" => (
+            Op::Scan(true),
+            "arr.scan(f, z, exclusive=True)",
+            &["_evidence", "arr", "f", "z"],
+        ),
+        "NDArray_reduce_axis" => (
+            Op::ReduceAxis,
+            "arr.reduce_axis(axis, f, z)",
+            &["_evidence", "arr", "axis", "f", "z"],
+        ),
         "NDArray_map_rows" => (Op::MapRows, "arr.map_rows(f)", &["_evidence", "arr", "f"]),
         "NDArray_fill" => (Op::Fill, "arr.fill(value)", &["arr", "value"]),
         "NDArray_to_1d" => (Op::Reshape(1), "arr.to_1d()", &["arr"]),
@@ -130,7 +147,35 @@ pub(super) fn pattern(name: &str) -> Option<(Op, &'static str, &'static [&'stati
     })
 }
 
-/// Direct ArrayPlan elementwise stage. Only exact linked applications
+#[derive(Clone, Debug)]
+enum AxisOperand {
+    Parameter(usize, Name),
+    Literal(BigInt),
+}
+impl AxisOperand {
+    fn host(&self, args: &[Rc<RuntimeValue>], rank: usize) -> Result<usize, RuntimeError> {
+        let n = match self {
+            Self::Parameter(i, _) => match &*args[*i] {
+                RuntimeValue::Int(n) => n,
+                _ => return Err(RuntimeError::Index),
+            },
+            Self::Literal(n) => n,
+        };
+        usize::try_from(n)
+            .ok()
+            .filter(|&x| x < rank)
+            .ok_or(RuntimeError::Index)
+    }
+}
+#[derive(Clone, Debug)]
+enum PlanKind {
+    Map,
+    ZipWith,
+    Scan { exclusive: bool, initial: Term },
+    ReduceAxis { axis: AxisOperand, initial: Term },
+}
+
+/// Direct ArrayPlan destination stage. Only exact linked applications
 /// are admitted here. The ordinary checked signature and the machine
 /// stage signature are deliberately separate.
 #[derive(Clone, Debug)]
@@ -138,6 +183,7 @@ pub(super) struct PlanEntry {
     indices: Vec<usize>,
     input_count: usize,
     callback: Term,
+    kind: PlanKind,
 }
 impl PlanEntry {
     pub(super) fn select(def: &Definition, ops: &HashMap<Name, arrays::ArrayOp>) -> Option<Self> {
@@ -153,22 +199,27 @@ impl PlanEntry {
         let TermNode::Var { name } = &*term.node else {
             return None;
         };
-        let count = match ops.get(name)? {
-            arrays::ArrayOp::ND(Op::Map) => 1,
-            arrays::ArrayOp::ND(Op::ZipWith) => 2,
+        let arrays::ArrayOp::ND(op) = ops.get(name)? else {
+            return None;
+        };
+        let (count, arity, evidence) = match op {
+            Op::Map => (1, 2, 1),
+            Op::ZipWith => (2, 3, 2),
+            Op::Scan(_) => (1, 3, 1),
+            Op::ReduceAxis => (1, 4, 1),
             _ => return None,
         };
         args.reverse();
-        if args.len() == 2 * count + 1 {
-            if !args[..count]
+        if args.len() == arity + evidence {
+            if !args[..evidence]
                 .iter()
                 .all(|t| matches!(peel(t).ok().map(|t| &*t.node), Some(TermNode::Var { .. })))
             {
                 return None;
             }
-            args.drain(..count);
+            args.drain(..evidence);
         }
-        if args.len() != count + 1 {
+        if args.len() != arity {
             return None;
         }
         let Scalar::NDArray(_, rank) = def.sig.result else {
@@ -190,7 +241,49 @@ impl PlanEntry {
             }
             indices.push(index);
         }
-        let callback = args[count].clone();
+        let callback_index = if matches!(op, Op::ReduceAxis) {
+            2
+        } else {
+            count
+        };
+        let callback = args[callback_index].clone();
+        // Non-leaf scalar operands in the reference become distinct
+        // stages. Do not silently fuse them here.
+        let initial = || -> Option<Term> {
+            let t = peel(args[arity - 1]).ok()?;
+            matches!(&*t.node, TermNode::Var { .. } | TermNode::Literal { .. }).then(|| t.clone())
+        };
+        let kind = match op {
+            Op::Map => PlanKind::Map,
+            Op::ZipWith => PlanKind::ZipWith,
+            Op::Scan(exclusive) if def.sig.args[indices[0]] == def.sig.result => PlanKind::Scan {
+                exclusive: *exclusive,
+                initial: initial()?,
+            },
+            Op::ReduceAxis if def.sig.args[indices[0]] == def.sig.result => {
+                let t = peel(args[1]).ok()?;
+                let axis = match &*t.node {
+                    TermNode::Var { name } => {
+                        let i = def.params.iter().position(|p| p == name)?;
+                        if def.sig.args[i] != Scalar::I32 {
+                            return None;
+                        }
+                        indices.push(i);
+                        AxisOperand::Parameter(i, name.clone())
+                    }
+                    TermNode::Literal {
+                        literal: CoreValue::Int(n),
+                        ..
+                    } => AxisOperand::Literal(n.0.clone()),
+                    _ => return None,
+                };
+                PlanKind::ReduceAxis {
+                    axis,
+                    initial: initial()?,
+                }
+            }
+            _ => return None,
+        };
         // Scalar captures follow the inputs. The source lowerer does not
         // allow a callback to capture an owned NDArray.
         fn collect(
@@ -252,10 +345,14 @@ impl PlanEntry {
             Some(())
         }
         collect(&callback, def, &mut vec![], &mut indices, 0)?;
+        if let PlanKind::Scan { initial, .. } | PlanKind::ReduceAxis { initial, .. } = &kind {
+            collect(initial, def, &mut vec![], &mut indices, 0)?;
+        }
         Some(Self {
             indices,
             input_count: count,
             callback,
+            kind,
         })
     }
     pub(super) fn signature(&self, sig: &Signature) -> Signature {
@@ -293,7 +390,7 @@ impl PlanEntry {
         let RuntimeValue::NDArray(source) = &*values[0] else {
             return Err(RuntimeError::NDArrayValue);
         };
-        let shape = source.machine_shape()?;
+        let mut shape = source.machine_shape()?;
         if self.input_count == 2 {
             let RuntimeValue::NDArray(other) = &*values[1] else {
                 return Err(RuntimeError::NDArrayValue);
@@ -302,7 +399,12 @@ impl PlanEntry {
                 return Err(RuntimeError::NDArrayValue);
             }
         }
-        let destination = if sig.args[self.indices[0]] == sig.result {
+        let destination = if let PlanKind::ReduceAxis { axis, .. } = &self.kind {
+            // Validate actual host Int before narrowing or allocating.
+            let axis = axis.host(args, shape.len())?;
+            shape[axis] = 1;
+            NDArray::machine_destination(shape)?
+        } else if sig.args[self.indices[0]] == sig.result {
             values[0].clone()
         } else {
             NDArray::machine_destination(shape)?
@@ -691,7 +793,7 @@ impl Emitter<'_> {
         Ok(a.clone())
     }
 
-    pub(super) fn nd_elementwise_plan(
+    pub(super) fn nd_destination_plan(
         &mut self,
         plan: &PlanEntry,
         def: &Definition,
@@ -723,6 +825,17 @@ impl Emitter<'_> {
         self.start(&check);
         let mut valid = Value::new(Scalar::Bool, "true");
         let rank_value = Value::new(Scalar::I64, rank.to_string());
+        let selected_axis = if let PlanKind::ReduceAxis { axis, .. } = &plan.kind {
+            let value = match axis {
+                AxisOperand::Parameter(_, name) => self.cast(env[name].clone(), Scalar::I64)?,
+                AxisOperand::Literal(n) => Value::new(Scalar::I64, bits(n, 64).to_string()),
+            };
+            let within = self.op("icmp ult", &value, &rank_value, Scalar::Bool);
+            valid = self.op("and", &valid, &within, Scalar::Bool);
+            Some(value)
+        } else {
+            None
+        };
         for a in inputs.iter().chain(std::iter::once(&dst)) {
             let actual_rank = self.nd_load(a, 2, None);
             let same = self.op("icmp eq", &actual_rank, &rank_value, Scalar::Bool);
@@ -731,6 +844,15 @@ impl Emitter<'_> {
                 let axis = Value::new(Scalar::I64, axis.to_string());
                 let size = self.nd_load(a, 3, Some(&axis));
                 let expected = self.nd_load(&dst, 3, Some(&axis));
+                let size = if let Some(selected_axis) = &selected_axis {
+                    let selected = self.op("icmp eq", &axis, selected_axis, Scalar::Bool);
+                    self.reg(
+                        Scalar::I64,
+                        format!("select i1 {}, i64 1, {}", selected.text, size.typed()),
+                    )
+                } else {
+                    size
+                };
                 let same = self.op("icmp eq", &size, &expected, Scalar::Bool);
                 valid = self.op("and", &valid, &same, Scalar::Bool);
             }
@@ -741,6 +863,25 @@ impl Emitter<'_> {
         self.branch(&failed);
         self.start(&active);
         let count = self.nd_count(&dst, rank);
+        let scalar = output.scalar();
+        let initial = match &plan.kind {
+            PlanKind::Scan { initial, .. } | PlanKind::ReduceAxis { initial, .. } => {
+                let value = self.expr(initial, &mut env.clone(), 0)?;
+                Some(self.cast(value, scalar)?)
+            }
+            _ => None,
+        };
+        let accumulator = initial.as_ref().map(|seed| {
+            let ptr = self.reg(Scalar::Ptr, format!("alloca {}", scalar.ir()));
+            self.line(format!("store {}, ptr {}", seed.typed(), ptr.text));
+            ptr
+        });
+        let axis_info = selected_axis.as_ref().map(|axis| {
+            (
+                self.nd_load(&inputs[0], 3, Some(axis)),
+                self.nd_load(&inputs[0], 4, Some(axis)),
+            )
+        });
         let dst_offset = self.nd_load(&dst, 1, None);
         let offsets = inputs
             .iter()
@@ -779,18 +920,93 @@ impl Emitter<'_> {
             remaining.typed(),
             fuel_ptr.text
         ));
-        let mut values = vec![];
-        for (a, offset) in inputs.iter().zip(&offsets) {
-            let Scalar::NDArray(element, _) = a.logical else {
-                return Err("LLVM plan input type".into());
-            };
-            let pos = self.op("add", offset, &idx, Scalar::I64);
-            let ptr = self.nd_element_ptr(a, element, &pos);
-            values.push(self.nd_read(&ptr, element));
-        }
         let mut captures = env.clone();
         captures.retain(|_, v| !matches!(v.logical, Scalar::NDArray(..)));
-        let v = self.nd_callback(&plan.callback, &values, output.scalar(), &captures, 0)?;
+        let v = if let Some((length, stride)) = axis_info {
+            let acc = accumulator.as_ref().ok_or("axis accumulator missing")?;
+            let seed = initial.as_ref().ok_or("axis initial missing")?;
+            self.line(format!("store {}, ptr {}", seed.typed(), acc.text));
+            // A nonempty output has positive suffix stride, including
+            // when the reduced dimension has length zero.
+            let valid_stride = self.op("icmp ne", &stride, &zero, Scalar::Bool);
+            let start_block = self.label_name();
+            self.cond(&valid_stride, &start_block, &invalid);
+            self.start(&start_block);
+            let quotient = self.op("udiv", &idx, &stride, Scalar::I64);
+            let suffix = self.op("urem", &idx, &stride, Scalar::I64);
+            let span = self.op("mul", &length, &stride, Scalar::I64);
+            let group = self.op("mul", &quotient, &span, Scalar::I64);
+            let base = self.op("add", &group, &suffix, Scalar::I64);
+            let base = self.op("add", &base, &offsets[0], Scalar::I64);
+            let inner = self.label_name();
+            let inner_fuel = self.label_name();
+            let inner_body = self.label_name();
+            let inner_write = self.label_name();
+            let inner_done = self.label_name();
+            self.branch(&inner);
+            self.start(&inner);
+            let next_inner = format!("%axis_next{}", self.next);
+            let j = self.reg(
+                Scalar::I64,
+                format!("phi i64 [0, %{start_block}], [{next_inner}, %{inner_write}]"),
+            );
+            let within = self.op("icmp ult", &j, &length, Scalar::Bool);
+            self.cond(&within, &inner_fuel, &inner_done);
+            self.start(&inner_fuel);
+            let fuel = self.reg(
+                Scalar::I64,
+                format!("load i64, ptr {}, align 8", fuel_ptr.text),
+            );
+            let has = self.op("icmp ne", &fuel, &zero, Scalar::Bool);
+            self.cond(&has, &inner_body, &spent);
+            self.start(&inner_body);
+            let remaining = self.op("sub", &fuel, &one, Scalar::I64);
+            self.line(format!(
+                "store {}, ptr {}, align 8",
+                remaining.typed(),
+                fuel_ptr.text
+            ));
+            let displacement = self.op("mul", &j, &stride, Scalar::I64);
+            let pos = self.op("add", &base, &displacement, Scalar::I64);
+            let ptr = self.nd_element_ptr(&inputs[0], output, &pos);
+            let value = self.nd_read(&ptr, output);
+            let before = self.reg(scalar, format!("load {}, ptr {}", scalar.ir(), acc.text));
+            let after = self.nd_callback(&plan.callback, &[before, value], scalar, &captures, 0)?;
+            let state = self.reg(Scalar::I64, "load i64, ptr %state, align 8");
+            let clean = self.op("icmp eq", &state, &zero, Scalar::Bool);
+            self.cond(&clean, &inner_write, &failed);
+            self.start(&inner_write);
+            self.line(format!("store {}, ptr {}", after.typed(), acc.text));
+            self.line(format!("{next_inner} = add i64 {}, 1", j.text));
+            self.branch(&inner);
+            self.start(&inner_done);
+            self.reg(scalar, format!("load {}, ptr {}", scalar.ir(), acc.text))
+        } else {
+            let mut values = vec![];
+            for (a, offset) in inputs.iter().zip(&offsets) {
+                let Scalar::NDArray(element, _) = a.logical else {
+                    return Err("LLVM plan input type".into());
+                };
+                let pos = self.op("add", offset, &idx, Scalar::I64);
+                let ptr = self.nd_element_ptr(a, element, &pos);
+                values.push(self.nd_read(&ptr, element));
+            }
+            if let PlanKind::Scan { exclusive, .. } = &plan.kind {
+                let acc = accumulator.as_ref().ok_or("scan accumulator missing")?;
+                let before = self.reg(scalar, format!("load {}, ptr {}", scalar.ir(), acc.text));
+                let after = self.nd_callback(
+                    &plan.callback,
+                    &[before.clone(), values.remove(0)],
+                    scalar,
+                    &captures,
+                    0,
+                )?;
+                self.line(format!("store {}, ptr {}", after.typed(), acc.text));
+                if *exclusive { before } else { after }
+            } else {
+                self.nd_callback(&plan.callback, &values, scalar, &captures, 0)?
+            }
+        };
         let state = self.reg(Scalar::I64, "load i64, ptr %state, align 8");
         let clean = self.op("icmp eq", &state, &zero, Scalar::Bool);
         self.cond(&clean, &write, &failed);
@@ -1034,8 +1250,8 @@ impl Emitter<'_> {
         env: &mut HashMap<Name, Value>,
         depth: usize,
     ) -> Result<Value, String> {
-        if matches!(op, Op::Map | Op::ZipWith) {
-            return Err("LLVM NDArray map/zipWith requires a selected ArrayPlan stage".into());
+        if matches!(op, Op::Map | Op::ZipWith | Op::Scan(_) | Op::ReduceAxis) {
+            return Err("LLVM NDArray collective requires a selected ArrayPlan stage".into());
         }
         let raw = if matches!(op, Op::MapRows | Op::Reduce | Op::Filter) {
             let arity = if matches!(op, Op::Reduce) { 3 } else { 2 };
@@ -1125,8 +1341,8 @@ impl Emitter<'_> {
         self.branch(&join);
         self.start(active);
         let value = match op {
-            Op::Map | Op::ZipWith => {
-                return Err("LLVM NDArray map/zipWith requires a selected ArrayPlan stage".into());
+            Op::Map | Op::ZipWith | Op::Scan(_) | Op::ReduceAxis => {
+                return Err("LLVM NDArray collective requires a selected ArrayPlan stage".into());
             }
             Op::Count => {
                 let count = self.nd_count(&a, rank);

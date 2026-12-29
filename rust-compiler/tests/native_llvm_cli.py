@@ -209,6 +209,30 @@ def cases():
             "30\n",
         ),
         (
+            "ndarray-inclusive-prefix",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef prefix(1 a:(NDArray Int Rank1)):(NDArray Int Rank1):=NDArray.scan a (fun x => fun y => x+y) 10; "
+            "def main(u:Int):Unit:=let 1 a:=to_array (prefix (from_array #[1,2,3,4])) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "60\n",
+        ),
+        (
+            "ndarray-exclusive-prefix",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef prefix(1 a:(NDArray Int Rank1)):(NDArray Int Rank1):=NDArray.scan_exclusive a (fun x => fun y => x+y) 10; "
+            "def main(u:Int):Unit:=let 1 a:=to_array (prefix (from_array #[1,2,3,4])) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "50\n",
+        ),
+        (
+            "ndarray-axis-fold",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef axis_fold(1 a:{r:(NDArray Int Rank2)|r.ndim=2}):(NDArray Int Rank2):=NDArray.reduce_axis a 1 (fun x => fun y => x+y) 10; "
+            "def main(u:Int):Unit:=let 1 a:=to_array (to_1d (axis_fold (from_1d2 (from_array #[1,2,3,4,5,6]) 2 3))) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "41\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

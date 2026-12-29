@@ -2077,6 +2077,372 @@ mod tests {
     }
 
     #[test]
+    fn actual_ndarray_scan_prefix_order_seed_and_owner() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::{ManagedArray, NDArray};
+        let a = Name::new("a", 1);
+        let seed = Name::new("seed", 2);
+        let x = Name::new("x", 3);
+        let y = Name::new("y", 4);
+        let scan = Name::new("NDArray_scan", 5);
+        let exclusive = Name::new("NDArray_scan_exclusive", 6);
+        let ops = HashMap::from([
+            (scan.clone(), ArrayOp::ND(Op::Scan(false))),
+            (exclusive.clone(), ArrayOp::ND(Op::Scan(true))),
+        ]);
+        let combine = lambda(
+            &x,
+            lambda(&y, app(&Name::new("-", 0), vec![var(&x), var(&y)])),
+        );
+        for (rank, shapes) in [
+            (1, vec![vec![6], vec![0]]),
+            (2, vec![vec![2, 3], vec![0, 7], vec![5, 0]]),
+            (3, vec![vec![1, 2, 3], vec![2, 0, 3]]),
+        ] {
+            let ty = Scalar::NDArray(Element::Int, rank);
+            let Some(program) = machine(
+                [&scan, &exclusive]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, op)| {
+                        def(
+                            "prefix",
+                            10 + i as u32,
+                            vec![seed.clone(), a.clone()],
+                            vec![Scalar::I32, ty],
+                            ty,
+                            app(op, vec![var(&a), combine.clone(), var(&seed)]),
+                        )
+                    })
+                    .collect(),
+                &ops,
+            ) else {
+                return;
+            };
+            for shape in shapes {
+                let input = if shape.contains(&0) {
+                    vec![]
+                } else {
+                    vec![1, 2, 3, 4, 5, 6]
+                };
+                for index in 0..2 {
+                    let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                        input.iter().map(|&v| host_int(v)).collect(),
+                    )));
+                    let RuntimeValue::ManagedArray(managed) = &*host else {
+                        panic!()
+                    };
+                    let owner = NDArray::from_host(host.clone(), shape.clone()).unwrap();
+                    let version = managed.version();
+                    let result = program
+                        .invoke(index, &[host_int(100), owner.clone()])
+                        .unwrap();
+                    assert!(Rc::ptr_eq(&result, &owner));
+                    let mut acc = 100;
+                    let want = input
+                        .iter()
+                        .map(|n| {
+                            let before = acc;
+                            acc -= n;
+                            if index == 1 { before } else { acc }
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(values(&host), want);
+                    assert_eq!(managed.version(), version + u64::from(!input.is_empty()));
+                    let RuntimeValue::NDArray(nd) = &*result else {
+                        panic!()
+                    };
+                    assert_eq!(nd.machine_shape().unwrap(), shape);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn actual_ndarray_reduce_axis_shape_order_empty_seed_and_guard() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("a", 1);
+        let axis = Name::new("axis", 2);
+        let seed = Name::new("seed", 3);
+        let x = Name::new("x", 4);
+        let y = Name::new("y", 5);
+        let reduce = Name::new("NDArray_reduce_axis", 6);
+        let ops = HashMap::from([(reduce.clone(), ArrayOp::ND(Op::ReduceAxis))]);
+        let combine = lambda(
+            &x,
+            lambda(&y, app(&Name::new("-", 0), vec![var(&x), var(&y)])),
+        );
+        for (rank, shapes) in [
+            (1, vec![vec![6], vec![0], vec![1]]),
+            (2, vec![vec![2, 3], vec![0, 3], vec![3, 0], vec![1, 3]]),
+            (
+                3,
+                vec![vec![2, 3, 4], vec![2, 0, 3], vec![0, 3, 2], vec![2, 3, 0]],
+            ),
+        ] {
+            let ty = Scalar::NDArray(Element::Int, rank);
+            let Some(program) = machine(
+                vec![def(
+                    "axis_fold",
+                    10,
+                    vec![seed.clone(), axis.clone(), a.clone()],
+                    vec![Scalar::I32, Scalar::I32, ty],
+                    ty,
+                    app(
+                        &reduce,
+                        vec![var(&a), var(&axis), combine.clone(), var(&seed)],
+                    ),
+                )],
+                &ops,
+            ) else {
+                return;
+            };
+            for shape in shapes {
+                let count = shape.iter().product::<u64>() as usize;
+                let data = (1..=count as i64).collect::<Vec<_>>();
+                let host = array(&data);
+                let owner = NDArray::from_host(host.clone(), shape.clone()).unwrap();
+                for ax in 0..usize::from(rank) {
+                    let result = program
+                        .invoke(0, &[host_int(100), host_int(ax as i64), owner.clone()])
+                        .unwrap();
+                    assert!(!Rc::ptr_eq(&result, &owner));
+                    let RuntimeValue::NDArray(nd) = &*result else {
+                        panic!()
+                    };
+                    assert!(nd.is_managed());
+                    let mut out_shape = shape.clone();
+                    out_shape[ax] = 1;
+                    assert_eq!(nd.machine_shape().unwrap(), out_shape);
+                    let nout = out_shape.iter().product::<u64>() as usize;
+                    let stride = shape[ax + 1..].iter().product::<u64>() as usize;
+                    let length = shape[ax] as usize;
+                    let expected = (0..nout)
+                        .map(|i| {
+                            let start = (i / stride) * length * stride + i % stride;
+                            (0..length).fold(100, |acc, j| acc - data[start + j * stride])
+                        })
+                        .collect::<Vec<_>>();
+                    let (_, _, cells) = nd.machine_stage().unwrap();
+                    let actual = cells
+                        .iter()
+                        .map(|v| match &**v {
+                            RuntimeValue::Int(n) => i64::try_from(n).unwrap(),
+                            _ => panic!(),
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(actual, expected);
+                    assert_eq!(values(&host), data);
+                }
+                let calls = program.calls();
+                for invalid in [
+                    host_int(-1),
+                    host_int(rank.into()),
+                    host_int(1 << 32),
+                    Rc::new(RuntimeValue::Bool(false)),
+                    Rc::new(RuntimeValue::Float(0.0)),
+                ] {
+                    assert_eq!(
+                        program
+                            .invoke(0, &[host_int(100), invalid, owner.clone()])
+                            .unwrap_err(),
+                        RuntimeError::Index
+                    );
+                    assert_eq!(program.calls(), calls);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn actual_ndarray_prefix_and_axis_all_widths_named_combiner() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("a", 1);
+        let seed = Name::new("seed", 2);
+        let x = Name::new("x", 3);
+        let y = Name::new("y", 4);
+        let scan = Name::new("NDArray_scan", 5);
+        let exclusive = Name::new("NDArray_scan_exclusive", 6);
+        let axis = Name::new("NDArray_reduce_axis", 7);
+        let ops = HashMap::from([
+            (scan.clone(), ArrayOp::ND(Op::Scan(false))),
+            (exclusive.clone(), ArrayOp::ND(Op::Scan(true))),
+            (axis.clone(), ArrayOp::ND(Op::ReduceAxis)),
+        ]);
+        for (element, scalar, value, initial) in [
+            (Element::Int, Scalar::I32, host_int(42), host_int(11)),
+            (
+                Element::Long,
+                Scalar::I64,
+                host_int(1 << 40),
+                host_int(1 << 35),
+            ),
+            (
+                Element::Float,
+                Scalar::F32,
+                Rc::new(RuntimeValue::Float(1.25)),
+                Rc::new(RuntimeValue::Float(-0.0)),
+            ),
+            (
+                Element::Double,
+                Scalar::F64,
+                Rc::new(RuntimeValue::Float(1e100)),
+                Rc::new(RuntimeValue::Float(-0.0)),
+            ),
+            (
+                Element::Bool,
+                Scalar::Bool,
+                Rc::new(RuntimeValue::Bool(true)),
+                Rc::new(RuntimeValue::Bool(false)),
+            ),
+        ] {
+            let ty = Scalar::NDArray(element, 2);
+            let helper = def(
+                "right",
+                8,
+                vec![x.clone(), y.clone()],
+                vec![scalar, scalar],
+                scalar,
+                var(&y),
+            );
+            let Some(program) = machine(
+                vec![
+                    helper.clone(),
+                    def(
+                        "scan",
+                        10,
+                        vec![a.clone(), seed.clone()],
+                        vec![ty, scalar],
+                        ty,
+                        app(&scan, vec![var(&a), var(&helper.name), var(&seed)]),
+                    ),
+                    def(
+                        "exclusive",
+                        11,
+                        vec![a.clone(), seed.clone()],
+                        vec![ty, scalar],
+                        ty,
+                        app(&exclusive, vec![var(&a), var(&helper.name), var(&seed)]),
+                    ),
+                    def(
+                        "axis",
+                        12,
+                        vec![a.clone(), seed.clone()],
+                        vec![ty, scalar],
+                        ty,
+                        app(&axis, vec![var(&a), int(1), var(&helper.name), var(&seed)]),
+                    ),
+                ],
+                &ops,
+            ) else {
+                return;
+            };
+            for index in 1..=3 {
+                let host = Rc::new(RuntimeValue::Array(RefCell::new(vec![value.clone(); 4])));
+                let owner = NDArray::from_host(host, vec![2, 2]).unwrap();
+                let result = program
+                    .invoke(index, &[owner.clone(), initial.clone()])
+                    .unwrap();
+                assert_eq!(Rc::ptr_eq(&result, &owner), index != 3);
+                let RuntimeValue::NDArray(nd) = &*result else {
+                    panic!()
+                };
+                let (_, _, data) = nd.machine_stage().unwrap();
+                let slots = data
+                    .iter()
+                    .map(|v| slot(v, scalar).unwrap())
+                    .collect::<Vec<_>>();
+                let expect = if index == 3 {
+                    vec![slot(&value, scalar).unwrap(); 2]
+                } else {
+                    let mut v = vec![slot(&value, scalar).unwrap(); 4];
+                    if index == 2 {
+                        v[0] = slot(&initial, scalar).unwrap();
+                    }
+                    v
+                };
+                // Source host equality can retain positive zero on a
+                // zero-only rewrite; here the nonzero input changes.
+                assert_eq!(slots, expect);
+            }
+        }
+    }
+
+    #[test]
+    fn actual_ndarray_axis_destination_allocation_bound_and_nonleaf_guard() {
+        use super::ndarrays::{Element, Op};
+        use crate::runtime::NDArray;
+        let a = Name::new("a", 1);
+        let axis = Name::new("axis", 2);
+        let seed = Name::new("seed", 3);
+        let x = Name::new("x", 4);
+        let y = Name::new("y", 5);
+        let reduce = Name::new("NDArray_reduce_axis", 6);
+        let scan = Name::new("NDArray_scan", 7);
+        let ops = HashMap::from([
+            (reduce.clone(), ArrayOp::ND(Op::ReduceAxis)),
+            (scan.clone(), ArrayOp::ND(Op::Scan(false))),
+        ]);
+        let ty = Scalar::NDArray(Element::Int, 2);
+        let combine = lambda(&x, lambda(&y, var(&x)));
+        let Some(program) = machine(
+            vec![
+                def(
+                    "axis_fold",
+                    10,
+                    vec![a.clone(), axis.clone()],
+                    vec![ty, Scalar::I32],
+                    ty,
+                    app(&reduce, vec![var(&a), var(&axis), combine.clone(), int(7)]),
+                ),
+                def(
+                    "prefix",
+                    11,
+                    vec![a.clone()],
+                    vec![ty],
+                    ty,
+                    app(&scan, vec![var(&a), combine.clone(), int(7)]),
+                ),
+            ],
+            &ops,
+        ) else {
+            return;
+        };
+        let original = NDArray::from_host(array(&[]), vec![0, i32::MAX as u64]).unwrap();
+        let calls = program.calls();
+        assert_eq!(
+            program
+                .invoke(0, &[original.clone(), host_int(0)])
+                .unwrap_err(),
+            RuntimeError::ResourceLimit
+        );
+        assert_eq!(program.calls(), calls);
+        let result = program.invoke(0, &[original.clone(), host_int(1)]).unwrap();
+        let RuntimeValue::NDArray(nd) = &*result else {
+            panic!()
+        };
+        assert_eq!(nd.machine_shape().unwrap(), vec![0, 1]);
+        assert!(Rc::ptr_eq(
+            &original,
+            &program.invoke(1, std::slice::from_ref(&original)).unwrap()
+        ));
+        // The source planner schedules a computed seed as a distinct
+        // scalar stage. Do not silently report one fused machine call.
+        let computed = app(&Name::new("+", 0), vec![var(&seed), int(1)]);
+        let nonleaf = def(
+            "unsupported",
+            12,
+            vec![a.clone(), seed.clone()],
+            vec![ty, Scalar::I32],
+            ty,
+            app(&scan, vec![var(&a), combine, computed]),
+        );
+        assert!(module_ir_with_arrays(&[nonleaf], &ops).is_err());
+    }
+
+    #[test]
     fn actual_ndarray_direct_filter_identity_compaction_and_version() {
         use super::ndarrays::{Element, Op};
         use crate::runtime::{ManagedArray, NDArray};

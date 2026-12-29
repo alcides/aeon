@@ -188,6 +188,49 @@ def reference_elementwise_owner_witness():
     assert result is not a and isinstance(result._storage.host, ManagedArray)
     assert list(result.data) == [True, False, True, False, True, False]
     assert list(a.data) == [4, 1, 6, 2, 7, 0]
+    # Inclusive and exclusive scans each reuse the original owner.
+    for exclusive in (False, True):
+        op = "scan_exclusive" if exclusive else "scan"
+        run, _, plan = compile_plan(
+            backend, f"fun seed => fun a => NDArray_{op} a (fun x => fun y => x-y) seed", [LLVMInt, two], two
+        )
+        assert len(plan.steps) == 1
+        for shape, values in [((2, 3), [1, 2, 3, 4, 5, 6]), ((5, 0), [])]:
+            host = ManagedArray(values.copy())
+            a = NDArray(host, shape)
+            version = a._storage.version
+            expected, acc = [], 100
+            for value in values:
+                before = acc
+                acc -= value
+                expected.append(before if exclusive else acc)
+            result = run(100, a)
+            assert result is a and a._storage.host is host
+            assert list(host) == expected
+            assert a._storage.version - version == int(bool(values))
+    # Axis reduction always allocates a fresh owner, even axis length 1.
+    run, _, plan = compile_plan(
+        backend,
+        "fun seed => fun axis => fun a => NDArray_reduce_axis a axis (fun x => fun y => x-y) seed",
+        [LLVMInt, LLVMInt, two],
+        two,
+    )
+    assert len(plan.steps) == 1
+    for shape, values in [((2, 3), [1, 2, 3, 4, 5, 6]), ((0, 3), []), ((3, 0), []), ((1, 3), [1, 2, 3])]:
+        a = NDArray(ManagedArray(values.copy()), shape)
+        for axis in (0, 1):
+            expected = NDArray(values.copy(), shape).reduce_axis(axis, lambda x: lambda y: x - y, 100)
+            result = run(100, axis, a)
+            assert result is not a and isinstance(result._storage.host, ManagedArray)
+            assert result.shape == expected.shape and list(result.data) == list(expected.data)
+            assert list(a.data) == values
+        for invalid in (-1, 2, 2**32, False, 0.0):
+            try:
+                run(100, invalid, a)
+            except IndexError:
+                pass
+            else:
+                raise AssertionError("Invalid host axis accepted")
     assert backend.executor._engine is not None
 
 
@@ -226,7 +269,7 @@ def main():
         f"Native LLVM NDArray CPU: {len(requests)} actual checked-source machine comparisons, zero mismatches; LLVM {version}"
     )
     print(
-        "Separate reference raw descriptor ordering, scalar reshape, nested rows, filter and destination-plan owner/version witnesses; native counterparts exercised in Rust tests."
+        "Separate reference raw descriptor ordering, scalar reshape, nested rows, filter, prefix and axis destination-plan owner/version witnesses; native counterparts exercised in Rust tests."
     )
 
 

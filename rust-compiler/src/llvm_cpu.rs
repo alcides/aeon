@@ -1127,7 +1127,7 @@ impl<'a> Emitter<'a> {
         depth: &Value,
     ) -> Result<(), String> {
         let result = if let Some(plan) = self.plan {
-            self.nd_elementwise_plan(plan, def, env)?
+            self.nd_destination_plan(plan, def, env)?
         } else {
             self.expr(&def.body, env, 0)?
         };

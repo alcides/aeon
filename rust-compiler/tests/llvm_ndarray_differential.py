@@ -71,6 +71,7 @@ def corpus():
     yield from row_corpus()
     yield from collective_corpus()
     yield from elementwise_corpus()
+    yield from prefix_axis_corpus()
 
 
 def row_corpus():
@@ -185,4 +186,68 @@ def elementwise_corpus():
     yield request(
         pre
         + "@llvm\ndef minus(x:Int)(y:Int):Int:=x-y; @llvm\ndef zip_it(1 a:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4})(1 b:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4}):(NDArray Int Rank1):=NDArray.zipWith a b minus; def main(u:Int):(Array Int):=to_array (zip_it (from_array #[4,1,6,2]) (full1 4 3));"
+    )
+
+
+def prefix_axis_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for rank, dims in [(1, (4,)), (2, (2, 3)), (3, (2, 1, 3)), (1, (0,)), (2, (5, 0)), (3, (0, 7, 2))]:
+        ty = f"(NDArray Int Rank{rank})"
+        shape = " ".join(map(str, dims))
+        create = f"(full{rank} {shape} 7)"
+        for op in ["scan", "scan_exclusive"]:
+            yield request(
+                pre
+                + f"@llvm\ndef prefix(1 a:{ty})(seed:Int):{ty}:=NDArray.{op} a (fun x => fun y => x-y) seed; def main(u:Int):(Array Int):=to_array (to_1d (prefix {create} 33));"
+            )
+    for dims, axis in [
+        ((4,), 0),
+        ((2, 3), 0),
+        ((2, 3), 1),
+        ((2, 3, 4), 0),
+        ((2, 3, 4), 1),
+        ((2, 3, 4), 2),
+        ((0, 3), 0),
+        ((0, 3), 1),
+        ((2, 0, 3), 1),
+        ((2, 3, 0), 2),
+        ((1, 3), 0),
+    ]:
+        rank = len(dims)
+        ty = f"(NDArray Int Rank{rank})"
+        shape = " ".join(map(str, dims))
+        facts = f"r.ndim={rank}"
+        n = 1
+        for d in dims:
+            n *= d
+        values = ",".join(str((i % 5) + 1) for i in range(n))
+        create = (
+            f"(full{rank} {shape} 0)"
+            if n == 0
+            else (f"(from_array #[{values}])" if rank == 1 else f"(from_1d{rank} (from_array #[{values}]) {shape})")
+        )
+        yield request(
+            pre
+            + f"@llvm\ndef axis_fold(1 a:{{r:{ty}|{facts}}})(axis:{{v:Int|v>=0 && v<{rank}}})(seed:Int):{ty}:=NDArray.reduce_axis a axis (fun x => fun y => x-y) seed; def main(u:Int):(Array Int):=to_array (to_1d (axis_fold {create} {axis} 33));"
+        )
+    for typ, value, seed, callback in [
+        ("Float", "0.25", "0.5", "fun x => fun y => x-y"),
+        ("Bool", "true", "false", "fun x => fun y => x||y"),
+    ]:
+        for op in ["scan", "scan_exclusive"]:
+            yield request(
+                pre
+                + f"@llvm\ndef prefix(1 a:(NDArray {typ} Rank2)):(NDArray {typ} Rank2):=NDArray.{op} a ({callback}) {seed}; def main(u:Int):(Array {typ}):=to_array (to_1d (prefix (full2 2 3 {value})));"
+            )
+        yield request(
+            pre
+            + f"@llvm\ndef axis_fold(1 a:{{r:(NDArray {typ} Rank2)|r.ndim=2}}):(NDArray {typ} Rank2):=NDArray.reduce_axis a 1 ({callback}) {seed}; def main(u:Int):(Array {typ}):=to_array (to_1d (axis_fold (full2 2 3 {value})));"
+        )
+    yield request(
+        pre
+        + "@llvm\ndef subtract(x:Int)(y:Int):Int:=x-y; @llvm\ndef prefix(1 a:(NDArray Int Rank1)):(NDArray Int Rank1):=NDArray.scan_exclusive a subtract 42; def main(u:Int):(Array Int):=to_array (prefix (from_array #[4,1,6,2]));"
+    )
+    yield request(
+        pre
+        + "@llvm\ndef axis_fold(1 a:{r:(NDArray Int Rank2)|r.ndim=2})(bias:Int):(NDArray Int Rank2):=NDArray.reduce_axis a 0 (fun x => fun y => if y>bias then x+y else x-y) 7; def main(u:Int):(Array Int):=to_array (to_1d (axis_fold (from_1d2 (from_array #[1,2,3,4,5,6]) 2 3) 3));"
     )
