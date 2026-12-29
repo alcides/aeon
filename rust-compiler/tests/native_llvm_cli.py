@@ -155,6 +155,13 @@ def cases():
             "-18\n",
         ),
         (
+            "selected-filter",
+            "open Array\nopen ArrayKernels\n@llvm\ndef pos(x:Int):Bool:=x>0; "
+            "@llvm\ndef filtered(1 arr:(Array Int))(n:{k:Int|k=size arr}):(Array Int):=filter_n_int pos arr n; "
+            "def main(u:Int):Unit:=let 1 a:=filtered #[-1,2,3,-4] 4 in let x:=sum a in let _:=Array.dispose a in print x;",
+            "5\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

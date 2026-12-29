@@ -148,3 +148,50 @@ def corpus():
         "@llvm\ndef total(1 arr:(Array Int))(n:{k:Int|k=Array.size arr}):"
         "Int:=reduce_n_int add 0 (mapped arr n) n; def main(u:Int):Int:=total #[1,2,3] 3;"
     )
+
+    # The source selected host filter wrapper publishes a dynamic count and
+    # mutates the owned ordinary list. Include all/none/empty, stable order,
+    # float bit identity, literal count and actual selected-call boundaries.
+    for typ, fn, expr, values in [
+        ("Int", "filter_n_int", "x>0", [-2, 0, 3, -4, 5]),
+        ("Int", "filter_n_int", "x>0", [1, 2, 3]),
+        ("Int", "filter_n_int", "x>0", [-1, -2, 0]),
+        ("Int", "filter_n_int", "x>0", []),
+        ("Int", "filter_n_int", "x%2=0", [4, -3, 0, 2, -2, 1]),
+        ("Int", "filter_n_int", "x>0", [2147483648, 4294967297, 0, -1]),
+        ("Float", "filter_n_float", "x > 0.0", [-0.5, 0.1, 0.0, 0.3]),
+        ("Float", "filter_n_float", "x >= 0.0", [0.1, 0.0, 0.2]),
+        ("Float", "filter_n_float", "x > 0.0", [-0.1, -0.5, 0.0]),
+        ("Float", "filter_n_float", "x > 0.0", []),
+    ]:
+        data = "#[" + ",".join(map(str, values)) + "]" if values else f"(Array.mk_empty{{{typ}}} unit)"
+        yield request(
+            pre + f"@llvm\ndef pred(x:{typ}):Bool:={expr}; "
+            f"@llvm\ndef filtered(1 arr:(Array {typ}))(n:{{k:Int|k=Array.size arr}}):(Array {typ}):={fn} pred arr n; "
+            f"def main(u:Int):(Array {typ}):=filtered {data} {len(values)};"
+        )
+    yield request(
+        pre + "@llvm\ndef pred(x:Int):Bool:=x>0; "
+        "@llvm\ndef filtered(1 arr:{r:(Array Int)|size r=3}):(Array Int):=filter_n_int pred arr 3; "
+        "def main(u:Int):(Array Int):=filtered #[-1,2,3];"
+    )
+    base = (
+        pre + "@llvm\ndef pred(x:Int):Bool:=x>0; "
+        "@llvm\ndef filtered(1 arr:(Array Int))(n:{k:Int|k=Array.size arr}):(Array Int):=filter_n_int pred arr n; "
+    )
+    # Nested ordinary filter allocates a different buffer from input.
+    # Only use a legacy returned extent within the initialized prefix,
+    # rather than comparing the reference's uninitialized tail.
+    # The source ArrayPlan splits this conditional into an owning filter
+    # stage and an untouched owner arm. The false arm uses zero machine
+    # calls; these are explicit host-dispatch parity controls.
+    for extent, b in [(1, "true"), (2, "true"), (1, "false"), (2, "false")]:
+        yield request(
+            base + "@llvm\ndef chosen(1 arr:(Array Int))(n:{k:Int|k=size arr})(extent:Int)(b:Bool):"
+            "(Array Int):=if b then filter_n_int pred arr n else arr; "
+            f"def main(u:Int):(Array Int):=chosen #[-1,2,3,-4] 4 {extent} {b};"
+        )
+    yield request(
+        base + "@llvm\ndef nested(1 arr:(Array Int))(n:{k:Int|k=size arr})(extent:Int):(Array Int):=filtered arr n; "
+        "def main(u:Int):(Array Int):=nested #[-1,2,3,-4] 4 2;"
+    )

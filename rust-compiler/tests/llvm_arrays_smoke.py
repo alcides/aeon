@@ -62,9 +62,16 @@ def main():
     else:
         raise AssertionError("Reference Array.get lowering changed; update the explicit parity contract.")
     characterize_source_storage()
-    print(f"Native LLVM Array CPU: {len(requests)} real checked source comparisons, zero mismatches; LLVM {version}")
+    # The branch controls above compare the full source ArrayPlan:
+    # actual selected filter stage when true, zero machine calls when
+    # false. Count these separately from actual machine successes.
+    machine_count = sum(1 for line in lines[:-1] if json.loads(line)["compiled"])
+    assert machine_count == len(requests) - 2
     print(
-        "Separate controls: native get versus known source generation failure; reference ordinary-list copy vs ManagedArray write-back/identity; fresh map/zip storage"
+        f"Native LLVM Array CPU: {len(requests)} checked source comparisons ({machine_count} actual machine, 2 host-only branch controls), zero mismatches; LLVM {version}"
+    )
+    print(
+        "Separate controls: native get versus known source generation failure; reference ordinary-list copy vs ManagedArray write-back/identity; fresh map/zip storage; direct-filter ownership, raw prefix/length and nested fresh storage; conditional host-plan ownership"
     )
 
 
@@ -113,6 +120,69 @@ def characterize_source_storage():
     assert mapped == [2, 3, 4] and mapped is not xs
     assert zipped == [-9, -18, -27] and zipped is not xs and zipped is not ys
     assert xs == [1, 2, 3] and ys == [10, 20, 30]
+    assert pipeline.backends["cpu"].executor._engine is not None
+
+    # Source direct selected filter differs from map and from nested
+    # machine calls. Verify ownership and exact original host count.
+    driver = AeonDriver(AeonConfig("none", SilentSynthesisUI(), 0, no_main=True))
+    assert not driver.parse(
+        aeon_code=(
+            "open Array\nopen ArrayKernels\n@llvm\ndef pos(x:Int):Bool:=x>0; "
+            "@llvm\ndef posf(x:Float):Bool:=x > 0.0; "
+            "@llvm\ndef filtered(1 arr:(Array Int))(n:{k:Int|k=size arr}):(Array Int):=filter_n_int pos arr n; "
+            "@llvm\ndef filteredf(1 arr:(Array Float))(n:{k:Int|k=size arr}):(Array Float):=filter_n_float posf arr n; "
+            "@llvm\ndef nested(1 arr:(Array Int))(n:{k:Int|k=size arr})(extent:Int):(Array Int):=filtered arr n; "
+            "@llvm\ndef chosen(1 arr:(Array Int))(n:{k:Int|k=size arr})(extent:Int)(b:Bool):"
+            "(Array Int):=if b then filter_n_int pos arr n else arr; "
+            "def main(u:Int):Int:=0;"
+        )
+    )
+    pipeline = driver.evaluation_ctx.pipeline
+    selected = next(n for n in pipeline.function_targets if n.name == "filtered")
+    selected_f = next(n for n in pipeline.function_targets if n.name == "filteredf")
+    nested = next(n for n in pipeline.function_targets if n.name == "nested")
+    for data, n, expected in [
+        ([5, -2, 3, 7], 3, [5, 3]),
+        ([1, 2], 2, [1, 2]),
+        ([-1, -2], 2, []),
+        ([], 0, []),
+    ]:
+        result = pipeline.invoke(selected, [data, n])
+        assert result is data and data == expected
+    for invalid in [-1, 5, True, 4294967296]:
+        data = [5, -2, 3, 7]
+        try:
+            pipeline.invoke(selected, [data, invalid])
+        except ValueError as exc:
+            assert "Filter length must be a non-negative Int within the input array" in str(exc)
+            assert data == [5, -2, 3, 7]
+        else:
+            raise AssertionError(("source accepted invalid filter count", invalid))
+    data = [-0.5, 0.5, 1.0, 3.0]
+    result = pipeline.invoke(selected_f, [data, 3])
+    assert result is data and data == [0.5, 1.0]
+    data = [-1, 2, 3, -4]
+    result = pipeline.invoke(nested, [data, 4, 2])
+    assert result == [2, 3] and result is not data and data == [-1, 2, 3, -4]
+    # The source ArrayPlan branch selects a direct owning filter stage
+    # or returns the same existing owner, with no machine call for the
+    # untouched arm. The unrelated last Int is not the selected length.
+    chosen = next(n for n in pipeline.function_targets if n.name == "chosen")
+    executor = pipeline.backends["cpu"].executor
+    actual = executor.execute
+    calls = 0
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return actual(*args, **kwargs)
+
+    executor.execute = counted
+    data = [-1, 2, 3, -4]
+    result = pipeline.invoke(chosen, [data, 4, 1, False])
+    assert result is data and data == [-1, 2, 3, -4] and calls == 0
+    result = pipeline.invoke(chosen, [data, 4, 1, True])
+    assert result is data and data == [2, 3] and calls == 1
     assert pipeline.backends["cpu"].executor._engine is not None
 
 

@@ -2187,3 +2187,75 @@ respective stated contracts. All-target/all-feature build, fmt,
 Clippy -D warnings, twelve prior native PATH-absent smokes, three
 generator checks and precommit pass. Actual LLVM 19.1.7 vs source
 22.1.0; neither native executable directly links Python or Z3.
+
+### Native LLVM CPU owning filter, nested filter, and direct conditional plan (checkpoint 43)
+
+Native exact linked `ArrayKernels_filter_n_int` and `filter_n_float`
+compile to actual stable-order LLVM loops with selected Bool-returning
+scalar callbacks. The original host input is staged; the direct
+selected host entry compacts that staging buffer and publishes its
+dynamic selected length. The host checks the original count before
+machine narrowing (non-bool host Int, nonnegative, bounded by the
+actual input and i32 max), and returns ValueError on an invalid host
+count. The result address must match **the selected input**, not
+another valid buffer, and the count must not exceed the requested
+prefix even when backing capacity is larger. On success the ordinary
+Array owner is updated through safe Rust slices and returned with
+its exact original identity; callback error does not publish partially
+written staging storage. An empty/all-rejected filter returns the
+same now-empty owner. Floats retain machine f32 bits.
+
+This special owning entry is separate from the normal selected
+function, which allocates a fresh result when called internally.
+Selection matches the direct filter body and vector parameter plus
+direct count parameter or literal; the normal internal function does
+not mutate its input. Allocating filter reserves capacity equal to
+the input prefix but initializes only the selected logical prefix.
+Arena entries record capacity and logical length in distinct header
+cells; later allocations are located by capacity, and the returned
+descriptor must match the recorded logical length. An invalid
+historical inferred extent that would read past the selected prefix
+fails explicitly rather than reproducing source undefined reads.
+Every read is bounded and every selected write is at or below the
+current read index; prior failure and callback error stop the loop.
+Bounded arena now reserves a maximum of 400,008 u32 cells per call,
+including both headers and unique empty-cell storage.
+
+The actual source `array_plan.py` normalizes collective expressions
+into host stages and branches. A characterized top-level conditional
+with a direct filter arm, existing Array parameter arm, and Bool
+parameter condition now has a native host dispatch: if the untouched
+arm is selected, return that exact owner without machine invocation
+or validation of the inactive branch; if the filter arm is selected,
+execute the owning machine filter entry and publish its own dynamic
+count. The unrelated last Int is therefore *not* the result length.
+Both branch outcomes and the reversed branch are tested. The ordinary
+internal function remains compiled. This is the explicitly bounded
+direct-conditional plan subset, not the general collective
+normalizer, fusion, multistage execution or NDArray plan layer.
+Ordinary nested filter calls do not use the selected wrapper unless
+they are actually separate host stages. No Python or host substitute
+for the machine loop was added. ManagedArray, ReadOnlyBuffer,
+BorrowedBuffer, NDArray and general plan orchestration remain
+separate. Source raw prefix/identity guards and machine-state errors
+are characterized separately from checked process results.
+
+Validation: **66,247 aggregate independent differential requests,
+zero mismatches**; 69 checked source/native Array comparisons, 67
+actual machine executions and two host-only branch controls; 16 new
+(14 real LLVM, two host-only). All 69 repeated with Python absent
+from native PATH. Independent source storage/raw prefix/error,
+fresh map/zip, direct filter and conditional ownership witnesses and
+native known Array.get/source failure are outside the denominator.
+**211 Rust tests** with real LLVM required, including direct original
+owner, exact prefix guard, original host count error class, nested
+fresh allocation, logical-versus-capacity headers, invalid returned
+address/count, first callback failure and both host branch directions
+(zero actual calls for untouched arm). Focused frozen-source tests
+106 passed (six warnings); installed LLVM CLI 32 exact successes,
+one contract, three resource, three unsupported and three library
+guards. Normal CLI 53/52; check 43 invocations, contract
+40/40, cache 46/14; no mismatches in stated contracts. All-target/
+all-feature build, fmt, Clippy -D warnings, twelve prior native
+PATH-absent smokes, three generator checks and precommit pass. Actual
+LLVM 19.1.7 vs source 22.1.0; native Z3 5.4.1.0.

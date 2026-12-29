@@ -3003,3 +3003,61 @@ avoid unrelated upstream dependency drift observed on existing Python CI.
   skipped (31 cvc5 API incompatibilities, one removed sklearn
   classifier); optional RL_MCTS job 162405329850 one cvc5 failure /
   42 passed. No source production changes; #746 remains separate.
+
+## 43. CPU LLVM Filter ownership and direct host branch plan
+
+- **Native machine code:** exact linked monomorphic Int/Float filter,
+  static selected Bool callback, stable-order read and conditional
+  write, selected index no greater than the original read index.
+  Count guarded before GEP, and prior failure and callback error stop
+  before writes. The owning direct wrapper is distinct from the normal
+  allocating function; the latter is used for internal selected calls.
+- **Host/source seam:** direct vector parameter + direct count
+  parameter/literal selects the special entry. Check original host
+  count before machine narrowing (reject bool, negative, oversized,
+  huge) with source ValueError category. Validate selected pointer
+  and selected count against the requested prefix, not merely
+  backing capacity. Copy staged selected prefix back into exact
+  original ordinary Array and return the same owner, only on success.
+  Normal nested allocation uses separate capacity/logical-length
+  headers, initialized selected prefix and fresh result; a legacy
+  inferred extent beyond that logical prefix fails rather than
+  replicating source undefined reads.
+- **Source ArrayPlan:** genuine source branch control was observed,
+  not a fallback. Added a narrow host dispatch for a Bool parameter
+  selecting direct filter or unchanged Array parameter. The untouched
+  arm is returned unchanged with zero machine calls, and an inactive
+  filter count is not validated. The selected arm uses an owning
+  native machine entry and true selected count, unrelated last Int
+  notwithstanding. Internal machine calls still use their normal
+  compiled conditional. General normalization/inlining/fusion and
+  collective stage/NDArray plan orchestration are separate.
+- **Remaining:** distinct ManagedArray, ReadOnlyBuffer/BorrowedBuffer,
+  NDArray and storage providers/ownership transfer; broader
+  LLVM element/aggregate/ADT/higher-order lowering and general array
+  plans, GPU, broader native providers, native synthesis, full public
+  CLI/LSP/packaging. Python remains authoritative.
+- **Validation:** **66,247 aggregate independent requests, zero
+  mismatches**; 69 checked Array comparisons including 67 actual
+  machine and two host-only branch controls (16 new: 14 actual
+  machine, two host-only). Repeated PATH-absent Array smoke, separate
+  source direct filter and conditional raw prefix/identity witnesses.
+  **211 Rust tests** required actual LLVM; real JIT and host control
+  tests cover retained identity, original requested prefix, negative/
+  bool/oversized/wide counts, callback failure, exact output pointer/
+  count confirmation, separate capacity/logical length and untouched
+  host branch (no engine call). Focused source LLVM, refinements,
+  decorators, Array borrowing and DataFrame integration 106 passed,
+  six warnings. Installed LLVM CLI 32 exact successes, one contract,
+  three resource, three unsupported, three library guards. Normal
+  CLI 53/52, check 43, contract 40/40, artifacts 46/14;
+  zero mismatches under stated contracts. All-target/all-feature
+  build, fmt, Clippy -D warnings, twelve prior native PATH-absent
+  smoke suites, three generators and precommit passed. Actual
+  LLVM 19.1.7 versus reference 22.1.0; native Z3 5.4.1.0.
+- **Prior exact CI:** checkpoint 42 Rust 52504855305 and Docs
+  52504855239 succeeded. Independent Python application full suite
+  52504855258 job 162435743196: 32 failed/7,550 passed/303 skipped
+  (31 cvc5 API incompatibilities, one removed sklearn classifier);
+  optional RL_MCTS job 162435743205 one cvc5 failure/42 passed.
+  No source production changes; #746 remains separate.

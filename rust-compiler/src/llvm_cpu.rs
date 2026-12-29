@@ -1,8 +1,9 @@
 //! Native CPU backend for scalars and the initial concrete Array subset.
 //! Emits checked typed LLVM IR and invokes actual verified machine code
 //! through a fixed slot ABI; Arrays carry checked buffer length sidecars.
-//! Bounded allocating map/zip use native-owned temporary storage. Filter,
-//! managed/foreign buffers, ADTs, general higher-order
+//! Bounded allocating map/zip/nested filter use native-owned temporary
+//! storage; selected filter has a distinct owning host entry. Managed/foreign
+//! buffers, ADTs, general higher-order
 //! lowering and GPU remain separate.
 
 mod arrays;
@@ -304,6 +305,7 @@ struct Emitter<'a> {
     array_ops: &'a HashMap<Name, arrays::ArrayOp>,
     safe: bool,
     hints: bool,
+    direct_filter: bool,
     // Result range proven independently on the all-machine-input plain pass.
     return_bounds: &'a [Option<Range>],
     observed_return: Option<Range>,
@@ -334,6 +336,7 @@ impl<'a> Emitter<'a> {
             array_ops,
             safe: true,
             hints: false,
+            direct_filter: false,
             return_bounds,
             observed_return: None,
         }
@@ -1124,7 +1127,7 @@ impl<'a> Emitter<'a> {
     }
 }
 
-fn trampoline(index: usize, sig: &Signature) -> String {
+fn trampoline(index: usize, target: usize, sig: &Signature) -> String {
     let mut out = format!(
         "define i32 @aeon_entry_{index}(ptr %args, ptr %out, ptr %arena, i64 %capacity) {{\nentry:\n  %state = alloca [6 x i64], align 8\n  %sf = getelementptr i64, ptr %state, i64 1\n  %sd = getelementptr i64, ptr %state, i64 2\n  store i64 0, ptr %state, align 8\n  store i64 {FUEL}, ptr %sf, align 8\n  store i64 0, ptr %sd, align 8\n  %sa = getelementptr i64, ptr %state, i64 3\n  %sc = getelementptr i64, ptr %state, i64 4\n  %su = getelementptr i64, ptr %state, i64 5\n  store ptr %arena, ptr %sa, align 8\n  store i64 %capacity, ptr %sc, align 8\n  store i64 0, ptr %su, align 8\n"
     );
@@ -1159,7 +1162,7 @@ fn trampoline(index: usize, sig: &Signature) -> String {
         typed.push(format!("{} {v}", t.ir()));
     }
     out.push_str(&format!(
-        "  %r = call {} @aeon_fn_{index}({})\n",
+        "  %r = call {} @aeon_fn_{target}({})\n",
         sig.result.ir(),
         typed.join(", ")
     ));
@@ -1231,7 +1234,21 @@ fn module_ir_with_arrays(
                 .function(i, d, mode)
                 .map_err(|e| format!("{}: {e}", d.name.pretty()))?;
             code.push_str(&ir);
-            code.push_str(&trampoline(i, &d.sig));
+            let entry_target = if let Some(entry) = arrays::FilterEntry::select(d, array_ops) {
+                let id = defs.len() + i;
+                let mut emitter = Emitter::new(&functions, defs, array_ops, &return_bounds);
+                emitter.direct_filter = true;
+                let mut selected = d.clone();
+                selected.body = entry.body;
+                let (ir, _, _) = emitter
+                    .function(id, &selected, mode)
+                    .map_err(|e| format!("{} direct filter: {e}", d.name.pretty()))?;
+                code.push_str(&ir);
+                id
+            } else {
+                i
+            };
+            code.push_str(&trampoline(i, entry_target, &d.sig));
             if code.len() > 2_000_000 {
                 return Err("LLVM CPU IR module resource limit".into());
             }
@@ -1281,6 +1298,7 @@ pub fn integer_refinement_bounds(
 pub struct CpuProgram {
     engine: engine::Engine,
     signatures: Vec<Signature>,
+    filters: Vec<Option<arrays::FilterEntry>>,
     names: Vec<Name>,
     ir: String,
 }
@@ -1297,6 +1315,10 @@ impl CpuProgram {
         Ok(Self {
             engine,
             signatures: defs.iter().map(|d| d.sig.clone()).collect(),
+            filters: defs
+                .iter()
+                .map(|d| arrays::FilterEntry::select(d, &ops))
+                .collect(),
             names: defs.into_iter().map(|d| d.name).collect(),
             ir,
         })
@@ -1336,6 +1358,14 @@ impl CpuProgram {
         if sig.args.len() != args.len() {
             return Err(RuntimeError::TypeError);
         }
+        let entry = self.filters[index].as_ref();
+        if let Some(entry) = entry
+            && let Some(owner) = entry.untouched(args)?
+        {
+            return Ok(owner);
+        }
+        let filter = entry.map(|entry| &entry.launch);
+        let requested = filter.map(|f| f.requested(args)).transpose()?;
         let mut buffers = vec![];
         let mut slots = Vec::with_capacity(sig.slot_count());
         for (value, t) in args.iter().zip(&sig.args) {
@@ -1358,6 +1388,11 @@ impl CpuProgram {
         let (status, output) = unsafe { self.engine.call(index, &slots, &mut arena) }
             .map_err(RuntimeError::BackendRuntime)?;
         let result = output[0];
+        if status == 0
+            && let Some((filter, requested)) = filter.zip(requested)
+        {
+            return filter.finish(output, requested, sig, args, &buffers);
+        }
         match status {
             0 if sig.result.array_element().is_some() => {
                 arrays::copy_result(output, sig, args, &buffers, &arena)

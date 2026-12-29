@@ -1,8 +1,8 @@
 //! CPU Array bridge. The source CPU pipeline stages ordinary lists, but
-//! does not write their buffers back; only a distinct ManagedArray is
-//! registered for same-object return. Rust's current Array is the ordinary
-//! list representation. Keep this distinction, including the source's
-//! last-Int result extent convention, without reading outside a buffer.
+//! does not normally write their buffers back; distinct ManagedArray
+//! and the direct selected filter launch have same-object return rules.
+//! Rust's current Array is the ordinary list representation. Preserve the
+//! source last-Int extent convention outside direct owning filters.
 use super::*;
 use std::cell::RefCell;
 
@@ -10,7 +10,7 @@ const MAX_ARRAY: usize = 100_000;
 // Bound total temporary storage per invocation, including allocation
 // headers and the reserved unique cell for each empty result. Never
 // expose an allocator or raw pointers to Aeon source code.
-pub(super) const MAX_ARENA: usize = 4 * (MAX_ARRAY + 1);
+pub(super) const MAX_ARENA: usize = 4 * (MAX_ARRAY + 2);
 
 impl Scalar {
     pub(super) fn array_element(self) -> Option<Scalar> {
@@ -40,6 +40,7 @@ pub(super) enum ArrayOp {
     Reduce(Scalar),
     Count,
     Map(Scalar),
+    Filter(Scalar),
     Zip,
 }
 
@@ -84,6 +85,16 @@ pub(super) fn linked_ops(core: &Term) -> HashMap<Name, ArrayOp> {
                     "ArrayKernels_map_n_float" => Some((
                         ArrayOp::Map(Scalar::F32),
                         "list(map(f, arr))",
+                        &["f", "arr", "n"][..],
+                    )),
+                    "ArrayKernels_filter_n_int" => Some((
+                        ArrayOp::Filter(Scalar::I32),
+                        "list(filter(f, arr[:n]))",
+                        &["f", "arr", "n"][..],
+                    )),
+                    "ArrayKernels_filter_n_float" => Some((
+                        ArrayOp::Filter(Scalar::F32),
+                        "list(filter(f, arr[:n]))",
                         &["f", "arr", "n"][..],
                     )),
                     "ArrayKernels_zipWith_n_int" => Some((
@@ -140,6 +151,208 @@ fn native_body(mut t: &Term, expected: &str, params: &[&str]) -> bool {
         && matches!(&*arg.node, TermNode::Literal { literal: CoreValue::String(text), .. } if text == expected)
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum FilterCount {
+    Arg(usize),
+    Literal(BigInt),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FilterLaunch {
+    array_index: usize,
+    count: FilterCount,
+}
+
+impl FilterLaunch {
+    /// Source wrapper selection is structural: a direct filter whose
+    /// vector is a parameter and whose count is a parameter or literal.
+    /// A nested filter or a call to another selected filter uses the
+    /// ordinary allocating function, never the owning host wrapper.
+    pub(super) fn select(def: &Definition, ops: &HashMap<Name, ArrayOp>) -> Option<Self> {
+        let mut root = peel(&def.body).ok()?;
+        let mut raw = Vec::new();
+        while let TermNode::Application { fun, arg } = &*root.node {
+            raw.push(arg);
+            if raw.len() > 3 {
+                return None;
+            }
+            root = peel(fun).ok()?;
+        }
+        let TermNode::Var { name } = &*root.node else {
+            return None;
+        };
+        let ArrayOp::Filter(element) = ops.get(name)? else {
+            return None;
+        };
+        let [n, arr, _cb] = raw.as_slice() else {
+            return None;
+        };
+        let TermNode::Var { name } = &*peel(arr).ok()?.node else {
+            return None;
+        };
+        let array_index = def.params.iter().position(|p| p == name)?;
+        if def.sig.args[array_index].array_element() != Some(*element)
+            || def.sig.result != def.sig.args[array_index]
+        {
+            return None;
+        }
+        let count = match &*peel(n).ok()?.node {
+            TermNode::Var { name } => {
+                let i = def.params.iter().position(|p| p == name)?;
+                if def.sig.args[i] != Scalar::I32 {
+                    return None;
+                }
+                FilterCount::Arg(i)
+            }
+            TermNode::Literal {
+                literal: CoreValue::Int(n),
+                ..
+            } => FilterCount::Literal(n.0.clone()),
+            _ => return None,
+        };
+        Some(Self { array_index, count })
+    }
+
+    pub(super) fn requested(&self, args: &[Rc<RuntimeValue>]) -> Result<usize, RuntimeError> {
+        let RuntimeValue::Array(items) = &*args[self.array_index] else {
+            return Err(RuntimeError::TypeError);
+        };
+        // Use the original host Int before machine-width narrowing; Bool
+        // is not an Int for the source FilterLaunch.count boundary.
+        let n = match &self.count {
+            FilterCount::Arg(i) => match &*args[*i] {
+                RuntimeValue::Int(n) => n,
+                _ => return Err(RuntimeError::FilterLength),
+            },
+            FilterCount::Literal(n) => n,
+        };
+        let n = usize::try_from(n).map_err(|_| RuntimeError::FilterLength)?;
+        if n > items.borrow().len().min(i32::MAX as usize) {
+            return Err(RuntimeError::FilterLength);
+        }
+        Ok(n)
+    }
+
+    pub(super) fn finish(
+        &self,
+        output: [u64; 3],
+        requested: usize,
+        sig: &Signature,
+        args: &[Rc<RuntimeValue>],
+        buffers: &[Buffer],
+    ) -> Result<Rc<RuntimeValue>, RuntimeError> {
+        let elem = sig.result.array_element().ok_or(RuntimeError::TypeError)?;
+        let staged_index = sig.args[..self.array_index]
+            .iter()
+            .filter(|t| t.array_element().is_some())
+            .count();
+        let buffer = &buffers[staged_index];
+        let bad = || {
+            RuntimeError::BackendRuntime(
+                "LLVM filter result must be the selected input with a bounded count".into(),
+            )
+        };
+        let count = usize::try_from(output[1]).map_err(|_| bad())?;
+        // Do not accept another live staged pointer or count measured
+        // against total capacity instead of the original requested prefix.
+        if !buffer.matches(output[0], elem) || count > requested {
+            return Err(bad());
+        }
+        let copied = buffer.copy(count)?;
+        let RuntimeValue::Array(values) = &*copied else {
+            unreachable!("checked staging result");
+        };
+        let owner = &args[self.array_index];
+        let RuntimeValue::Array(target) = &**owner else {
+            return Err(RuntimeError::TypeError);
+        };
+        target.replace(values.take());
+        Ok(owner.clone())
+    }
+}
+
+/// Small independently characterized host ArrayPlan subset: a direct
+/// filter arm and an existing Array parameter arm, selected by a Bool
+/// parameter. The untouched arm performs no machine call. The filter
+/// arm gets its own owning entry. Internal machine calls still use the
+/// ordinary compiled conditional, not a host dispatch.
+#[derive(Clone, Debug)]
+pub(super) struct FilterEntry {
+    pub(super) launch: FilterLaunch,
+    pub(super) body: Term,
+    // condition parameter, Bool value selecting filter, untouched owner.
+    bypass: Option<(usize, bool, usize)>,
+}
+
+impl FilterEntry {
+    pub(super) fn select(def: &Definition, ops: &HashMap<Name, ArrayOp>) -> Option<Self> {
+        if let Some(launch) = FilterLaunch::select(def, ops) {
+            return Some(Self {
+                launch,
+                body: def.body.clone(),
+                bypass: None,
+            });
+        }
+        let TermNode::If {
+            cond,
+            then,
+            otherwise,
+        } = &*peel(&def.body).ok()?.node
+        else {
+            return None;
+        };
+        let TermNode::Var { name } = &*peel(cond).ok()?.node else {
+            return None;
+        };
+        let condition = def.params.iter().position(|p| p == name)?;
+        if def.sig.args[condition] != Scalar::Bool {
+            return None;
+        }
+        for (filter_when, branch, unchanged) in [(true, then, otherwise), (false, otherwise, then)]
+        {
+            let Ok(unchanged) = peel(unchanged) else {
+                continue;
+            };
+            let TermNode::Var { name } = &*unchanged.node else {
+                continue;
+            };
+            let Some(owner) = def.params.iter().position(|p| p == name) else {
+                continue;
+            };
+            if def.sig.args[owner] != def.sig.result || def.sig.result.array_element().is_none() {
+                continue;
+            }
+            let mut selected = def.clone();
+            selected.body = branch.clone();
+            if let Some(launch) = FilterLaunch::select(&selected, ops) {
+                return Some(Self {
+                    launch,
+                    body: selected.body,
+                    bypass: Some((condition, filter_when, owner)),
+                });
+            }
+        }
+        None
+    }
+
+    pub(super) fn untouched(
+        &self,
+        args: &[Rc<RuntimeValue>],
+    ) -> Result<Option<Rc<RuntimeValue>>, RuntimeError> {
+        let Some((condition, filter_when, owner)) = self.bypass else {
+            return Ok(None);
+        };
+        let selected = slot(&args[condition], Scalar::Bool)? != 0;
+        if selected == filter_when {
+            return Ok(None);
+        }
+        if !matches!(&*args[owner], RuntimeValue::Array(_)) {
+            return Err(RuntimeError::TypeError);
+        }
+        Ok(Some(args[owner].clone()))
+    }
+}
+
 impl Emitter<'_> {
     pub(super) fn array_access(
         &mut self,
@@ -148,7 +361,7 @@ impl Emitter<'_> {
         env: &mut HashMap<Name, Value>,
         depth: usize,
     ) -> Result<Value, String> {
-        if matches!(op, ArrayOp::Map(_) | ArrayOp::Zip) {
+        if matches!(op, ArrayOp::Map(_) | ArrayOp::Zip | ArrayOp::Filter(_)) {
             return self.array_allocate(op, raw, env, depth);
         }
         if matches!(op, ArrayOp::Reduce(_) | ArrayOp::Count) {
@@ -237,7 +450,7 @@ impl Emitter<'_> {
             ),
         ))
     }
-    /// Allocating CPU map/zip. The caller owns an initialized, bounded
+    /// CPU map/zip and filter. The caller owns an initialized, bounded
     /// arena for this invocation. Each result gets a private header and
     /// its own range, even when empty. Nested machine calls share state.
     fn array_allocate(
@@ -248,7 +461,9 @@ impl Emitter<'_> {
         depth: usize,
     ) -> Result<Value, String> {
         let (element, cb, inputs, n) = match (op, raw) {
-            (ArrayOp::Map(element), [cb, arr, n]) => (element, *cb, vec![*arr], *n),
+            (ArrayOp::Map(element) | ArrayOp::Filter(element), [cb, arr, n]) => {
+                (element, *cb, vec![*arr], *n)
+            }
             (ArrayOp::Zip, [cb, xs, ys, n]) => (Scalar::I32, *cb, vec![*xs, *ys], *n),
             _ => return Err("LLVM CPU allocating Array arity".into()),
         };
@@ -260,7 +475,10 @@ impl Emitter<'_> {
             .get(name)
             .ok_or("LLVM CPU allocating Array callback not selected")?;
         let sig = &self.defs[cb_id].sig;
-        if sig.args != vec![element; inputs.len()] || sig.result != element {
+        let filter = matches!(op, ArrayOp::Filter(_));
+        let direct = filter && self.direct_filter;
+        let cb_result = if filter { Scalar::Bool } else { element };
+        if sig.args != vec![element; inputs.len()] || sig.result != cb_result {
             return Err("LLVM CPU allocating Array callback signature mismatch".into());
         }
         let mut arrays = Vec::new();
@@ -306,56 +524,84 @@ impl Emitter<'_> {
         self.line(format!("store {}, ptr %state, align 8", err.typed()));
         self.branch(&join);
         self.start(alloc);
-        let ac = self.reg(Scalar::Ptr, "getelementptr i64, ptr %state, i64 3");
-        let base = self.reg(Scalar::Ptr, format!("load ptr, {}, align 8", ac.typed()));
-        let cp = self.reg(Scalar::Ptr, "getelementptr i64, ptr %state, i64 4");
-        let cap = self.reg(Scalar::I64, format!("load i64, {}, align 8", cp.typed()));
-        let up = self.reg(Scalar::Ptr, "getelementptr i64, ptr %state, i64 5");
-        let used = self.reg(Scalar::I64, format!("load i64, {}, align 8", up.typed()));
-        // limit is already bounded by the actual descriptor lengths. It
-        // is at most MAX_ARRAY; reserve one cell even for empty arrays.
-        let empty = self.reg(Scalar::Bool, format!("icmp eq i64 {}, 0", limit.text));
-        let count = self.reg(
-            Scalar::I64,
-            format!("select i1 {}, i64 1, i64 {}", empty.text, limit.text),
-        );
-        let reserve = self.reg(Scalar::I64, format!("add {}, 1", count.typed()));
-        let used_ok = self.op("icmp ule", &used, &cap, Scalar::Bool);
-        let remaining = self.op("sub", &cap, &used, Scalar::I64);
-        let fits = self.op("icmp ule", &reserve, &remaining, Scalar::Bool);
-        let available = self.op("and", &used_ok, &fits, Scalar::Bool);
-        self.cond(&available, &entry, &exhausted);
-        self.start(exhausted.clone());
-        self.line("store i64 3, ptr %state, align 8");
-        self.branch(&join);
-        self.start(entry.clone());
-        let header = self.reg(
-            Scalar::Ptr,
-            format!("getelementptr i32, {}, {}", base.typed(), used.typed()),
-        );
-        let narrow = self.reg(Scalar::I32, format!("trunc {} to i32", limit.typed()));
-        self.line(format!(
-            "store {}, {}, align 4",
-            narrow.typed(),
-            header.typed()
-        ));
-        let output = self.reg(
-            Scalar::Ptr,
-            format!("getelementptr i32, {}, i64 1", header.typed()),
-        );
-        let next_used = self.op("add", &used, &reserve, Scalar::I64);
-        self.line(format!(
-            "store {}, {}, align 8",
-            next_used.typed(),
-            up.typed()
-        ));
+        let (output, logical_header) = if direct {
+            // Selected owning entry compacts the same staged input; all
+            // reads still use original requested prefix, all writes use
+            // selected index <= current read index.
+            let output = data[0].clone();
+            self.branch(&entry);
+            self.start(entry.clone());
+            (output, None)
+        } else {
+            let ac = self.reg(Scalar::Ptr, "getelementptr i64, ptr %state, i64 3");
+            let base = self.reg(Scalar::Ptr, format!("load ptr, {}, align 8", ac.typed()));
+            let cp = self.reg(Scalar::Ptr, "getelementptr i64, ptr %state, i64 4");
+            let cap = self.reg(Scalar::I64, format!("load i64, {}, align 8", cp.typed()));
+            let up = self.reg(Scalar::Ptr, "getelementptr i64, ptr %state, i64 5");
+            let used = self.reg(Scalar::I64, format!("load i64, {}, align 8", up.typed()));
+            // The input count is at most MAX_ARRAY. Reserve two header
+            // cells (capacity and initialized logical length) plus at
+            // least one distinct result cell, even for empty arrays.
+            let empty = self.reg(Scalar::Bool, format!("icmp eq i64 {}, 0", limit.text));
+            let count = self.reg(
+                Scalar::I64,
+                format!("select i1 {}, i64 1, i64 {}", empty.text, limit.text),
+            );
+            let reserve = self.reg(Scalar::I64, format!("add {}, 2", count.typed()));
+            let used_ok = self.op("icmp ule", &used, &cap, Scalar::Bool);
+            let remaining = self.op("sub", &cap, &used, Scalar::I64);
+            let fits = self.op("icmp ule", &reserve, &remaining, Scalar::Bool);
+            let available = self.op("and", &used_ok, &fits, Scalar::Bool);
+            self.cond(&available, &entry, &exhausted);
+            self.start(exhausted.clone());
+            self.line("store i64 3, ptr %state, align 8");
+            self.branch(&join);
+            self.start(entry.clone());
+            let header = self.reg(
+                Scalar::Ptr,
+                format!("getelementptr i32, {}, {}", base.typed(), used.typed()),
+            );
+            let narrow = self.reg(Scalar::I32, format!("trunc {} to i32", limit.typed()));
+            self.line(format!(
+                "store {}, {}, align 4",
+                narrow.typed(),
+                header.typed()
+            ));
+            let logical = self.reg(
+                Scalar::Ptr,
+                format!("getelementptr i32, {}, i64 1", header.typed()),
+            );
+            self.line(format!("store i32 0, {}, align 4", logical.typed()));
+            let output = self.reg(
+                Scalar::Ptr,
+                format!("getelementptr i32, {}, i64 2", header.typed()),
+            );
+            let next_used = self.op("add", &used, &reserve, Scalar::I64);
+            self.line(format!(
+                "store {}, {}, align 8",
+                next_used.typed(),
+                up.typed()
+            ));
+            (output, Some(logical))
+        };
+        let dispatch = self.label_name();
+        let advance = self.label_name();
         self.branch(&test);
         self.start(test.clone());
-        let next = format!("%idx_next_{write}");
+        let next = format!("%idx_next_{advance}");
         let index = self.reg(
             Scalar::I64,
-            format!("phi i64 [ 0, %{entry} ], [ {next}, %{write} ]"),
+            format!("phi i64 [ 0, %{entry} ], [ {next}, %{advance} ]"),
         );
+        let selected_next = format!("%selected_next_{advance}");
+        let selected = if filter {
+            self.reg(
+                Scalar::I64,
+                format!("phi i64 [ 0, %{entry} ], [ {selected_next}, %{advance} ]"),
+            )
+        } else {
+            index.clone()
+        };
         let more = self.op("icmp ult", &index, &limit, Scalar::Bool);
         let now = self.reg(Scalar::I64, "load i64, ptr %state, align 8");
         let success = self.reg(Scalar::Bool, format!("icmp eq i64 {}, 0", now.text));
@@ -363,6 +609,7 @@ impl Emitter<'_> {
         self.cond(&more, &body, &end);
         self.start(body);
         let mut args = Vec::new();
+        let mut input = None;
         for ptr in data {
             let addr = self.reg(
                 Scalar::Ptr,
@@ -373,25 +620,30 @@ impl Emitter<'_> {
                     index.typed()
                 ),
             );
-            args.push(
-                self.reg(
-                    element,
-                    format!("load {}, {}, align 4", element.ir(), addr.typed()),
-                )
-                .typed(),
+            let item = self.reg(
+                element,
+                format!("load {}, {}, align 4", element.ir(), addr.typed()),
             );
+            args.push(item.typed());
+            input = Some(item);
         }
-        let mapped = self.reg(
-            element,
+        let result = self.reg(
+            cb_result,
             format!(
                 "call {} @aeon_fn_{cb_id}(ptr %state, {})",
-                element.ir(),
+                cb_result.ir(),
                 args.join(", ")
             ),
         );
         let now = self.reg(Scalar::I64, "load i64, ptr %state, align 8");
         let success = self.reg(Scalar::Bool, format!("icmp eq i64 {}, 0", now.text));
-        self.cond(&success, &write, &end);
+        self.cond(&success, &dispatch, &end);
+        self.start(dispatch);
+        if filter {
+            self.cond(&result, &write, &advance);
+        } else {
+            self.branch(&write);
+        }
         self.start(write);
         let addr = self.reg(
             Scalar::Ptr,
@@ -399,17 +651,41 @@ impl Emitter<'_> {
                 "getelementptr {}, {}, {}",
                 element.ir(),
                 output.typed(),
-                index.typed()
+                selected.typed()
             ),
         );
+        let stored = if filter {
+            input.ok_or("filter input missing")?
+        } else {
+            result.clone()
+        };
         self.line(format!(
             "store {}, {}, align 4",
-            mapped.typed(),
+            stored.typed(),
             addr.typed()
         ));
+        self.branch(&advance);
+        self.start(advance);
+        if filter {
+            let keep = self.reg(Scalar::I64, format!("zext {} to i64", result.typed()));
+            self.line(format!(
+                "{selected_next} = add {}, {}",
+                selected.typed(),
+                keep.text
+            ));
+        }
         self.line(format!("{next} = add {}, 1", index.typed()));
         self.branch(&test);
         self.start(end.clone());
+        let logical = if filter { selected } else { limit };
+        if let Some(header) = logical_header {
+            let narrow = self.reg(Scalar::I32, format!("trunc {} to i32", logical.typed()));
+            self.line(format!(
+                "store {}, {}, align 4",
+                narrow.typed(),
+                header.typed()
+            ));
+        }
         let descriptor = self.reg(
             array_type,
             format!(
@@ -419,11 +695,22 @@ impl Emitter<'_> {
         );
         let descriptor = self.reg(
             array_type,
-            format!("insertvalue {}, {}, 1", descriptor.typed(), limit.typed()),
+            format!("insertvalue {}, {}, 1", descriptor.typed(), logical.typed()),
         );
         self.branch(&join);
         self.start(join);
-        Ok(self.reg(array_type, format!("phi {{ ptr, i64 }} [ zeroinitializer, %{invalid} ], [ zeroinitializer, %{exhausted} ], [ {}, %{end} ]", descriptor.text)))
+        let exhausted_phi = if direct {
+            String::new()
+        } else {
+            format!(", [ zeroinitializer, %{exhausted} ]")
+        };
+        Ok(self.reg(
+            array_type,
+            format!(
+                "phi {{ ptr, i64 }} [ zeroinitializer, %{invalid} ]{exhausted_phi}, [ {}, %{end} ]",
+                descriptor.text
+            ),
+        ))
     }
 
     /// Real machine-code loops, with only statically selected scalar
@@ -713,12 +1000,13 @@ fn arena_result(
     let arena = arena.get(..used).ok_or_else(bad)?;
     let mut i = 0;
     while i < arena.len() {
-        let n = arena[i] as usize;
-        if n > MAX_ARRAY {
+        let capacity = arena[i] as usize;
+        let n = *arena.get(i + 1).ok_or_else(bad)? as usize;
+        if capacity > MAX_ARRAY || n > capacity {
             return Err(bad());
         }
-        let start = i + 1;
-        let next = start.checked_add(n.max(1)).ok_or_else(bad)?;
+        let start = i + 2;
+        let next = start.checked_add(capacity.max(1)).ok_or_else(bad)?;
         if next > arena.len() {
             return Err(bad());
         }
@@ -789,6 +1077,7 @@ mod tests {
         Some(CpuProgram {
             engine,
             signatures: defs.iter().map(|d| d.sig.clone()).collect(),
+            filters: defs.iter().map(|d| FilterEntry::select(d, ops)).collect(),
             names: defs.into_iter().map(|d| d.name).collect(),
             ir,
         })
@@ -1144,34 +1433,252 @@ mod tests {
         // arena, without a huge test allocation or an unsafe source call.
         let mut staged = Buffer::stage(&xs, Scalar::I32).unwrap();
         let [ptr, len] = staged.slots();
-        let mut arena = [0u32; 7];
+        let mut arena = [0u32; 9];
         // SAFETY: staged live buffer and exclusive arena remain valid
-        // for the complete invocation. Two 3-element maps need 8 slots.
+        // for the complete invocation. Two 3-element maps need 10 slots.
         let (status, _) = unsafe { program.engine.call(4, &[ptr, len, 3], &mut arena) }.unwrap();
         assert_eq!(status, 3);
         assert_eq!(staged.copy(3).map(|v| values(&v)).unwrap(), [1, 0, 3]);
-        let mut arena = [0u32; 8];
+        let mut arena = [0u32; 10];
         // SAFETY: same staging contract; this arena fits exactly.
         let (status, out) = unsafe { program.engine.call(4, &[ptr, len, 3], &mut arena) }.unwrap();
         assert_eq!(status, 0);
-        assert_eq!(out[2], 8);
+        assert_eq!(out[2], 10);
         assert_eq!(arena_result(&arena, out[0], 3, out[2]).unwrap(), &[3, 2, 5]);
     }
 
     #[test]
+    fn actual_filter_selected_owner_prefix_and_nested_allocation() {
+        let arr = Name::new("arr", 1);
+        let n = Name::new("n", 2);
+        let extent = Name::new("extent", 3);
+        let x = Name::new("x", 4);
+        let filter = Name::new("filter", 5);
+        let ops = HashMap::from([(filter.clone(), ArrayOp::Filter(Scalar::I32))]);
+        let positive = def(
+            "positive",
+            6,
+            vec![x.clone()],
+            vec![Scalar::I32],
+            Scalar::Bool,
+            app(&Name::new(">", 0), vec![var(&x), int(0)]),
+        );
+        let bad = def(
+            "bad",
+            7,
+            vec![x.clone()],
+            vec![Scalar::I32],
+            Scalar::Bool,
+            app(
+                &Name::new(">", 0),
+                vec![app(&Name::new("/", 0), vec![int(10), var(&x)]), int(0)],
+            ),
+        );
+        let direct = def(
+            "direct",
+            8,
+            vec![arr.clone(), n.clone()],
+            vec![Scalar::ArrayI32, Scalar::I32],
+            Scalar::ArrayI32,
+            app(&filter, vec![var(&positive.name), var(&arr), var(&n)]),
+        );
+        let nested = def(
+            "nested",
+            9,
+            vec![arr.clone(), n.clone(), extent.clone()],
+            vec![Scalar::ArrayI32, Scalar::I32, Scalar::I32],
+            Scalar::ArrayI32,
+            app(&direct.name, vec![var(&arr), var(&n)]),
+        );
+        let literal = def(
+            "literal",
+            10,
+            vec![arr.clone()],
+            vec![Scalar::ArrayI32],
+            Scalar::ArrayI32,
+            app(&filter, vec![var(&positive.name), var(&arr), int(3)]),
+        );
+        let failing = def(
+            "failing",
+            11,
+            vec![arr.clone(), n.clone()],
+            vec![Scalar::ArrayI32, Scalar::I32],
+            Scalar::ArrayI32,
+            app(&filter, vec![var(&bad.name), var(&arr), var(&n)]),
+        );
+        let Some(program) = machine(vec![positive, bad, direct, nested, literal, failing], &ops)
+        else {
+            return;
+        };
+        assert!(program.filters[2].is_some());
+        assert!(program.filters[3].is_none());
+        assert!(program.filters[4].is_some());
+        let xs = array(&[5, -2, 3, 7]);
+        let result = program.invoke(2, &[xs.clone(), host_int(3)]).unwrap();
+        assert!(Rc::ptr_eq(&xs, &result));
+        assert_eq!(values(&xs), [5, 3]);
+        for (initial, expected) in [
+            (&[1, 2][..], &[1, 2][..]),
+            (&[-1, -2][..], &[][..]),
+            (&[][..], &[][..]),
+        ] {
+            let input = array(initial);
+            let result = program
+                .invoke(2, &[input.clone(), host_int(initial.len() as i64)])
+                .unwrap();
+            assert!(Rc::ptr_eq(&input, &result));
+            assert_eq!(values(&result), expected);
+        }
+        let xs = array(&[5, -2, 3, 7]);
+        let result = program.invoke(4, std::slice::from_ref(&xs)).unwrap();
+        assert!(Rc::ptr_eq(&xs, &result));
+        assert_eq!(values(&xs), [5, 3]);
+        let input = array(&[-1, 2, 3, -4]);
+        let result = program
+            .invoke(3, &[input.clone(), host_int(4), host_int(2)])
+            .unwrap();
+        assert!(!Rc::ptr_eq(&input, &result));
+        assert_eq!(values(&input), [-1, 2, 3, -4]);
+        assert_eq!(values(&result), [2, 3]);
+        assert!(matches!(
+            program.invoke(3, &[input.clone(), host_int(4), host_int(3)]),
+            Err(RuntimeError::Index)
+        ));
+        for n in [
+            host_int(-1),
+            host_int(5),
+            host_int(4294967296),
+            Rc::new(RuntimeValue::Bool(true)),
+        ] {
+            assert_eq!(
+                program.invoke(2, &[input.clone(), n]).unwrap_err(),
+                RuntimeError::FilterLength
+            );
+        }
+        assert_eq!(values(&input), [-1, 2, 3, -4]);
+        let failure = array(&[2, 0, 3]);
+        assert_eq!(
+            program
+                .invoke(5, &[failure.clone(), host_int(3)])
+                .unwrap_err(),
+            RuntimeError::ZeroDivision
+        );
+        assert_eq!(values(&failure), [2, 0, 3]);
+        // A selected filter must publish neither an unowned/other input
+        // pointer nor a count above requested prefix, even if capacity fits.
+        let launch = &program.filters[2].as_ref().unwrap().launch;
+        let sig = &program.signatures[2];
+        let args = [input.clone(), host_int(3)];
+        let mut staged = Buffer::stage(&input, Scalar::I32).unwrap();
+        let [ptr, _] = staged.slots();
+        for out in [[ptr, 4, 0], [ptr + 4, 2, 0], [0, 2, 0]] {
+            assert!(matches!(
+                launch.finish(out, 3, sig, &args, std::slice::from_ref(&staged)),
+                Err(RuntimeError::BackendRuntime(_))
+            ));
+        }
+        assert_eq!(values(&input), [-1, 2, 3, -4]);
+    }
+
+    #[test]
+    fn actual_filter_host_branch_selects_only_taken_stage() {
+        let arr = Name::new("arr", 1);
+        let n = Name::new("n", 2);
+        let extent = Name::new("extent", 3);
+        let b = Name::new("b", 4);
+        let x = Name::new("x", 5);
+        let filter = Name::new("filter", 6);
+        let ops = HashMap::from([(filter.clone(), ArrayOp::Filter(Scalar::I32))]);
+        let pred = def(
+            "positive",
+            7,
+            vec![x.clone()],
+            vec![Scalar::I32],
+            Scalar::Bool,
+            app(&Name::new(">", 0), vec![var(&x), int(0)]),
+        );
+        let filtered = app(&filter, vec![var(&pred.name), var(&arr), var(&n)]);
+        let branch = |name, id, then, otherwise| {
+            def(
+                name,
+                id,
+                vec![arr.clone(), n.clone(), extent.clone(), b.clone()],
+                vec![Scalar::ArrayI32, Scalar::I32, Scalar::I32, Scalar::Bool],
+                Scalar::ArrayI32,
+                Term::new(
+                    TermNode::If {
+                        cond: var(&b),
+                        then,
+                        otherwise,
+                    },
+                    default_location(),
+                ),
+            )
+        };
+        let forward = branch("forward", 8, filtered.clone(), var(&arr));
+        let reverse = branch("reverse", 9, var(&arr), filtered);
+        let Some(program) = machine(vec![pred, forward, reverse], &ops) else {
+            return;
+        };
+        let input = array(&[-1, 2, 3, -4]);
+        let call = |i, n, flag| {
+            program.invoke(
+                i,
+                &[
+                    input.clone(),
+                    host_int(n),
+                    host_int(1),
+                    Rc::new(RuntimeValue::Bool(flag)),
+                ],
+            )
+        };
+        // A bad filter count on an untaken branch must not be validated.
+        let unchanged = call(1, -1, false).unwrap();
+        assert!(Rc::ptr_eq(&input, &unchanged));
+        assert_eq!(values(&input), [-1, 2, 3, -4]);
+        assert_eq!(program.calls(), 0);
+        let unchanged = call(2, -1, true).unwrap();
+        assert!(Rc::ptr_eq(&input, &unchanged));
+        assert_eq!(program.calls(), 0);
+        // Unrelated last host Int=1 does not truncate selected count=2.
+        let result = call(1, 4, true).unwrap();
+        assert!(Rc::ptr_eq(&input, &result));
+        assert_eq!(values(&input), [2, 3]);
+        assert_eq!(program.calls(), 1);
+        let result = call(2, 2, false).unwrap();
+        assert!(Rc::ptr_eq(&input, &result));
+        assert_eq!(values(&input), [2, 3]);
+        assert_eq!(program.calls(), 2);
+    }
+
+    #[test]
     fn arena_result_is_exact_owned_start_not_arbitrary_pointer() {
-        let arena = [0u32, 0, 3, 11, 12, 13];
-        let first = arena[1..].as_ptr() as usize as u64;
-        let second = arena[3..].as_ptr() as usize as u64;
+        let arena = [0u32, 0, 0, 3, 3, 11, 12, 13];
+        let first = arena[2..].as_ptr() as usize as u64;
+        let second = arena[5..].as_ptr() as usize as u64;
         assert_ne!(first, second);
-        assert!(arena_result(&arena, first, 0, 6).unwrap().is_empty());
-        assert_eq!(arena_result(&arena, second, 3, 6).unwrap(), &[11, 12, 13]);
+        assert!(arena_result(&arena, first, 0, 8).unwrap().is_empty());
+        assert_eq!(arena_result(&arena, second, 3, 8).unwrap(), &[11, 12, 13]);
+        // Filter reserves capacity but initializes only selected values.
+        // Walk the next header by capacity, never by selected count.
+        let filtered_then_map = [4u32, 2, 5, 3, 0, 0, 2, 2, 6, 4];
+        let filtered = filtered_then_map[2..].as_ptr() as usize as u64;
+        let mapped = filtered_then_map[8..].as_ptr() as usize as u64;
+        assert_eq!(
+            arena_result(&filtered_then_map, filtered, 2, 10).unwrap(),
+            &[5, 3]
+        );
+        assert_eq!(
+            arena_result(&filtered_then_map, mapped, 2, 10).unwrap(),
+            &[6, 4]
+        );
+        assert!(arena_result(&filtered_then_map, filtered, 4, 10).is_err());
         for (addr, len, used) in [
-            (0, 3, 6),
-            (second + 4, 2, 6),
-            (second, 2, 6),
-            (second, 3, 5),
+            (0, 3, 8),
+            (second + 4, 2, 8),
+            (second, 2, 8),
             (second, 3, 7),
+            (second, 3, 9),
         ] {
             assert!(arena_result(&arena, addr, len, used).is_err());
         }
