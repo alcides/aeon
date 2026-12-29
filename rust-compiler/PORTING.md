@@ -3712,3 +3712,65 @@ generator checks and precommit pass. Actual LLVM 19.1.7 vs source 22.1.0.
 Next: conditional host schedules with taken-only steps, then selected
 helper/function binding normalization, scalar-result/Unit composition,
 additional collectives and backends, synthesis and public LSP/CLI.
+
+## Checkpoint 54 — conditional host schedules and isolated branch slots
+
+- **Source correspondence:** `aeon/llvm/array_plan.py` normalizes
+  branches, then lowers their conditions and separate step lists; the
+  runtime executes only the selected branch and resolves its result.
+  Native normalization now accepts array-result conditionals with
+  equal concrete NDArray element type/rank and branch-local single-use
+  array aliases. Outer array binding substitution across branches is
+  deliberately rejected: source occurrence counting spans both arms,
+  and an eager retained binding must not be duplicated or moved.
+- **Host schedule representation:** private machine entries are
+  allocated deterministically, with bounded nested Launch/Branch steps
+  and globally unique fixed output slots. Each arm gets its own lexical
+  stage scope. Values are optional until a step actually executes;
+  branching resolves only the selected join slot and retains the
+  original Rc owner. Literal and Bool parameter conditions require
+  no launch; a computed scalar condition is an actual typed native
+  LLVM stage. A zero-launch identity arm is valid. An untaken arm
+  never allocates its runtime destination or alters its owner.
+  Existing scalar LLVM conditionals and direct array entry ABIs remain
+  unchanged. Noncollective array conditionals and unsupported array
+  captures in scalar conditions are not silently treated as collectives.
+- **Characterization:** 32 additional independently checked programs
+  compare actual machine calls and results: both outcomes of map/scan
+  branches; identity versus fused map inside a following scan; ranks
+  1–3 and zero extents; nested condition with computed Bool, taken-only
+  scalar condition evaluation; fresh axis-reduced shape and type-changing
+  Int-to-Bool destinations. Raw Python and native LLVM witnesses check
+  zero-launch identity, one- versus two-launch computed/literal nested
+  conditions, two-launch fused map/scan in selected arm, owner/version,
+  invalid selected axis with no downstream invocation, and skipping
+  invalid unselected axis while publishing the selected arm.
+  Installed CLI adds conditional fused and skipped-arm programs.
+- **Boundaries:** only supported array-result collectives with inline
+  callbacks and checked concrete types; no shared outer array alias
+  across conditional arms, arbitrary scalar-result conditionals with
+  collectives, function binding inlining, shared scalar lets, scalar
+  reduction composition or Unit/discard here. GPU, synthesis and full
+  public LSP/CLI parity remain unclaimed. Python production unchanged.
+
+Prior exact CI: checkpoint 53 Rust workflow 52623993257 and Docs
+52623993107 passed. Python application 52623993156 full-suite job
+162845355069: 32 failed/7,550 passed/303 skipped (31 pre-existing cvc5
+API incompatibilities and one removed scikit-learn classifier).
+Optional RL_MCTS job 162845355099: one cvc5 failure/42 passed. No
+Python production changes are included.
+
+Final validation: **66,847 independent requests, zero mismatches**
+(66,815 prior full corpus plus 32 actual checked-source conditional
+CPU cases). All 250 PATH-absent checked NDArray machine comparisons
+passed, and independent raw branch/owner/version/launch witnesses
+passed. 250 Rust tests with LLVM required; 43 focused original Python
+CPU pipeline tests (54 deselected, six warnings). Installed CLI 50
+exact source comparisons and 50 native-only successes, one contract,
+three each unsupported/resource/library guard controls. All-target/
+all-feature build, fmt, Clippy -D warnings, three generator checks
+and precommit pass. Actual LLVM 19.1.7 vs source 22.1.0.
+Next: exact selected collective helper and function-binding inlining
+with recursive pipeline rejection, shared scalar lets, scalar-result
+reduction composition/Unit/discard, more providers/backends, synthesis
+and public LSP/CLI.

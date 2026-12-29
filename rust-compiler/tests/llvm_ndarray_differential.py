@@ -75,6 +75,7 @@ def corpus():
     yield from fusion_corpus()
     yield from schedule_corpus()
     yield from normalized_schedule_corpus()
+    yield from conditional_schedule_corpus()
 
 
 def row_corpus():
@@ -389,3 +390,34 @@ def normalized_schedule_corpus():
         pre
         + "@llvm\ndef normalized(1 a:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4})(1 b:{r:(NDArray Int Rank1)|r.ndim=1 && r.dimension_size 0=4}):(NDArray Int Rank1):=let 1 left:=NDArray.scan a (fun x => fun y => x+y) 1 in let 1 right:=NDArray.scan b (fun x => fun y => x+y) 1 in NDArray.zipWith right left (fun x => fun y => x-y); def main(u:Int):(Array Int):=to_array (normalized (full1 4 2) (full1 4 3));"
     )
+
+
+def conditional_schedule_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for dims in [(4,), (2, 3), (2, 1, 3), (0,), (5, 0), (0, 7, 2)]:
+        rank = len(dims)
+        ty = f"(NDArray Int Rank{rank})"
+        create = f"(full{rank} {' '.join(map(str, dims))} 7)"
+        for gate in ["true", "false"]:
+            for body in [
+                "if gate then NDArray.map a (fun x => x+1) else NDArray.scan a (fun x => fun y => x-y) 7",
+                "NDArray.scan (if gate then let 1 b:=NDArray.map a (fun x => x+1) in NDArray.map b (fun x => x*2) else a) (fun x => fun y => x+y) 0",
+            ]:
+                yield request(
+                    pre
+                    + f"@llvm\ndef conditional(1 a:{ty})(gate:Bool):{ty}:={body}; def main(u:Int):(Array Int):=to_array (to_1d (conditional {create} {gate}));"
+                )
+    for gate, bias in [("true", 1), ("true", 0), ("false", 1), ("false", 0)]:
+        yield request(
+            pre
+            + f"@llvm\ndef conditional(1 a:(NDArray Int Rank1))(gate:Bool)(bias:Int):(NDArray Int Rank1):=NDArray.map (if gate then (if bias>0 then NDArray.scan a (fun x => fun y => x+y) 1 else a) else NDArray.map a (fun x => x-1)) (fun x => x+10); def main(u:Int):(Array Int):=to_array (conditional (from_array #[1,2,3,4]) {gate} {bias});"
+        )
+    for gate in ["true", "false"]:
+        yield request(
+            pre
+            + f"@llvm\ndef conditional(1 a:{{r:(NDArray Int Rank2)|r.ndim=2}})(gate:Bool):(NDArray Int Rank2):=NDArray.scan (if gate then NDArray.reduce_axis a 1 (fun x => fun y => x+y) 1 else NDArray.map a (fun x => x*2)) (fun x => fun y => x+y) 0; def main(u:Int):(Array Int):=to_array (to_1d (conditional (from_1d2 (from_array #[1,2,3,4,5,6]) 2 3) {gate}));"
+        )
+        yield request(
+            pre
+            + f"@llvm\ndef conditional(1 a:(NDArray Int Rank1))(gate:Bool):(NDArray Bool Rank1):=if gate then NDArray.map a (fun x => x>2) else NDArray.map (NDArray.map a (fun x => x>2)) (fun x => !x); def main(u:Int):(Array Bool):=to_array (conditional (from_array #[1,2,3,4]) {gate});"
+        )

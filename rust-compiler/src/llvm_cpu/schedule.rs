@@ -1,15 +1,46 @@
-//! Bounded straight-line host schedules for checked NDArray collectives.
+//! Bounded conditional host schedules for checked NDArray collectives.
 //! The stage ABI is private; only the selected definition's original
 //! signature is visible to the evaluator.
 use super::{ndarrays::Op, *};
 
 const MAX_STAGES: usize = 64;
 const MAX_MACHINE_ENTRIES: usize = 256;
+const MAX_BRANCHES: usize = 64;
 
 #[derive(Clone, Debug)]
-pub(super) struct Step {
-    pub(super) entry: usize,
-    pub(super) inputs: Vec<usize>,
+pub(super) enum Condition {
+    Literal(bool),
+    Slot(usize),
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Step {
+    Launch {
+        entry: usize,
+        inputs: Vec<usize>,
+        output: usize,
+    },
+    Branch {
+        condition: Condition,
+        yes: Vec<Step>,
+        no: Vec<Step>,
+        yes_result: usize,
+        no_result: usize,
+        output: usize,
+    },
+}
+impl Step {
+    fn resolve_entries(&mut self, entries: &[usize]) -> Option<()> {
+        match self {
+            Self::Launch { entry, .. } => *entry = *entries.get(*entry)?,
+            Self::Branch { yes, no, .. } => {
+                for step in yes.iter_mut().chain(no) {
+                    step.resolve_entries(entries)?;
+                }
+            }
+        }
+        Some(())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -17,11 +48,7 @@ pub(super) struct Schedule {
     pub(super) signature: Signature,
     pub(super) steps: Vec<Step>,
     pub(super) result: usize,
-}
-
-struct Pending {
-    definition: Definition,
-    inputs: Vec<usize>,
+    pub(super) slots: usize,
 }
 
 #[derive(Clone)]
@@ -230,6 +257,35 @@ impl Normalizer<'_> {
                     ty: param.ty,
                 });
             }
+            TermNode::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                // Source counts occurrences across both arms. Never
+                // substitute a shared outer array binding into a branch
+                // before its evaluation order has been characterized.
+                if !self.aliases.is_empty() {
+                    return None;
+                }
+                let cond = self.scalar_term(cond)?;
+                let yes = self.normalize(then, depth + 1)?;
+                let no = self.normalize(otherwise, depth + 1)?;
+                if yes.ty != no.ty {
+                    return None;
+                }
+                return Some(ArrayExpr {
+                    ty: yes.ty,
+                    term: Term::new(
+                        TermNode::If {
+                            cond,
+                            then: yes.term,
+                            otherwise: no.term,
+                        },
+                        t.loc.clone(),
+                    ),
+                });
+            }
             TermNode::Let {
                 var_name,
                 var_value,
@@ -332,8 +388,10 @@ impl Normalizer<'_> {
 struct Builder<'a> {
     ops: &'a HashMap<Name, arrays::ArrayOp>,
     scope: HashMap<Name, Ref>,
-    stages: Vec<Pending>,
-    params: usize,
+    stages: Vec<Definition>,
+    steps: Vec<Step>,
+    slots: usize,
+    branches: usize,
     public_index: usize,
     budget: usize,
 }
@@ -381,12 +439,15 @@ impl Builder<'_> {
         }
         let reference = Ref {
             name,
-            slot: self.params + n,
+            slot: self.slots,
             ty: result,
         };
-        self.stages.push(Pending {
-            definition,
+        self.slots += 1;
+        self.stages.push(definition);
+        self.steps.push(Step::Launch {
+            entry: n,
             inputs: refs.into_iter().map(|r| r.slot).collect(),
+            output: reference.slot,
         });
         self.scope.insert(reference.name.clone(), reference.clone());
         Some(reference)
@@ -417,11 +478,74 @@ impl Builder<'_> {
         if depth > MAX_DEPTH {
             return None;
         }
-        if let TermNode::Var { name } = &*peel(t).ok()?.node {
-            return self.scope.get(name).cloned();
+        match &*peel(t).ok()?.node {
+            TermNode::Var { name } => return self.scope.get(name).cloned(),
+            TermNode::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                return self.branch(cond, then, otherwise, depth + 1);
+            }
+            _ => (),
         }
         let (body, result, op) = self.stage_body(t, depth + 1)?;
         self.allocate(body, result, Some(op))
+    }
+
+    /// Compile both static arms, but represent them as isolated host
+    /// step lists. Slots are allocated globally and never reused; a
+    /// branch-local stage cannot be resolved from its sibling.
+    fn branch(&mut self, cond: &Term, then: &Term, otherwise: &Term, depth: usize) -> Option<Ref> {
+        if self.branches >= MAX_BRANCHES || depth > MAX_DEPTH {
+            return None;
+        }
+        self.branches += 1;
+        let operand = self.scalar_operand(cond, Scalar::Bool)?;
+        let condition = match &*peel(&operand).ok()?.node {
+            TermNode::Literal {
+                literal: CoreValue::Bool(b),
+                ..
+            } => Condition::Literal(*b),
+            TermNode::Var { name } => Condition::Slot(self.scope.get(name)?.slot),
+            _ => return None,
+        };
+        let parent_steps = std::mem::take(&mut self.steps);
+        let parent_scope = self.scope.clone();
+        let before = self.stages.len();
+        let yes_result = self.lower(then, depth + 1)?;
+        let yes = std::mem::take(&mut self.steps);
+        self.scope = parent_scope.clone();
+        let no_result = self.lower(otherwise, depth + 1)?;
+        let no = std::mem::replace(&mut self.steps, parent_steps);
+        self.scope = parent_scope;
+        // A noncollective array-valued conditional follows a different
+        // source machine path. Require a collective in at least one arm.
+        if self.stages.len() == before
+            || yes_result.ty != no_result.ty
+            || !matches!(yes_result.ty, Scalar::NDArray(..))
+        {
+            return None;
+        }
+        let reference = Ref {
+            name: Name::new(
+                &format!("$aeon_join_{}_{slot}", self.public_index, slot = self.slots),
+                -2,
+            ),
+            slot: self.slots,
+            ty: yes_result.ty,
+        };
+        self.slots += 1;
+        self.steps.push(Step::Branch {
+            condition,
+            yes,
+            no,
+            yes_result: yes_result.slot,
+            no_result: no_result.slot,
+            output: reference.slot,
+        });
+        self.scope.insert(reference.name.clone(), reference.clone());
+        Some(reference)
     }
 
     /// Build one actual machine stage. Follow only inline map-after-map
@@ -546,7 +670,9 @@ pub(super) fn expand(
                 })
                 .collect(),
             stages: vec![],
-            params: d.params.len(),
+            steps: vec![],
+            slots: d.params.len(),
+            branches: 0,
             public_index: index,
             budget: MAX_NODES,
         };
@@ -565,27 +691,32 @@ pub(super) fn expand(
         let Some(result) = builder.lower(&normalized.term, 0) else {
             continue;
         };
-        if result.ty != d.sig.result || builder.stages.len() < 2 {
+        if result.ty != d.sig.result
+            || builder.stages.is_empty()
+            || (builder.stages.len() < 2 && builder.branches == 0)
+        {
             continue;
         }
         if out.definitions.len() + builder.stages.len() - 1 > MAX_MACHINE_ENTRIES {
             return Err("LLVM CPU private stage limit".into());
         }
-        let mut steps = vec![];
-        for (i, p) in builder.stages.into_iter().enumerate() {
+        let mut entries = vec![];
+        for (i, definition) in builder.stages.into_iter().enumerate() {
             let entry = if i == 0 {
-                out.definitions[index] = p.definition;
+                out.definitions[index] = definition;
                 index
             } else {
                 let n = out.definitions.len();
-                out.definitions.push(p.definition);
+                out.definitions.push(definition);
                 n
             };
             out.private.insert(entry);
-            steps.push(Step {
-                entry,
-                inputs: p.inputs,
-            });
+            entries.push(entry);
+        }
+        let mut steps = builder.steps;
+        for step in &mut steps {
+            step.resolve_entries(&entries)
+                .ok_or("LLVM CPU invalid stage index")?;
         }
         out.schedules.insert(
             index,
@@ -593,6 +724,7 @@ pub(super) fn expand(
                 signature: d.sig.clone(),
                 steps,
                 result: result.slot,
+                slots: builder.slots,
             },
         );
     }
@@ -898,9 +1030,12 @@ mod tests {
         let expanded = expand(std::slice::from_ref(&d), &ops).unwrap();
         let steps = &expanded.schedules[&0].steps;
         assert_eq!(steps.len(), 3);
-        assert_eq!(steps[0].inputs, vec![1]);
-        assert_eq!(steps[1].inputs, vec![0]);
-        assert_eq!(steps[2].inputs, vec![2, 3]);
+        for (step, expected) in steps.iter().zip([vec![1], vec![0], vec![2, 3]]) {
+            let Step::Launch { inputs, .. } = step else {
+                panic!("expected launch")
+            };
+            assert_eq!(inputs, &expected);
+        }
         let program = match CpuProgram::compile(&[d], &ops) {
             Ok(p) => p,
             Err(e)
@@ -1041,6 +1176,245 @@ mod tests {
         assert_eq!(program.calls(), calls);
         assert_eq!(cells(&a), vec![2; 3]);
         assert_eq!(cells(&b), vec![3; 3]);
+    }
+
+    #[test]
+    fn conditional_schedule_runs_only_selected_arm_and_join() {
+        let map = Name::new("NDArray_map", 1);
+        let scan = Name::new("NDArray_scan", 2);
+        let axis = Name::new("NDArray_reduce_axis", 3);
+        let a = Name::new("a", 4);
+        let dim = Name::new("dim", 5);
+        let choose = Name::new("choose", 6);
+        let x = Name::new("x", 7);
+        let y = Name::new("y", 8);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 2);
+        let ops = HashMap::from([
+            (map.clone(), arrays::ArrayOp::ND(Op::Map)),
+            (scan.clone(), arrays::ArrayOp::ND(Op::Scan(false))),
+            (axis.clone(), arrays::ArrayOp::ND(Op::ReduceAxis)),
+        ]);
+        let plus = lambda(&x, lambda(&y, bin("+", var(&x), var(&y))));
+        let mapped = operation(
+            &map,
+            &["Int", "Int", "Rank2"],
+            vec![var(&a), lambda(&x, bin("+", var(&x), int(1)))],
+        );
+        let fused = operation(
+            &map,
+            &["Int", "Int", "Rank2"],
+            vec![mapped, lambda(&x, bin("*", var(&x), int(2)))],
+        );
+        let reduced = operation(
+            &axis,
+            &["Int", "Rank2"],
+            vec![var(&a), var(&dim), plus.clone(), int(1)],
+        );
+        let branch = term(TermNode::If {
+            cond: var(&choose),
+            then: fused,
+            otherwise: reduced,
+        });
+        let body = operation(&scan, &["Int", "Rank2"], vec![branch, plus, int(0)]);
+        let d = definition(
+            "conditional_pipeline",
+            20,
+            vec![(a, ty), (dim, Scalar::I32), (choose, Scalar::Bool)],
+            ty,
+            body,
+        );
+        let program = match CpuProgram::compile(&[d], &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("conditional schedule: {e}"),
+        };
+        let schedule = &program.schedules[&0];
+        assert_eq!(schedule.steps.len(), 2);
+        let Step::Branch {
+            yes,
+            no,
+            condition: Condition::Slot(2),
+            ..
+        } = &schedule.steps[0]
+        else {
+            panic!("expected conditional")
+        };
+        assert_eq!(yes.len(), 1);
+        assert_eq!(no.len(), 1);
+        let bool_value = |b| Rc::new(RuntimeValue::Bool(b));
+        let input = || {
+            let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                [1, 2, 3, 4, 5, 6].into_iter().map(value).collect(),
+            )));
+            let a = NDArray::from_host(host.clone(), vec![2, 3]).unwrap();
+            (a, host)
+        };
+        let (a, host) = input();
+        let calls = program.calls();
+        let result = program
+            .invoke(0, &[a.clone(), value(99), bool_value(true)])
+            .unwrap();
+        assert!(Rc::ptr_eq(&a, &result));
+        assert_eq!(program.calls(), calls + 2);
+        assert_eq!(cells(&a), vec![4, 10, 18, 28, 40, 54]);
+        let RuntimeValue::ManagedArray(host) = &*host else {
+            panic!()
+        };
+        assert_eq!(host.version(), 2);
+        let (a, _) = input();
+        let calls = program.calls();
+        assert_eq!(
+            program
+                .invoke(0, &[a.clone(), value(99), bool_value(false)])
+                .unwrap_err(),
+            RuntimeError::Index
+        );
+        assert_eq!(program.calls(), calls);
+        assert_eq!(cells(&a), vec![1, 2, 3, 4, 5, 6]);
+        let calls = program.calls();
+        let result = program
+            .invoke(0, &[a.clone(), value(1), bool_value(false)])
+            .unwrap();
+        assert!(!Rc::ptr_eq(&a, &result));
+        assert_eq!(program.calls(), calls + 2);
+        assert_eq!(cells(&a), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(cells(&result), vec![7, 23]);
+        let RuntimeValue::NDArray(r) = &*result else {
+            panic!()
+        };
+        assert_eq!(r.machine_shape().unwrap(), vec![2, 1]);
+    }
+
+    #[test]
+    fn branch_literal_and_computed_condition_with_identity_arm() {
+        let map = Name::new("NDArray_map", 1);
+        let a = Name::new("a", 2);
+        let choose = Name::new("choose", 3);
+        let x = Name::new("x", 4);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let ops = HashMap::from([(map.clone(), arrays::ArrayOp::ND(Op::Map))]);
+        let mapped = operation(
+            &map,
+            &["Int", "Int", "Rank1"],
+            vec![var(&a), lambda(&x, bin("+", var(&x), int(10)))],
+        );
+        let body = term(TermNode::If {
+            cond: bin(">", var(&choose), int(0)),
+            then: term(TermNode::If {
+                cond: term(TermNode::Literal {
+                    literal: CoreValue::Bool(true),
+                    ty: Type::builtin("Bool"),
+                }),
+                then: mapped,
+                otherwise: var(&a),
+            }),
+            otherwise: var(&a),
+        });
+        let d = definition(
+            "nested_condition",
+            10,
+            vec![(a, ty), (choose, Scalar::I32)],
+            ty,
+            body,
+        );
+        let program = match CpuProgram::compile(&[d], &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("nested conditional schedule: {e}"),
+        };
+        let a = NDArray::from_host(
+            Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(vec![
+                value(2);
+                3
+            ]))),
+            vec![3],
+        )
+        .unwrap();
+        let calls = program.calls();
+        assert!(Rc::ptr_eq(
+            &a,
+            &program.invoke(0, &[a.clone(), value(0)]).unwrap()
+        ));
+        assert_eq!(program.calls(), calls + 1);
+        assert_eq!(cells(&a), vec![2; 3]);
+        let calls = program.calls();
+        assert!(Rc::ptr_eq(
+            &a,
+            &program.invoke(0, &[a.clone(), value(1)]).unwrap()
+        ));
+        assert_eq!(program.calls(), calls + 2);
+        assert_eq!(cells(&a), vec![12; 3]);
+    }
+
+    #[test]
+    fn identity_arm_of_single_collective_has_zero_launches() {
+        let map = Name::new("NDArray_map", 1);
+        let a = Name::new("a", 2);
+        let choose = Name::new("choose", 3);
+        let x = Name::new("x", 4);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let ops = HashMap::from([(map.clone(), arrays::ArrayOp::ND(Op::Map))]);
+        let body = term(TermNode::If {
+            cond: var(&choose),
+            then: operation(
+                &map,
+                &["Int", "Int", "Rank1"],
+                vec![var(&a), lambda(&x, bin("+", var(&x), int(10)))],
+            ),
+            otherwise: var(&a),
+        });
+        let d = definition(
+            "identity_arm",
+            10,
+            vec![(a, ty), (choose, Scalar::Bool)],
+            ty,
+            body,
+        );
+        let program = match CpuProgram::compile(&[d], &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("single collective conditional schedule: {e}"),
+        };
+        let a = NDArray::from_host(
+            Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(vec![
+                value(2);
+                3
+            ]))),
+            vec![3],
+        )
+        .unwrap();
+        let calls = program.calls();
+        assert!(Rc::ptr_eq(
+            &a,
+            &program
+                .invoke(0, &[a.clone(), Rc::new(RuntimeValue::Bool(false))])
+                .unwrap()
+        ));
+        assert_eq!(program.calls(), calls);
+        assert_eq!(cells(&a), vec![2; 3]);
+        assert!(Rc::ptr_eq(
+            &a,
+            &program
+                .invoke(0, &[a.clone(), Rc::new(RuntimeValue::Bool(true))])
+                .unwrap()
+        ));
+        assert_eq!(program.calls(), calls + 1);
+        assert_eq!(cells(&a), vec![12; 3]);
     }
 
     #[test]

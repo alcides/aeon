@@ -324,6 +324,56 @@ def reference_elementwise_owner_witness():
         assert calls == before and list(a.data) == [2] * 3 and list(b.data) == [3] * 3
     else:
         raise AssertionError("Invalid first dependency axis accepted")
+    # Native branch plans compile both arms but launch only the taken one.
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun dim => fun choose => NDArray_scan "
+        "(if choose then NDArray_map (NDArray_map a (fun x => x+1)) (fun x => x*2) "
+        "else NDArray_reduce_axis a dim (fun x => fun y => x+y) 1) (fun x => fun y => x+y) 0",
+        [two, LLVMInt, LLVMBool],
+        two,
+    )
+    from aeon.llvm.array_plan import Branch
+
+    assert len(plan.steps) == 2 and isinstance(plan.steps[0], Branch)
+    assert len(plan.steps[0].yes) == len(plan.steps[0].no) == 1
+    a = NDArray(ManagedArray([1, 2, 3, 4, 5, 6]), (2, 3))
+    before, version = calls, a._storage.version
+    assert run(a, 99, True) is a and calls == before + 2
+    assert list(a.data) == [4, 10, 18, 28, 40, 54] and a._storage.version - version == 2
+    a = NDArray(ManagedArray([1, 2, 3, 4, 5, 6]), (2, 3))
+    before = calls
+    try:
+        run(a, 99, False)
+    except IndexError:
+        assert calls == before and list(a.data) == [1, 2, 3, 4, 5, 6]
+    else:
+        raise AssertionError("Invalid selected branch axis accepted")
+    before = calls
+    result = run(a, 1, False)
+    assert result is not a and result.shape == (2, 1) and list(result.data) == [7, 23]
+    assert calls == before + 2 and list(a.data) == [1, 2, 3, 4, 5, 6]
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun choose => if choose > 0 then (if true then NDArray_map a (fun x => x+10) else a) else a",
+        [one, LLVMInt],
+        one,
+    )
+    a = NDArray(ManagedArray([2] * 3), (3,))
+    before = calls
+    assert run(a, 0) is a and calls == before + 1 and list(a.data) == [2] * 3
+    before = calls
+    assert run(a, 1) is a and calls == before + 2 and list(a.data) == [12] * 3
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun choose => if choose then NDArray_map a (fun x => x+10) else a",
+        [one, LLVMBool],
+        one,
+    )
+    a = NDArray(ManagedArray([2] * 3), (3,))
+    before = calls
+    assert run(a, False) is a and calls == before and list(a.data) == [2] * 3
+    assert run(a, True) is a and calls == before + 1 and list(a.data) == [12] * 3
     backend.executor.execute = execute
     # Inclusive and exclusive scans each reuse the original owner.
     for exclusive in (False, True):

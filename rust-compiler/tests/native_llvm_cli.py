@@ -293,6 +293,26 @@ def cases():
             "10\n",
         ),
         (
+            "ndarray-scheduled-conditional-fused",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef conditional(1 a:(NDArray Int Rank1))(gate:Bool):(NDArray Int Rank1):="
+            "NDArray.scan (if gate then let 1 b:=NDArray.map a (fun x => x+1) in "
+            "NDArray.map b (fun x => x*2) else a) (fun x => fun y => x+y) 0; "
+            "def main(u:Int):Unit:=let 1 a:=to_array (conditional (from_array #[1,2,3,4]) true) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "60\n",
+        ),
+        (
+            "ndarray-scheduled-conditional-skip",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef conditional(1 a:(NDArray Int Rank1))(gate:Bool)(bias:Int):(NDArray Int Rank1):="
+            "NDArray.map (if gate then (if bias>0 then NDArray.scan a (fun x => fun y => x+y) 1 else a) "
+            "else NDArray.map a (fun x => x-1)) (fun x => x+10); "
+            "def main(u:Int):Unit:=let 1 a:=to_array (conditional (from_array #[1,2,3,4]) false 1) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "46\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

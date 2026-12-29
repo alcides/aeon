@@ -1448,21 +1448,81 @@ impl CpuProgram {
             if args.len() != schedule.signature.args.len() {
                 return Err(RuntimeError::TypeError);
             }
-            let mut values = args.to_vec();
-            for step in &schedule.steps {
-                let stage_args = step
-                    .inputs
-                    .iter()
-                    .map(|&i| values.get(i).cloned().ok_or(RuntimeError::TypeError))
-                    .collect::<Result<Vec<_>, _>>()?;
-                values.push(self.invoke_stage(step.entry, &stage_args)?);
+            let mut values = vec![None; schedule.slots];
+            for (slot, arg) in values.iter_mut().zip(args) {
+                *slot = Some(arg.clone());
             }
+            self.run_schedule(&schedule.steps, &mut values)?;
             return values
                 .get(schedule.result)
-                .cloned()
+                .and_then(|v| v.clone())
                 .ok_or(RuntimeError::TypeError);
         }
         self.invoke_stage(index, args)
+    }
+
+    fn run_schedule(
+        &self,
+        steps: &[schedule::Step],
+        values: &mut [Option<Rc<RuntimeValue>>],
+    ) -> Result<(), RuntimeError> {
+        use schedule::{Condition, Step};
+        fn read(
+            values: &[Option<Rc<RuntimeValue>>],
+            index: usize,
+        ) -> Result<Rc<RuntimeValue>, RuntimeError> {
+            values
+                .get(index)
+                .and_then(|v| v.clone())
+                .ok_or(RuntimeError::TypeError)
+        }
+        for step in steps {
+            let (output, result) = match step {
+                Step::Launch {
+                    entry,
+                    inputs,
+                    output,
+                } => {
+                    let args = inputs
+                        .iter()
+                        .map(|&i| read(values, i))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    (*output, self.invoke_stage(*entry, &args)?)
+                }
+                Step::Branch {
+                    condition,
+                    yes,
+                    no,
+                    yes_result,
+                    no_result,
+                    output,
+                } => {
+                    let take_yes = match condition {
+                        Condition::Literal(b) => *b,
+                        Condition::Slot(i) => {
+                            let value = read(values, *i)?;
+                            let RuntimeValue::Bool(b) = &*value else {
+                                return Err(RuntimeError::TypeError);
+                            };
+                            *b
+                        }
+                    };
+                    let (arm, slot) = if take_yes {
+                        (yes, yes_result)
+                    } else {
+                        (no, no_result)
+                    };
+                    self.run_schedule(arm, values)?;
+                    (*output, read(values, *slot)?)
+                }
+            };
+            let cell = values.get_mut(output).ok_or(RuntimeError::TypeError)?;
+            if cell.is_some() {
+                return Err(RuntimeError::TypeError);
+            }
+            *cell = Some(result);
+        }
+        Ok(())
     }
 
     fn invoke_stage(
