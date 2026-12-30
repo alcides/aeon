@@ -699,6 +699,43 @@ def reference_elementwise_owner_witness():
     assert backend.executor._engine is not None
 
 
+def reference_ordinary_call_witness():
+    """Unplanned direct reduction uses a true nested machine call ABI."""
+    import llvmlite.binding as llvm
+    from aeon.bindings.ndarray import NDArray, ManagedArray
+    from aeon.core.parser import parse_term
+    from aeon.llvm.array_plan import build_plans
+    from aeon.llvm.cpu.converter import CPULLVMIRGenerator
+    from aeon.llvm.cpu.executor import CPULLVMExecutionEngine
+    from aeon.llvm.cpu.lowerer import CPULLVMLowerer
+    from aeon.llvm.llvm_ast import LLVMInt, LLVMNDArrayType, LLVMFunctionType
+    from aeon.utils.name import Name
+
+    one = LLVMNDArrayType(LLVMInt, 1)
+    raw_one = "(NDArray (Int) (Rank1))"
+    fold = "NDArray_reduce arr (fun acc => fun x => acc+x+n/2) 0"
+    for body in [
+        f"(fun n => fun arr => {fold} : (n:Int) -> (arr:{raw_one}) -> Int) (bias+1) a",
+        f"let helper : (n:Int) -> (arr:{raw_one}) -> Int = fun n => fun arr => {fold} in helper (bias+1) a",
+    ]:
+        node = CPULLVMLowerer().lower(
+            parse_term("fun a => fun bias => " + body),
+            expected_type=LLVMFunctionType([one, LLVMInt], LLVMInt),
+        )
+        node.name = Name("ordinary_witness", 0)
+        definitions, plans = build_plans([node])
+        assert not plans, "Source should emit the original ordinary function"
+        code = CPULLVMIRGenerator().generate_ir(definitions)
+        llvm.parse_assembly(code).verify()
+        host = ManagedArray([1, 2, 3])
+        a = NDArray(host, (3,))
+        version = a._storage.version
+        executor = CPULLVMExecutionEngine()
+        assert executor.execute(code, "ordinary_witness", [a, 2147483647], [one, LLVMInt], LLVMInt) == 1073741830
+        assert list(a.data) == [1, 2, 3] and a._storage.host is host
+        assert a._storage.version == version and executor._engine is not None
+
+
 def main():
     from loguru import logger
 
@@ -735,6 +772,7 @@ def main():
     reference_nested_rows_witness()
     reference_filter_owner_witness()
     reference_elementwise_owner_witness()
+    reference_ordinary_call_witness()
     print(
         f"Native LLVM NDArray CPU: {len(requests)} actual checked-source machine comparisons, zero mismatches; LLVM {version}"
     )

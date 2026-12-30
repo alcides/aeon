@@ -415,6 +415,29 @@ def cases():
             "42\n",
         ),
         (
+            "ordinary-anonymous-scalar",
+            "@llvm\ndef run(bias:Int):Int:=((fun n => n/2) : (n:Int) -> Int) (bias+1); "
+            "def main(u:Int):Unit:=print (run 2147483647);",
+            "-1073741824\n",
+        ),
+        (
+            "ordinary-named-borrowed-reduce",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef run(borrow a:(NDArray Int Rank1))(bias:Int):Int:="
+            "let helper : (borrow arr:(NDArray Int Rank1)) -> (n:Int) -> Int := "
+            "fun arr => fun n => NDArray.reduce arr (fun acc => fun x => acc+x+n/2) 0 in helper a (bias+1); "
+            "def main(u:Int):Unit:=let 1 a:=from_array #[1,2,3] in let n:=run a 2147483647 in let _:=discard a in print n;",
+            "1073741830\n",
+        ),
+        (
+            "ordinary-anonymous-borrowed-reduce",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef run(borrow a:(NDArray Int Rank1))(bias:Int):Int:="
+            "((fun n => fun arr => NDArray.reduce arr (fun acc => fun x => acc+x+n/2) 0) : (n:Int) -> (borrow arr:(NDArray Int Rank1)) -> Int) (bias+1) a; "
+            "def main(u:Int):Unit:=let 1 a:=from_array #[1,2,3] in let n:=run a 2147483647 in let _:=discard a in print n;",
+            "1073741830\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

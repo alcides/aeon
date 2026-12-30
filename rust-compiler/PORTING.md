@@ -4240,3 +4240,66 @@ synthesis and public LSP/CLI.
   distinct from normalized plan substitution (direct borrowed
   terminal reduction helpers); wider CPU providers and other
   backend/GPU forms, native synthesis and public LSP/CLI.
+
+## Checkpoint 62 — ordinary typed internal machine calls
+
+- **Source correspondence:** when the normalized expression is a
+  direct borrowed reduction (or has no collective), the source
+  array planner emits the original definition. The source CPU
+  converter creates an actual internal function and coerces each
+  ordered actual to its declared parameter ABI before issuing the
+  call. Native `llvm_cpu::ordinary` lifts a capture-free, typed
+  concrete terminal anonymous/lexical call into a real private LLVM
+  function. The existing ordinary call emitter evaluates each actual
+  once, enforces the concrete logical type, then coerces to the
+  machine parameter width. The callee shares the caller's existing
+  execution state, fuel and depth. Lifted definitions have no public
+  lookup index or host trampoline and do not create an extra host
+  launch. Host descriptor staging and read-only owner/version
+  semantics are unchanged.
+- **Scope:** only fully applied terminal calls, pure scalar bodies
+  or a single exact borrowed reduction of a formal descriptor with
+  typed pure scalar seed and callback; the callback may reference
+  declared scalar formals, not the caller's outer SSA. Do not lift
+  arbitrary provider bodies whose source requires a plan. Exact
+  scalar actuals and direct descriptor formals are checked, and
+  ordinary ABI narrowing is deliberately different from a
+  collective plan's substitution at use sites. No guessed
+  signatures, captures, partial calls, recursion, escape, untyped
+  lambdas, or general higher-order lowering. The source accepted
+  named borrowed-first helpers and anonymous scalar-first helpers,
+  but rejected borrowed-first multiargument anonymous closures in
+  the checker. Source ordinary closure capturing an outer scalar
+  failed actual LLVM IR verification (undefined SSA); preserve
+  that boundary instead of closure-converting to additional captures.
+- **Characterization:** 52 additional actual checked machine programs
+  (40 borrowed NDArray cases and 12 pure scalar helper cases) cover
+  rank 1–3, empty/odd extents, local/anonymous signatures, integer
+  width and sign, Float and Bool, multiple actuals and scalar
+  conditionals. Odd element counts distinguish correct narrowing
+  before the callback from a widened inline actual. Source raw
+  witness confirms no plan, one ordinary call and unchanged owner,
+  data and version; native checks actual internal-call IR, no host
+  entry for the lifted definition, returned value and owner/version.
+  Scope guards reject missing annotations, invalid arity/capture.
+- **Validation:** 67,197 aggregate differential requests, zero
+  mismatches (+52 checked-source machine programs); 588 standalone
+  PATH-absent checked NDArray machine comparisons, zero mismatches.
+  263 Rust tests with LLVM required; 43 original Python CPU tests
+  passed (54 deselected, six warnings). Installed CLI: 65 exact
+  source comparisons and 65 native-only successes, one contract
+  and three each unsupported/resource/library guard in each run.
+  Actual LLVM 19.1.7 vs source 22.1.0; all-target/all-feature build,
+  fmt, Clippy -D warnings and all three generator checks passed.
+  All 52 new corpus source strings were confirmed byte-for-byte
+  after formatting against independently characterized inputs.
+- Checkpoint 60 hosted Rust and Docs workflows passed. Checkpoint
+  61 hosted Docs passed, Rust remained in progress at check time;
+  Python full suite 32 known dependency failures (31 cvc5 construction,
+  one removed sklearn classifier), 7,550 passed/303 skipped; optional
+  rl_mcts 1 known cvc5 failure/42 passed. No Python production changes.
+- **Next:** begin native general synthesis problem construction from
+  existing checked hole judgments and VCs, preserving shared logical
+  unknowns, whole-program scope and validation. Ordinary calls beyond
+  the terminal subset, broader CPU providers/GPU, synthesis search
+  and public LSP/CLI remain outstanding.

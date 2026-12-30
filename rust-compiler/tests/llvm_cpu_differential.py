@@ -100,6 +100,36 @@ def corpus():
         '@llvm\ndef positive(x:{v:Int | v>0}):Int:=x; def main(u:Int):Int:=positive (native "-1");', contracts=True
     )
 
+    yield from ordinary_scalar_helper_corpus()
+
+
+def ordinary_scalar_helper_corpus():
+    for body, ret, formal, actual in [
+        ("((fun n => n/2) : (n:Int) -> Int) (bias+1)", "Int", "Int", "2147483647"),
+        ("let helper : (n:Int) -> Int := fun n => n/2 in helper (bias+1)", "Int", "Int", "2147483647"),
+        ("((fun n => n+1) : (n:Int) -> Int) bias", "Int", "Int", "2147483647"),
+        ("let helper : (n:Int) -> Int := fun n => n+1 in helper bias", "Int", "Int", "2147483647"),
+        ("((fun n => fun m => n/m) : (n:Int) -> (m:{v:Int|v!=0}) -> Int) (bias+1) 3", "Int", "Int", "2147483647"),
+        ("((fun n => n + 0.125) : (n:Float) -> Float) (bias + 1.0)", "Float", "Float", "16777216.0"),
+        ("let helper : (n:Bool) -> Bool := fun n => !n in helper bias", "Bool", "Bool", "true"),
+        ("((fun n => fun m => n-m) : (n:Int) -> (m:Int) -> Int) (bias+1) (bias-1)", "Int", "Int", "2147483647"),
+        (
+            "let helper : (n:Int) -> (m:Int) -> Int := fun n => fun m => n-m in helper (bias+1) (bias-1)",
+            "Int",
+            "Int",
+            "2147483647",
+        ),
+        ("((fun n => if n>0 then n+1 else n-1) : (n:Int) -> Int) (bias+1)", "Int", "Int", "2147483647"),
+        (
+            "let helper : (n:Float) -> Float := fun n => n - 16777216.0 in helper (bias + 1.0)",
+            "Float",
+            "Float",
+            "16777216.0",
+        ),
+        ("((fun n => !n) : (n:Bool) -> Bool) bias", "Bool", "Bool", "true"),
+    ]:
+        yield request(f"@llvm\ndef run(bias:{formal}):{ret}:={body}; def main(u:Int):{ret}:=run {actual};")
+
 
 def oracle(q):
     from aeon.facade.driver import AeonConfig, AeonDriver

@@ -83,6 +83,7 @@ def corpus():
     yield from scalar_result_corpus()
     yield from nested_scalar_corpus()
     yield from anonymous_helper_corpus()
+    yield from ordinary_borrowed_helper_corpus()
 
 
 def row_corpus():
@@ -879,3 +880,71 @@ def anonymous_helper_corpus():
             pre
             + f"@llvm\ndef run(1 a:{one})(bias:Int)(gate:Bool):{ret}:={body}; def main(u:Int):{ret}:=run (from_array #[1,2,3,4]) 7 true;"
         )
+
+
+def ordinary_borrowed_helper_corpus():
+    pre = "open Array\nopen NDArray\n"
+    dims_cases = [(4,), (0,), (2, 3), (2, 0), (2, 1, 3)]
+    for dims in dims_cases:
+        rank = len(dims)
+        typ = f"(NDArray Int Rank{rank})"
+        create = f"full{rank} {' '.join(map(str, dims))} 7"
+        af = f"(borrow arr:{typ})"
+        fold = "NDArray.reduce arr (fun acc => fun x => acc+x) 0"
+        width = "NDArray.reduce arr (fun acc => fun x => acc+x+n/2) 0"
+        # A borrowed first parameter in a partially applied anonymous
+        # lambda is rejected by source borrowing; use a named binding.
+        for body, bias in [
+            (f"((fun arr => {fold}) : {af} -> Int) a", 7),
+            (f"let helper : {af} -> Int := fun arr => {fold} in helper a", 7),
+            (f"let helper : {af} -> (n:Int) -> Int := fun arr => fun n => {width} in helper a (bias+1)", 2147483647),
+        ]:
+            yield request(
+                pre
+                + f"@llvm\ndef run(borrow a:{typ})(bias:Int):Int:={body}; def main(u:Int):Int:=let 1 a:={create} in let n:=run a {bias} in let _:=discard a in n;"
+            )
+    for typ, mapper, seed, val in [
+        ("Float", "fun acc => fun x => acc+x", "0.5", "0.25"),
+        ("Bool", "fun acc => fun x => acc||x", "false", "true"),
+    ]:
+        array = f"(NDArray {typ} Rank1)"
+        for body in [
+            f"((fun arr => NDArray.reduce arr ({mapper}) {seed}) : (borrow arr:{array}) -> {typ}) a",
+            f"let helper : (borrow arr:{array}) -> {typ} := fun arr => NDArray.reduce arr ({mapper}) {seed} in helper a",
+        ]:
+            yield request(
+                pre
+                + f"@llvm\ndef run(borrow a:{array}):{typ}:={body}; def main(u:Int):{typ}:=let 1 a:=full1 4 {val} in let n:=run a in let _:=discard a in n;"
+            )
+    for dims in dims_cases:
+        rank = len(dims)
+        typ = f"(NDArray Int Rank{rank})"
+        create = f"full{rank} {' '.join(map(str, dims))} 7"
+        af = f"(borrow arr:{typ})"
+        width = "NDArray.reduce arr (fun acc => fun x => acc+x+n/2) 0"
+        for body in [
+            f"((fun n => fun arr => {width}) : (n:Int) -> {af} -> Int) (bias+1) a",
+            f"let helper : (n:Int) -> {af} -> Int := fun n => fun arr => {width} in helper (bias+1) a",
+            f"let helper : {af} -> (n:Int) -> Int := fun arr => fun n => NDArray.reduce arr (fun acc => fun x => acc-x) n in helper a (bias+1)",
+        ]:
+            yield request(
+                pre
+                + f"@llvm\ndef run(borrow a:{typ})(bias:Int):Int:={body}; def main(u:Int):Int:=let 1 a:={create} in let n:=run a 2147483647 in let _:=discard a in n;"
+            )
+    # Odd element counts distinguish a narrowed ordinary actual from an
+    # incorrectly substituted, widened in-plan expression even after
+    # the reduction's final i32 return.
+    for dims in [(3,), (1, 3), (1, 1, 3)]:
+        rank = len(dims)
+        typ = f"(NDArray Int Rank{rank})"
+        create = f"full{rank} {' '.join(map(str, dims))} 7"
+        af = f"(borrow arr:{typ})"
+        width = "NDArray.reduce arr (fun acc => fun x => acc+x+n/2) 0"
+        for body in [
+            f"((fun n => fun arr => {width}) : (n:Int) -> {af} -> Int) (bias+1) a",
+            f"let helper : {af} -> (n:Int) -> Int := fun arr => fun n => {width} in helper a (bias+1)",
+        ]:
+            yield request(
+                pre
+                + f"@llvm\ndef run(borrow a:{typ})(bias:Int):Int:={body}; def main(u:Int):Int:=let 1 a:={create} in let n:=run a 2147483647 in let _:=discard a in n;"
+            )

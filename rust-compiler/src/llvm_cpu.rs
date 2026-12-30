@@ -10,6 +10,7 @@
 mod arrays;
 mod engine;
 mod ndarrays;
+mod ordinary;
 mod refinements;
 mod schedule;
 
@@ -323,6 +324,7 @@ struct Emitter<'a> {
     block: String,
     work: usize,
     functions: &'a HashMap<Name, usize>,
+    ordinary_start: usize,
     defs: &'a [Definition],
     array_ops: &'a HashMap<Name, arrays::ArrayOp>,
     safe: bool,
@@ -355,6 +357,7 @@ impl<'a> Emitter<'a> {
             block: String::new(),
             work: MAX_NODES,
             functions,
+            ordinary_start: usize::MAX,
             defs,
             array_ops,
             safe: true,
@@ -1008,6 +1011,11 @@ impl<'a> Emitter<'a> {
                 if args.len() != sig.args.len() {
                     return Err("LLVM CPU local partial/oversaturated call not yet lowered".into());
                 }
+                if index >= self.ordinary_start
+                    && args.iter().zip(&sig.args).any(|(v, ty)| v.logical != *ty)
+                {
+                    return Err("LLVM CPU ordinary local call argument type mismatch".into());
+                }
                 let args = args
                     .into_iter()
                     .zip(&sig.args)
@@ -1248,6 +1256,9 @@ fn module_ir_entries(
     array_ops: &HashMap<Name, arrays::ArrayOp>,
     private: &HashSet<usize>,
 ) -> Result<String, String> {
+    let host_entry_count = defs.len();
+    let lifted = ordinary::lift(defs, array_ops, private)?;
+    let defs = lifted.as_slice();
     let plans = defs
         .iter()
         .map(|d| ndarrays::PlanEntry::select(d, array_ops))
@@ -1272,6 +1283,7 @@ fn module_ir_entries(
     let emitter = |i: usize, bounds| {
         let mut e = Emitter::new(&functions, defs, array_ops, bounds);
         e.plan = plans[i].as_ref();
+        e.ordinary_start = host_entry_count;
         e
     };
     // Analyze the actual scalar lowering with range hypotheses but
@@ -1306,10 +1318,16 @@ fn module_ir_entries(
                 .function(i, d, mode)
                 .map_err(|e| format!("{}: {e}", d.name.pretty()))?;
             code.push_str(&ir);
+            if i >= host_entry_count {
+                // Real internal functions share the caller's machine
+                // state and never receive public host trampolines.
+                continue;
+            }
             let entry_target = if let Some(entry) = arrays::FilterEntry::select(d, array_ops) {
                 let id = defs.len() + i;
                 let mut emitter = Emitter::new(&functions, defs, array_ops, &return_bounds);
                 emitter.direct_filter = true;
+                emitter.ordinary_start = host_entry_count;
                 let mut selected = d.clone();
                 selected.body = entry.body;
                 let (ir, _, _) = emitter

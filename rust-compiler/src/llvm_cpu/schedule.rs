@@ -391,6 +391,101 @@ fn contains_collective(
     Some(false)
 }
 
+fn ordinary_scope(params: &[Name], sig: &Signature) -> HashMap<Name, Ref> {
+    params
+        .iter()
+        .zip(&sig.args)
+        .enumerate()
+        .map(|(slot, (name, ty))| {
+            (
+                name.clone(),
+                Ref {
+                    name: name.clone(),
+                    slot,
+                    ty: *ty,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Only pure scalar bodies or an exact *terminal* borrowed reduction
+/// over a formal descriptor are lifted to an ordinary machine call.
+/// Other providers (including fill/map_rows, whose source planner
+/// treats them as collectives) must not bypass that planner.
+pub(super) fn ordinary_body(
+    t: &Term,
+    ops: &HashMap<Name, arrays::ArrayOp>,
+    params: &[Name],
+    sig: &Signature,
+) -> bool {
+    let mut budget = MAX_NODES;
+    let mut scope = ordinary_scope(params, sig);
+    if sig.args.iter().all(|t| scalar(*t)) {
+        return scalar_actual_type(t, &scope, &mut budget, 0) == Some(sig.result);
+    }
+    let Some(a) = application(t, ops) else {
+        return false;
+    };
+    if a.op != Op::Reduce || a.types.len() != 2 {
+        return false;
+    }
+    let Some(TermNode::Var { name }) = peel(a.args[0]).ok().map(|t| &*t.node) else {
+        return false;
+    };
+    let Some(Scalar::NDArray(element, rank)) = scope.get(name).map(|r| r.ty) else {
+        return false;
+    };
+    let element_ty = element.scalar();
+    if sig.result != element_ty
+        || ndarrays::nd_type(&[a.types[0].clone(), a.types[1].clone()]).ok()
+            != Some(Scalar::NDArray(element, rank))
+        || scalar_actual_type(a.args[2], &scope, &mut budget, 0) != Some(element_ty)
+    {
+        return false;
+    }
+    let mut body = a.args[1];
+    for _ in 0..2 {
+        let Some(TermNode::Abstraction {
+            var_name,
+            body: next,
+        }) = peel(body).ok().map(|t| &*t.node)
+        else {
+            return false;
+        };
+        if scope.contains_key(var_name) || scalar_primitive(var_name) {
+            return false;
+        }
+        scope.insert(
+            var_name.clone(),
+            Ref {
+                name: var_name.clone(),
+                slot: 0,
+                ty: element_ty,
+            },
+        );
+        body = next;
+    }
+    // A real callback may capture declared scalar formals, but never
+    // reference outer caller SSA or an unrecognized provider.
+    scalar_actual_type(body, &scope, &mut budget, 0) == Some(element_ty)
+}
+
+pub(super) fn ordinary_actual(
+    t: &Term,
+    expected: Scalar,
+    params: &[Name],
+    sig: &Signature,
+) -> bool {
+    let scope = ordinary_scope(params, sig);
+    let mut budget = MAX_NODES;
+    if matches!(expected, Scalar::NDArray(..)) {
+        return matches!(peel(t).ok().map(|t| &*t.node), Some(TermNode::Var {name})
+            if scope.get(name).is_some_and(|r| r.ty == expected));
+    }
+    scalar_actual_type(t, &scope, &mut budget, 0) == Some(expected)
+}
+
 /// Simultaneous substitution through the runtime term, retaining checked
 /// concrete type instantiations and dropping eliminated refinement facts.
 /// Checked linked names are globally distinct. Reject collisions in raw
