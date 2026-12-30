@@ -270,8 +270,7 @@ def compare_batch(probe, batch):
             result = bounded_cnf_differential.normalize(result)
             expected = bounded_cnf_differential.oracle(request)
         elif request["op"] == "verification_driver" and request["request"]["kind"] == "property_samples":
-            result = property_sampling_differential.normalize_scalar(result)
-            expected = property_sampling_differential.scalar_oracle(request)
+            result, expected = property_sampling_differential.compare_scalar(request, result)
         elif request["op"] == "verification_driver" and request["request"]["kind"] == "joint_witness":
             result = joint_witness_differential.normalize(result)
             expected = joint_witness_differential.oracle(request)

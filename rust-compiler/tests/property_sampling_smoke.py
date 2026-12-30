@@ -31,10 +31,12 @@ def main():
     statuses = Counter()
     values = 0
     for q, line in zip(requests, lines, strict=True):
-        actual, expected = fixture.normalize_scalar(json.loads(line)), fixture.scalar_oracle(q)
+        native = json.loads(line)
+        actual, expected = fixture.compare_scalar(q, native)
         assert actual == expected, (q, actual, expected)
         statuses[actual["status"]] += 1
-        values += len(actual.get("samples", []))
+        values += len(native.get("samples", []))
+    print(f"Nonunique solver-choice evidence: {dict(fixture.MODEL_CHOICES)}")
     print(
         f"Native property scalar sampling: {len(requests)} comparisons, {values} checked samples, {dict(statuses)}; zero mismatches"
     )

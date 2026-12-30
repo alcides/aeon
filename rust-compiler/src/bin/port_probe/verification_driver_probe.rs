@@ -44,6 +44,8 @@ pub enum Request {
         ty: Type,
         seed: aeon_compiler::ast::DecimalInt,
         count: usize,
+        #[serde(default)]
+        entries: Vec<Entry>,
     },
     CnfNormalize {
         term: Term,
@@ -272,8 +274,13 @@ pub fn run(req: Request) -> Value {
                 }
             }
         }
-        Request::PropertySamples { ty, seed, count } => {
-            let ctx = TypingContext::new(vec![]);
+        Request::PropertySamples {
+            ty,
+            seed,
+            count,
+            entries,
+        } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
             match aeon_compiler::property_sampling::scalar_samples(
                 &ctx,
                 &ty,

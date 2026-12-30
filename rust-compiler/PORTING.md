@@ -4828,3 +4828,93 @@ synthesis and public LSP/CLI.
   ADT/other source grammar generation and full archive/optimization,
   other backends, remaining public CLI/LSP/GPU. Explicit unported
   domains remain preparation blockers, Python authoritative.
+
+## Checkpoint 69 — native refined and dependent scalar property samples
+
+- Source `aeon/synthesis/pbt/generators.py::TypeSampler`,
+  `native_search.py::sample_one/literal_completions`, and
+  `tdsyn/smt_solve.py::solve_literals` → actual native
+  `property_sampling.rs::ScalarSampler`, using the existing scalar
+  `literal_models.rs` solver and the minimal context. A refined goal
+  first tries the actual shared existential query, limiting to five
+  decoded scalar models, and consumes only the single source random
+  choice for the nonempty list. Keep the stream per typed hole; the
+  query runs on each proposal. A logically true refinement uses the
+  original closed grammar and singleton-hole draw. A decoded candidate
+  keeps its actual base literal type; independently check the whole
+  proposal against its refined expected type using the ordinary
+  compiler, then evaluate the actual closed input Let validator.
+  Cache accepted literal evidence only within that exact specialised
+  type/context. Do not equate solving an existential model with a
+  universally verified input.
+- Source `pbt/runner.py::_generate_property_cases` → actual native
+  preparation, drawing arguments left-to-right with
+  `core_value_substitute::substitution_in_type` of each prior
+  concrete term and exact binder identity. Seed each argument's sampler
+  with index*7919; retain its stream and validation cache keyed by
+  argument position and exact specialised type. The fixed corpus
+  stores actual specialised types alongside terms and remains reused
+  across candidates. No fake passing empty corpus or arbitrary
+  replacement inputs: if no decoded literal model is available for a
+  nontrivial refinement, source can attempt ordinary grammar growth,
+  which is explicitly unsupported in this stage. ADT/function/other
+  grammar and multiple generator backends remain unported; rotation
+  across multiple backends is not claimed.
+- PATH-absent direct smoke: 108 comparisons / 2,204 independently
+  checked scalar values. Exact unrefined cases, true refinement
+  and singleton Int (including outside terminal range), Bool, Float
+  and Unicode String domains, using actual source TypeSampler with
+  separate minimal generation and declared validation context.
+  Unsatisfiable domain source fails generation, native explicitly
+  blocks fallback; resource guard and non-scalar guard remain explicit.
+  Two nonunique finite-domain streams were independently selected by
+  source Z3 and native Z3; both sequences differed. Independently
+  source-check all 24 native samples and compare count, not equality
+  of arbitrarily chosen solver models. This is semantic validity and
+  downstream-runtime evidence, not exact sequence/statistical parity.
+- Actual source-shaped runtime smoke: 96 fixed candidate checks and
+  13 searches / 26 solver-selected candidates, 206 actual property
+  applications. Previously deferred positive refined inputs now
+  prepare. Exact typed equalities with dependent Int/Bool and chained
+  args (actual repeated and negative upstream seed choices), bounded
+  dependent range and original strict below-domain `i<n`. Compare
+  original arg types, actual specialised case types, literal count,
+  execution and score. For independent nonunique property model
+  choices, generate source corpus first and report actual observed
+  choice differences (two of three corpora differed in the focused
+  run), independently source-check every concrete native input (40
+  values across the three corpora) and run the actual source input
+  validator and property fitness on that identical native corpus.
+  Preserve exact comparisons for all other cases. No sample-score
+  pass constitutes a proof for unsampled values, and no source
+  runtime failure or incomplete preparation is counted as a pass.
+- Final complete aggregate: **67,757 requests, zero mismatches under
+  the stated comparison contracts** (+19 scalar sample and +6 actual
+  runtime candidate requests; the five explicitly nonunique
+  solver-choice requests have the separate independent typed-input and
+  identical-corpus runtime comparison described above). Full run
+  about 30 minutes, three isolated LLVM workers with 16-request
+  transport batches; unchanged per-case limits and 180-second
+  transport guard, default 64. Final focused smokes rerun after
+  AST-equivalent formatting and a counter type annotation; same
+  2,204 values / 206 property trials and observed model-choice counts.
+  Existing 35+73 joint SMT and 185 bounded-CNF focused comparisons
+  passed. Separate PATH-absent NDArray: **588 actual checked-source
+  machine comparisons, zero mismatches**, LLVM 19.1.7, including
+  separate reference descriptor and owner/version witnesses; about
+  19 minutes. Installed CLI 65 exact and 65 native-only, each one
+  contract and three each unsupported, resource and library guard.
+- **278 Rust tests** with LLVM required; all-targets/all-features
+  build, strict Clippy, fmt, three generated table checks and final
+  precommit passed. Original source PBT scalar subset five passed / five deselected,
+  joint Z3 subset 15 passed / 15 deselected, property-fitness suite
+  nine passed (six warnings per suite). Exact prior checkpoint 68
+  hosted Rust and Docs passed; independent Python full suite
+  7,551 passed / 302 skipped / 30 subtests, 32 established failures
+  (31 cvc5 construction API, one removed sklearn classifier),
+  optional RL-MCTS one established cvc5 failure / 42 passed. No
+  production Python or original source-test edits.
+- **Next:** actual scalar grammar fallback and cheap source symbolic
+  equality-conflict pruning, typed partial expansion and ADT/native
+  grammar generation; then full archive/optimization, other backends,
+  remaining public CLI/LSP/GPU. Python authoritative; no cutover.

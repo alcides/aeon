@@ -7,12 +7,19 @@ make_property_fitness, not a reconstruction of random choices.
 import contextlib
 import io
 from aeon.core import types as Y
-from aeon.synthesis.pbt.generators import TypeSampler, build_base_context
+from aeon.synthesis.pbt.generators import TypeSampler, build_base_context, is_base_type
+from aeon.core.substitutions import substitution_in_type
+from aeon.core.terms import Literal
+from aeon.typechecking.typeinfer import check_type
+from collections import Counter
 from aeon.synthesis.pbt import runner
 from aeon.synthesis.api import UnsupportedSynthesisGoal
 from aeon.synthesis.identification import incomplete_functions_and_holes
 from aeon.utils.name import Name
 from ast_differential import encode, decode
+
+
+MODEL_CHOICES: Counter[str] = Counter()
 
 
 def remove_loc(value):
@@ -60,18 +67,103 @@ def scalar_corpus():
         "request": {"kind": "property_samples", "ty": encode("type", Y.t_unit), "seed": "0", "count": 1},
     }
 
+    from core_typing_differential import ab, app, n, var_entry, vr
+
+    for ty, value in [
+        (Y.t_int, 7),
+        (Y.t_int, -93),
+        (Y.t_bool, True),
+        (Y.t_bool, False),
+        (Y.t_float, 0.5),
+        (Y.t_float, -0.5),
+        (Y.t_string, "hello"),
+        (Y.t_string, "Ω"),
+    ]:
+        entries = [var_entry(n("=="), ab(ty, ab(ty, Y.t_bool, n("b", 222)), n("a", 221)))]
+        for seed in (0, 7919):
+            yield {
+                "op": "verification_driver",
+                "request": {
+                    "kind": "property_samples",
+                    "ty": encode("type", ref(ty, app("==", vr("v", 133), lit(value)))),
+                    "seed": str(seed),
+                    "count": 6,
+                    "entries": entries,
+                },
+            }
+    entries = [
+        var_entry(n(op), ab(Y.t_int, ab(Y.t_int, Y.t_bool, n("b", 222)), n("a", 221))) for op in ("==", ">=", "<=")
+    ]
+    entries.append(var_entry(n("&&"), ab(Y.t_bool, ab(Y.t_bool, Y.t_bool, n("b", 224)), n("a", 223))))
+    for seed in (0, 7919):
+        yield {
+            "op": "verification_driver",
+            "solver_choice": True,
+            "request": {
+                "kind": "property_samples",
+                "ty": encode(
+                    "type", ref(Y.t_int, app("&&", app(">=", vr("v", 133), lit(0)), app("<=", vr("v", 133), lit(2))))
+                ),
+                "seed": str(seed),
+                "count": 12,
+                "entries": entries,
+            },
+        }
+
+    # Unsatisfiable domain: actual source attempts fail; no empty
+    # corpus can be interpreted as a complete property check.
+    yield {
+        "op": "verification_driver",
+        "empty_domain": True,
+        "request": {
+            "kind": "property_samples",
+            "ty": encode("type", ref(Y.t_int, lit(False))),
+            "seed": "0",
+            "count": 1,
+        },
+    }
+
 
 def scalar_oracle(query):
     r = query["request"]
     ty = decode("type", r["ty"])
     if r["count"] > 1024:
         return {"status": "resource_limit"}
-    if ty not in (Y.t_int, Y.t_bool, Y.t_float, Y.t_string):
-        # Documented initial scalar restriction, not source generator parity
-        # on unported refined/ADT domains.
+    if not is_base_type(ty):
         return {"status": "unsupported"}
-    sampler = TypeSampler(build_base_context(), ty, Name("p", 0), {}, seed=int(r["seed"]))
-    return {"status": "ready", "samples": [remove_loc(encode("term", sampler.sample())) for _ in range(r["count"])]}
+    from core_typing_differential import ctx
+
+    validation_ctx = ctx(r.get("entries", []))
+    sampler = TypeSampler(
+        build_base_context(), ty, Name("p", 0), {}, seed=int(r["seed"]), validation_ctx=validation_ctx
+    )
+    try:
+        samples = [remove_loc(encode("term", sampler.sample())) for _ in range(r["count"])]
+    except RuntimeError:
+        if query.get("empty_domain"):
+            return {"status": "unsupported"}
+        raise
+    return {"status": "ready", "samples": samples}
+
+
+def compare_scalar(query, native):
+    observed, expected = normalize_scalar(native), scalar_oracle(query)
+    if not query.get("solver_choice") or observed["status"] != "ready" or expected["status"] != "ready":
+        return observed, expected
+    # The independently executed Z3 versions may return different concrete
+    # model sequences. Retain the difference count and compare the actual
+    # native terms under the source checker, rather than inventing equality.
+    from core_typing_differential import ctx
+
+    r = query["request"]
+    ty = decode("type", r["ty"])
+    validation_ctx = ctx(r.get("entries", []))
+    native_samples = [decode("term", term) for term in native["samples"]]
+    valid = [isinstance(term, Literal) and check_type(validation_ctx, term, ty) for term in native_samples]
+    MODEL_CHOICES["scalar_sequences"] += 1
+    MODEL_CHOICES["scalar_different"] += observed["samples"] != expected["samples"]
+    MODEL_CHOICES["scalar_values"] += len(native_samples)
+    return {"status": "ready", "valid": valid}, {"status": "ready", "valid": [True] * len(expected["samples"])}
 
 
 def normalize_scalar(native):
@@ -80,7 +172,21 @@ def normalize_scalar(native):
     return {"status": "ready", "samples": remove_loc(native["samples"])}
 
 
-def property_plan_expected(driver, ctx, program):
+def specialised_types(corpus):
+    types = []
+    for case in corpus.cases:
+        chosen = []
+        specialised = []
+        for (name, ty), term in zip(corpus.spec.arg_specs, case, strict=True):
+            for prev_name, prev_term in chosen:
+                ty = substitution_in_type(ty, prev_term, prev_name)
+            chosen.append((name, term))
+            specialised.append(remove_loc(encode("type", ty)))
+        types.append(specialised)
+    return types
+
+
+def property_plan_expected(driver, ctx, program, native_plan=None, solver_choice=False):
     """Use source relevance helpers to distinguish stage restrictions from
     actual source corpus generation for the implemented scalar domain."""
     targets = incomplete_functions_and_holes(ctx, program)
@@ -105,7 +211,7 @@ def property_plan_expected(driver, ctx, program):
     relevant = [spec for spec in collected if dependencies(spec.name) & names]
     if not relevant:
         return {"status": "ready", "corpora": []}, [], anchor
-    if any(any(t not in (Y.t_int, Y.t_bool, Y.t_float, Y.t_string) for _, t in spec.arg_specs) for spec in relevant):
+    if any(any(not is_base_type(t) for _, t in spec.arg_specs) for spec in relevant):
         return {"status": "unsupported"}, None, anchor
     if any(spec.samples > 1024 for spec in relevant):
         return {"status": "resource_limit"}, None, anchor
@@ -122,6 +228,35 @@ def property_plan_expected(driver, ctx, program):
         )
     except UnsupportedSynthesisGoal:
         return {"status": "unsupported"}, None, anchor
+    if solver_choice and native_plan is not None and native_plan["status"] == "ready":
+        # Independently generate source cases FIRST. Then evaluate the
+        # exact native corpus using the source's actual typed and runtime
+        # input validation and source fitness. This is a solver-choice
+        # comparison, not exact equality of independently selected cases.
+        assert len(native_plan["corpora"]) == len(corpora)
+        validator = runner._input_validator(program, driver.evaluation_ctx, runner.DEFAULT_TIMEOUT)
+        actual_corpora = []
+        for native, reference in zip(native_plan["corpora"], corpora, strict=True):
+            assert native["name"]["text"] == reference.spec.name.name
+            assert len(native["cases"]) == len(reference.cases)
+            cases = []
+            for native_case in native["cases"]:
+                assert len(native_case) == len(reference.spec.arg_specs)
+                chosen = []
+                terms = []
+                for (name, ty), encoded in zip(reference.spec.arg_specs, native_case, strict=True):
+                    for prev_name, term in chosen:
+                        ty = substitution_in_type(ty, term, prev_name)
+                    term = decode("term", encoded)
+                    assert isinstance(term, Literal) and check_type(ctx, term, ty) and validator(term), (ty, term)
+                    chosen.append((name, term))
+                    terms.append(term)
+                cases.append(tuple(terms))
+            MODEL_CHOICES["property_corpora"] += 1
+            MODEL_CHOICES["property_different"] += tuple(cases) != reference.cases
+            MODEL_CHOICES["property_values"] += sum(len(case) for case in cases)
+            actual_corpora.append(runner.PropertyCorpus(reference.spec, tuple(cases)))
+        corpora = actual_corpora
     result = {
         "status": "ready",
         "corpora": [
@@ -129,6 +264,7 @@ def property_plan_expected(driver, ctx, program):
                 "name": corpus.spec.name.name,
                 "args": [[n.name, remove_loc(encode("type", ty))] for n, ty in corpus.spec.arg_specs],
                 "cases": [[remove_loc(encode("term", t)) for t in case] for case in corpus.cases],
+                "case_types": specialised_types(corpus),
             }
             for corpus in corpora
         ],
@@ -146,6 +282,7 @@ def normalize_plan(plan):
                 "name": c["name"]["text"],
                 "args": [[n["text"], remove_loc(ty)] for n, ty in c["args"]],
                 "cases": remove_loc(c["cases"]),
+                "case_types": remove_loc(c["case_types"]),
             }
             for c in plan["corpora"]
         ],

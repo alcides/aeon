@@ -1,11 +1,13 @@
 //! Deterministic property corpus preparation for the source's minimal
-//! unrefined scalar grammar. Do not silently substitute arbitrary samples
-//! for dependent, refined, ADT, or alternative-backend generation.
+//! scalar grammar and SMT leaf completion. Do not silently substitute
+//! arbitrary samples for unimplemented grammar expansions.
 use crate::{
     ast::{CoreValue, DecimalInt, Literal, Term, TermNode, Type, TypeNode, default_location},
-    core_typing::TypingContext,
+    core_typing::{TypingContext, TypingError},
+    core_value_substitute::substitution_in_type,
     decorators::Metadata,
     inductives::ConstructorRegistry,
+    literal_models::{LiteralHole, has_refinement, solve_literals},
     name::{FreshCounter, Name},
     theorem_completion::get_holes,
     verification_driver::{CheckOptions, CheckedCore},
@@ -142,7 +144,7 @@ fn domain(ty: &Type) -> Result<Vec<CoreValue>> {
             .collect())
     } else {
         Err(unsupported(
-            "refined, dependent or non-scalar property input grammar is not ported",
+            "non-scalar property input grammar is not ported",
         ))
     }
 }
@@ -156,58 +158,103 @@ fn term(value: CoreValue, ty: &Type) -> Term {
     )
 }
 
-/// The source's minimal-context random walk starts with one leaf. For
-/// unrefined scalars SMT literal completion returns no models, and the
-/// actual closed backward terminals are the list above. The first
-/// choice of the singleton hole still consumes RNG bits; the second
-/// choice selects a terminal. No fake generator or source subprocess.
-pub fn scalar_samples(
-    ctx: &TypingContext,
-    ty: &Type,
-    seed: &BigInt,
-    count: usize,
-    registry: &ConstructorRegistry,
-    fresh: &mut FreshCounter,
-    timeout_ms: u32,
-) -> Result<Vec<Term>> {
-    if count > MAX_SAMPLES {
-        return Err(PreparationError::ResourceLimit);
-    }
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.into());
-    sample_until(ctx, ty, seed, count, registry, fresh, deadline)
+/// One source TypeSampler per distinct specialised argument type. The
+/// minimal generation context is intentionally different from the full
+/// validation context; source solver models are proposals, never proofs.
+struct ScalarSampler {
+    random: PythonRandom,
+    ty: Type,
+    base: Type,
+    hole: LiteralHole,
+    candidates: Vec<CoreValue>,
+    verified: HashSet<CoreValue>,
 }
-fn sample_until(
-    ctx: &TypingContext,
-    ty: &Type,
-    seed: &BigInt,
-    count: usize,
-    registry: &ConstructorRegistry,
-    fresh: &mut FreshCounter,
-    deadline: Instant,
-) -> Result<Vec<Term>> {
-    let candidates = domain(ty)?;
-    let mut random = PythonRandom::new(seed)?;
-    let mut verified = HashSet::new();
-    let mut samples = vec![];
-    for _ in 0..count {
-        let mut accepted = None;
+fn remaining_ms(deadline: Instant) -> Result<u32> {
+    check_time(deadline)?;
+    Ok(deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis()
+        .clamp(1, u32::MAX as u128) as u32)
+}
+impl ScalarSampler {
+    fn new(ty: &Type, seed: &BigInt, fresh: &mut FreshCounter) -> Result<Self> {
+        let base = ty.base();
+        let candidates = domain(&base)?;
+        if !matches!(
+            &*ty.node,
+            TypeNode::Constructor { .. } | TypeNode::Refined { .. }
+        ) {
+            return Err(unsupported(
+                "non-scalar property input grammar is not ported",
+            ));
+        }
+        Ok(Self {
+            random: PythonRandom::new(seed)?,
+            ty: ty.clone(),
+            base,
+            candidates,
+            hole: LiteralHole::new(Name::new("tdsyn_hole", fresh.fresh()), ty.clone()),
+            verified: HashSet::new(),
+        })
+    }
+
+    fn sample(
+        &mut self,
+        ctx: &TypingContext,
+        generation_ctx: &TypingContext,
+        registry: &ConstructorRegistry,
+        fresh: &mut FreshCounter,
+        deadline: Instant,
+    ) -> Result<Term> {
         for _ in 0..64 {
-            check_time(deadline)?;
-            random.randbelow(1)?;
-            let index = random.randbelow(candidates.len() as u32)?;
-            let input = term(candidates[index].clone(), ty);
-            if !verified.contains(&index) {
-                let available = deadline
-                    .saturating_duration_since(Instant::now())
-                    .as_millis()
-                    .clamp(1, u32::MAX as u128) as u32;
-                // TypeSampler checks the complete proposal. These terms are
-                // closed literal values, so no open target can enter their
-                // runtime input-validator dependency closure.
+            let available = remaining_ms(deadline)?;
+            // sample_one first tries literal_completions. Repeat the query
+            // under the same typed hole, as the source does; a nonempty
+            // result consumes exactly one choice, not a singleton-hole draw.
+            let input = if has_refinement(&self.ty) {
+                let rows = solve_literals(
+                    generation_ctx,
+                    std::slice::from_ref(&self.hole),
+                    5,
+                    fresh,
+                    registry,
+                    available,
+                )
+                .map_err(|e| {
+                    if e.contains("resource limit") {
+                        PreparationError::ResourceLimit
+                    } else {
+                        unsupported(format!("property literal completion unavailable: {e}"))
+                    }
+                })?;
+                check_time(deadline)?;
+                if rows.is_empty() {
+                    // The source can proceed to ordinary grammar expansion.
+                    // Until that nonterminal fallback has been ported, do
+                    // not report a completed sample or an empty corpus.
+                    return Err(unsupported(
+                        "refined property has no decoded literal models; grammar fallback is not ported",
+                    ));
+                }
+                let row = &rows[self.random.randbelow(rows.len() as u32)?];
+                row.first()
+                    .ok_or_else(|| unsupported("empty literal model"))?
+                    .1
+                    .clone()
+            } else {
+                self.random.randbelow(1)?;
+                let index = self.random.randbelow(self.candidates.len() as u32)?;
+                term(self.candidates[index].clone(), &self.base)
+            };
+            let TermNode::Literal { literal, .. } = &*input.node else {
+                return Err(unsupported("non-literal scalar input proposal"));
+            };
+            if !self.verified.contains(literal) {
+                let available = remaining_ms(deadline)?;
                 let check = CheckedCore::check(
                     ctx,
                     &input,
-                    ty,
+                    &self.ty,
                     fresh,
                     registry,
                     CheckOptions {
@@ -216,6 +263,7 @@ fn sample_until(
                         strict_decidable: false,
                     },
                 );
+                check_time(deadline)?;
                 if !check.accepted() {
                     continue;
                 }
@@ -236,18 +284,36 @@ fn sample_until(
                     continue;
                 }
                 check_time(deadline)?;
-                verified.insert(index);
+                self.verified.insert(literal.clone());
             }
-            accepted = Some(input);
-            break;
+            return Ok(input);
         }
-        samples.push(
-            accepted.ok_or_else(|| {
-                unsupported("property input sampler exhausted 64 checked attempts")
-            })?,
-        );
+        Err(unsupported(
+            "property input sampler exhausted 64 checked attempts",
+        ))
     }
-    Ok(samples)
+}
+
+/// Standalone scalar sampler, through the same actual generator used by
+/// property preparation. Retain the source stream for unconstrained types.
+pub fn scalar_samples(
+    ctx: &TypingContext,
+    ty: &Type,
+    seed: &BigInt,
+    count: usize,
+    registry: &ConstructorRegistry,
+    fresh: &mut FreshCounter,
+    timeout_ms: u32,
+) -> Result<Vec<Term>> {
+    if count > MAX_SAMPLES {
+        return Err(PreparationError::ResourceLimit);
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.into());
+    let generation_ctx = TypingContext::new(vec![]);
+    let mut sampler = ScalarSampler::new(ty, seed, fresh)?;
+    (0..count)
+        .map(|_| sampler.sample(ctx, &generation_ctx, registry, fresh, deadline))
+        .collect()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -255,6 +321,8 @@ pub struct PropertyCorpus {
     pub name: Name,
     pub args: Vec<(Name, Type)>,
     pub cases: Vec<Vec<Term>>,
+    /// Actual specialised types at the input validation boundary.
+    pub case_types: Vec<Vec<Type>>,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -463,7 +531,8 @@ pub fn prepare(
             impacted.push((d.name.clone(), args, sample_count(p.samples.as_ref())?));
         }
         let mut corpora = vec![];
-        let mut cached: Vec<(Vec<Type>, usize, Vec<Vec<Term>>)> = vec![];
+        type Cases = (Vec<Vec<Term>>, Vec<Vec<Type>>);
+        let mut cached: Vec<(Vec<Type>, usize, Cases)> = vec![];
         let mut cells = 0usize;
         for (name, args, count) in impacted {
             // Fixed corpus only contains closed scalar literals: no
@@ -479,35 +548,70 @@ pub fn prepare(
                 return Err(PreparationError::ResourceLimit);
             }
             let types = args.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
-            let cases = if let Some((_, _, cases)) =
+            let (cases, case_types) = if let Some((_, _, cases)) =
                 cached.iter().find(|(t, c, _)| t == &types && *c == count)
             {
                 cases.clone()
             } else {
-                let mut cases = vec![vec![]; count];
-                for (idx, ty) in types.iter().enumerate() {
-                    let samples = sample_until(
-                        ctx,
-                        ty,
-                        &BigInt::from(idx * 7919),
-                        count,
-                        registry,
-                        &mut local_fresh,
-                        deadline,
-                    )?;
-                    for (case, sample) in cases.iter_mut().zip(samples) {
-                        case.push(sample);
+                let generation_ctx = TypingContext::new(vec![]);
+                // Per-property sampler reuse keyed by original argument
+                // position and exact specialised type. Generate left-to-right
+                // so later constraints refer to actual earlier literals.
+                let mut samplers: HashMap<(usize, Type), ScalarSampler> = HashMap::new();
+                let mut cases = Vec::with_capacity(count);
+                let mut case_types = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let mut case = Vec::with_capacity(args.len());
+                    let mut specialised = Vec::with_capacity(args.len());
+                    for (idx, (_, original)) in args.iter().enumerate() {
+                        check_time(deadline)?;
+                        let mut ty = original.clone();
+                        for ((prev, _), value) in args.iter().zip(&case) {
+                            ty = substitution_in_type(&ty, value, prev, &mut local_fresh, registry)
+                                .map_err(|e| match e {
+                                    TypingError::ResourceLimit => PreparationError::ResourceLimit,
+                                    _ => unsupported(format!(
+                                        "property dependency substitution failed: {e:?}"
+                                    )),
+                                })?;
+                        }
+                        let key = (idx, ty.clone());
+                        let sampler = match samplers.entry(key) {
+                            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                            std::collections::hash_map::Entry::Vacant(e) => {
+                                e.insert(ScalarSampler::new(
+                                    &ty,
+                                    &BigInt::from(idx * 7919),
+                                    &mut local_fresh,
+                                )?)
+                            }
+                        };
+                        case.push(sampler.sample(
+                            ctx,
+                            &generation_ctx,
+                            registry,
+                            &mut local_fresh,
+                            deadline,
+                        )?);
+                        specialised.push(ty);
                     }
+                    cases.push(case);
+                    case_types.push(specialised);
                 }
                 if cases.is_empty() {
                     return Err(unsupported(format!(
                         "Cannot check property {name}: no input cases could be generated"
                     )));
                 }
-                cached.push((types, count, cases.clone()));
-                cases
+                cached.push((types, count, (cases.clone(), case_types.clone())));
+                (cases, case_types)
             };
-            corpora.push(PropertyCorpus { name, args, cases });
+            corpora.push(PropertyCorpus {
+                name,
+                args,
+                cases,
+                case_types,
+            });
         }
         check_time(deadline)?;
         Ok(corpora)

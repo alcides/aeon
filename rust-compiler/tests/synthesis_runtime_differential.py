@@ -176,7 +176,23 @@ def corpus():
         [ratio(1.0, 4.0), ratio(1.0, 4.0)],
         ("f", "g"),
     )
-    yield q("def f:Int:=?h; @property(4) def law(x:{v:Int|v>=0}):Bool:= f >= 0;", [1], ("f",))
+    query = q("def f:Int:=?h; @property(4) def law(x:{v:Int|v>=0}):Bool:= f >= 0;", [1], ("f",))
+    query["solver_choice"] = True
+    yield query
+    yield q("def f:Int:=?h; @property(6) def law(x:{v:Int|v=7}):Bool:=f+x=8;", [1], ("f",))
+    yield q("def f:Int:=?h; @property(9) def law(x:Int)(y:{v:Int|v=x}):Bool:=f+x=y+1;", [1], ("f",))
+    yield q("def f:Int:=?h; @property(8) def law(x:Bool)(y:{v:Bool|v=x}):Bool:=(f=1) && (x=y);", [1], ("f",))
+    yield q(
+        "def f:Int:=?h; @property(8) def law(x:{v:Int|v=3})(y:{v:Int|v=x+1})(z:{v:Int|v=y+1}):Bool:=f+x+2=z+1;",
+        [1],
+        ("f",),
+    )
+    query = q("def f:Int:=?h; @property(8) def law(x:Int)(y:{v:Int|v>=x && v<=x+2}):Bool:=(f=1)&&(y>=x);", [1], ("f",))
+    query["solver_choice"] = True
+    yield query
+    query = q("def f:Int:=?h; @property(10) def law(n:Int)(i:{v:Int|v<n}):Bool:=(f=1)&&(i<n);", [1], ("f",))
+    query["solver_choice"] = True
+    yield query
     yield q("def f:Int:=?h; @property(4) def irrelevant(x:{v:Int|v>=0}):Bool:=x>=0;", [1], ("f",))
     for value in (0, 1):
         yield q("@require(f=1) def f:Int:=?h; @property(4) def law(x:Int):Bool:=f>=0;", [value], ("f",))
@@ -205,7 +221,9 @@ def compare_terms(query, native, encoded_terms):
     def actual(ctx, program, expected, problem, encoded, driver):
         del encoded
         terms = [decode("term", t) for t in encoded_terms]
-        plan, corpora, property_anchor = property_plan_expected(driver, ctx, program)
+        plan, corpora, property_anchor = property_plan_expected(
+            driver, ctx, program, native.get("property_plan"), query.get("solver_choice", False)
+        )
 
         def bundle(result, completed=None):
             verified = result["logical_and_type_checked"] and result["bounded_cnf"] == "passed"

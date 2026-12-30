@@ -1004,6 +1004,7 @@ mod tests {
                 name: law,
                 args: vec![(x, Type::builtin("Int"))],
                 cases: vec![vec![integer(0)], vec![integer(1)]],
+                case_types: vec![vec![Type::builtin("Int")], vec![Type::builtin("Int")]],
             }],
         };
         let registry = ConstructorRegistry::default();

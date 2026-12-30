@@ -52,6 +52,9 @@ def main():
         assert actual == expected, (q, actual, expected, native)
     assert statuses["rejected"] and statuses["passed"] and statuses["error"] and statuses["skipped"]
     assert search_statuses["rejected"] and search_statuses["passed"] and search_statuses["error"]
+    from property_sampling_differential import MODEL_CHOICES
+
+    print(f"Nonunique solver-choice evidence: {dict(MODEL_CHOICES)}")
     print(f"Native sampled property runtime: {property_cases} actual trials, {dict(property_statuses)}")
     print(f"Native scalar runtime specifications: {len(direct)} actual source candidate checks, {dict(statuses)}")
     print(

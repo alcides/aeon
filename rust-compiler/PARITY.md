@@ -3062,10 +3062,27 @@ corpus are characterized against the **actual source TypeSampler**, not
 arbitrary test values. Verify closed inputs through the ordinary compiler
 and a real native input-evaluation check; a fixed corpus must never
 depend on an unresolved target. Prepare the corpus before searching and
-reuse it for every candidate. A non-scalar, refined/dependent type or
-unimplemented generator is an explicit preparation blocker until its
-actual source behaviour is ported; native resource/timeout guards do
-not mean an empty property corpus passed.
+reuse it for every candidate. Refined scalar domains now use actual native existential literal
+completion in the source's minimal generation context, with the
+source's five-model bound and one random choice over a nonempty model
+list (no random singleton-hole draw). The actual validation context
+checks the entire literal against the specialised type and validates
+its runtime execution. For dependent argument types substitute earlier
+concrete terms left-to-right using exact binder identities, then reuse
+one sampler and its stream for each argument position and exact
+specialised scalar type. Retain the actual specialised case types as
+evidence. The same fixed corpus is reused independently of candidate
+search. Nonunique Z3 model choices can diverge from independently
+chosen source values: exact comparison is required for ordinary and
+single-witness cases; for explicitly nonunique cases preserve and
+report observed sequence differences, compare actual case counts and
+specialised types, independently check each native input with the
+source checker/runtime validator and compare source fitness on that
+exact corpus. This is not exact corpus identity or statistical parity.
+A refined domain without decoded models, a non-scalar domain or an
+unimplemented generator is an explicit preparation blocker until the
+actual source grammar fallback is ported; native resource/timeout
+guards do not mean an empty property corpus passed.
 
 After logical/type/structural and required runtime gates, run each
 actual source-shaped property application on the completed program.
