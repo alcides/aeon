@@ -4387,3 +4387,86 @@ synthesis and public LSP/CLI.
   and validation before any fitness/runtime use. General synthesis
   search, guarded joint reflection, ordinary callable/provider/GPU
   and full public CLI/LSP remain outstanding.
+
+## Checkpoint 64 — native shared SMT model search and candidate checking
+
+- **Native existential function search:** one Z3 solver owns all shared
+  schemas; each ordered logical clause becomes its universally quantified
+  implication. Reuse the native scalar translator and pinned Z3 context;
+  typed Int/Bool/Real domains and results, including the source dummy Int
+  argument for nullary holes. Keep exact distinct fresh logical symbols and
+  avoid redeclaring sorts per clause. No separate per-hole solver.
+- Read actual live function models, instantiate else values by ordered
+  de Bruijn substitution, build finite table-entry ITEs, and close model
+  helpers without assigning formal inputs arbitrary concrete values.
+  Emit source-shaped literals (including arbitrary-size Ints, negative
+  subtraction and rational Float division), formal variables, typed
+  arithmetic/comparison/logical expressions and ifs, and wrap original
+  abstractions. Block complete interpreted function tuples with existential
+  semantic inequality; do not block solver internals. Distinguish model
+  count limit, genuine unsatisfiable, time/resource limits, unknown and
+  unsupported result operators. Bounded model expansion rejects recursive
+  helpers or unsupported shapes rather than inventing a candidate.
+- **Actual checked program boundary:** the native CompilationSession can
+  build a shared problem, search and independently check each decoded
+  complete assignment. Apply source substitution to the original linked
+  program, reject incomplete/wrong-arity/duplicate hole maps and open
+  candidates, remove only the synthetic main tail, rebuild companions
+  and run the actual whole-program refinement and ownership checker.
+  The original sketch is preserved. Raw model search and independent
+  checker outcomes are separate; an accepted type/ownership report is
+  not a runtime specification or a fitness result. No candidate is
+  executed or sent to fitness at this boundary, and default CLI/backend
+  behavior is unchanged.
+- **Independent source characterization:** 73 requests covering raw typed
+  core and actual checked source, including both lexical-only and
+  nonlexical (the default source SMT solver mode), shared relational
+  examples/properties, global scalar dependencies, function-valued holes,
+  multiple arguments, finite model enumeration, Int/Bool/Float, large and
+  negative numerals, conditionals, five unsatisfiable queries, and seven
+  explicit construction rejections. Compare the source problem plus
+  the actual source Z3 enumerator's counts/end category and independent
+  logical witness validation: every one of 63 emitted native product
+  candidates satisfies the actual source clauses, independently passes
+  source and native whole-program refinement/ownership checking, and
+  enumerated models are extensionally distinct. Arbitrary solver-selected
+  values need not have identical text. A direct native actual two-formal
+  function-model test checks finite entries; mutated false, incomplete
+  and open assignments are independently rejected, and early
+  limit/timeout/resource/unsat categories are distinguishable.
+- **Validation throughput:** optional isolated worker mode for the
+  standalone PATH-absent NDArray machine comparisons, preserving every
+  checked-source request, all 64-request/180-second transport batches,
+  the initial LLVM version witness, and separate raw owner/descriptor
+  witnesses; only disjoint fixture directories are concurrent, default
+  serial. CI requests two workers. Independent new source/native joint
+  solver smoke runs with Python absent from native PATH and also forms
+  part of the aggregate corpus.
+- **Hosted checkpoint 63:** Rust and Docs workflows succeeded; Python
+  full suite still reports 32 established dependency-drift failures
+  (31 cvc5 construction, one removed sklearn classifier),
+  7,551 passed/302 skipped; optional rl_mcts still one cvc5 failure/42
+  passed. No source production changes.
+- **Local validation:** 268 Rust tests with LLVM required, all-targets
+  all-features build, fmt, Clippy -D warnings and the three generated table
+  checks passed. Original Python joint Z3 subset: 15 passed/15 deselected,
+  six warnings. The standalone new model/validation corpus passes all
+  73 comparisons with PATH absent; pre-commit's initial Python formatting
+  edits were independently confirmed AST-equivalent, and the complete 73
+  comparisons re-run after formatting. Installed CLI 65 exact source
+  checks and 65 native-only checks, with one refinement contract and
+  three each unsupported/resource/library guard in each run, zero
+  mismatches. Complete aggregate differential: **67,320 requests,
+  zero mismatches** (+73 actual joint model comparisons), with three
+  isolated LLVM workers. Separate standalone PATH-absent NDArray: **588
+  actual checked-source machine comparisons, zero mismatches**, LLVM
+  19.1.7, including reference descriptor/owner witnesses. Final
+  aggregate took about 28 minutes; standalone NDArray about 18 minutes
+  with three workers during overlapping checks. No membership or budget
+  reductions.
+- **Next:** independently validate decoded logical clauses natively,
+  then implement actual runtime example/property/require (and additional
+  specification) checks and joint solver orchestration. Do not equate
+  typechecking with satisfying runtime-only specifications. General
+  search, guarded joint reflection, ordinary callable/provider/GPU, and
+  full public CLI/LSP remain outstanding.

@@ -91,11 +91,13 @@ jobs:
       - name: Native LLVM Array staging, managed write-back, allocation and real loop JIT (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/llvm_arrays_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native real LLVM NDArray descriptor ABI (Python absent from PATH)
-        run: .venv/bin/python rust-compiler/tests/llvm_ndarray_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+        run: .venv/bin/python rust-compiler/tests/llvm_ndarray_smoke.py --probe rust-compiler/target/debug/aeon-port-probe --jobs 2
       - name: Native machine-safe LLVM refinements (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/llvm_refinements_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native whole checked-core smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/verification_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native shared SMT model search and independent candidate validation (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/joint_smt_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native theorem completion smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/theorem_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native partial tactic-state smoke (Python absent from PATH)

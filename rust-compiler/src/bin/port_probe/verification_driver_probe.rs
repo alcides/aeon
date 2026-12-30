@@ -26,6 +26,8 @@ pub enum Request {
         package: std::path::PathBuf,
         path: std::path::PathBuf,
         lexical_only: bool,
+        #[serde(default)]
+        joint_models: Option<usize>,
     },
     SynthesisProblem {
         term: Term,
@@ -33,6 +35,8 @@ pub enum Request {
         entries: Vec<Entry>,
         metadata: aeon_compiler::decorators::Metadata,
         lexical_only: bool,
+        #[serde(default)]
+        joint_models: Option<usize>,
     },
     LiteralModels {
         entries: Vec<Entry>,
@@ -126,6 +130,15 @@ pub fn report(report: &CheckedCore) -> Value {
     let diagnostics: Vec<_> = report.diagnostics.iter().map(diagnostic).collect();
     json!({"stage":"checked_core","accepted":report.accepted(),"diagnostics":diagnostics,"false_parameter_warnings":report.false_parameter_warnings,"decidability_warnings":report.decidability_warnings,"output":"","deferred":[]})
 }
+fn joint_error(e: aeon_compiler::synthesis_problem::ProblemError) -> Value {
+    use aeon_compiler::synthesis_problem::ProblemError;
+    match e {
+        ProblemError::ResourceLimit => json!({"error":"ResourceLimit"}),
+        ProblemError::Unsupported(reason) => {
+            json!({"error":"SynthesisNotSuccessful","reason":reason})
+        }
+    }
+}
 pub fn run(req: Request) -> Value {
     use aeon_compiler::theorem_completion::{
         TacticSketch, collect_tactic_judgments, rewrite_focal, tactic_feasible, tactic_step,
@@ -138,6 +151,7 @@ pub fn run(req: Request) -> Value {
             package,
             path,
             lexical_only,
+            joint_models,
         } => {
             use aeon_compiler::{
                 compilation::{CompilationSession, CompileOptions},
@@ -161,11 +175,14 @@ pub fn run(req: Request) -> Value {
             if !outcome.accepted() {
                 return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
             }
-            match session.synthesis_problem(
-                &outcome.unit.expect("accepted unit"),
-                lexical_only,
-                1000,
-            ) {
+            let unit = outcome.unit.expect("accepted unit");
+            if let Some(max_models) = joint_models {
+                return match session.synthesis_search(&unit, lexical_only, max_models, 1000) {
+                    Ok(search) => serde_json::to_value(search).expect("serializable joint search"),
+                    Err(e) => joint_error(e),
+                };
+            }
+            match session.synthesis_problem(&unit, lexical_only, 1000) {
                 Ok(problem) => json!({"problem":problem}),
                 Err(ProblemError::ResourceLimit) => json!({"error":"ResourceLimit"}),
                 Err(ProblemError::Unsupported(reason)) => {
@@ -179,6 +196,7 @@ pub fn run(req: Request) -> Value {
             entries,
             metadata,
             lexical_only,
+            joint_models,
         } => {
             use aeon_compiler::synthesis_problem::{
                 ProblemError, ProblemOptions, build_solver_problem, hole_specs,
@@ -202,7 +220,22 @@ pub fn run(req: Request) -> Value {
                     )
                 });
             match result {
-                Ok(problem) => json!({"problem":problem}),
+                Ok(problem) => {
+                    if let Some(max_models) = joint_models {
+                        let result = aeon_compiler::synthesis_problem::checked_search(
+                            &ctx,
+                            &term,
+                            &expected,
+                            problem,
+                            (max_models, 1000),
+                            &mut fresh,
+                            &registry,
+                        );
+                        serde_json::to_value(result).expect("serializable joint search")
+                    } else {
+                        json!({"problem":problem})
+                    }
+                }
                 Err(ProblemError::ResourceLimit) => json!({"error":"ResourceLimit"}),
                 Err(ProblemError::Unsupported(reason)) => {
                     json!({"error":"SynthesisNotSuccessful","reason":reason})

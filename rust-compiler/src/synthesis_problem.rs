@@ -713,6 +713,104 @@ pub fn build_solver_problem(
     })
 }
 
+/// Check a complete model candidate against the actual original program.
+/// Solver satisfiability is never itself a successful type check. This
+/// checks the ordinary compiler refinements and ownership, not fitness or
+/// runtime-only decorators such as @require.
+pub fn validate_candidate(
+    ctx: &TypingContext,
+    program: &Term,
+    expected: &Type,
+    model: (&SolverProblem, &[Term]),
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> Result<crate::verification_driver::CheckedCore> {
+    let (problem, candidate) = model;
+    if candidate.len() != problem.holes.len() {
+        return Err(unsupported("joint candidate has wrong arity"));
+    }
+    let mut program = without_main_placeholder(program)?;
+    let names = get_holes(&program)
+        .map_err(proof_error)?
+        .into_iter()
+        .collect::<HashSet<_>>();
+    let schemas = problem
+        .holes
+        .iter()
+        .map(|h| h.name.clone())
+        .collect::<HashSet<_>>();
+    if names != schemas || schemas.len() != candidate.len() {
+        return Err(unsupported(
+            "joint candidate does not cover exactly the program holes",
+        ));
+    }
+    for (hole, value) in problem.holes.iter().zip(candidate) {
+        if !get_holes(value).map_err(proof_error)?.is_empty() {
+            return Err(unsupported("joint candidate contains unresolved holes"));
+        }
+        program = substitute_term(&program, value, &hole.name).map_err(liquid_error)?;
+    }
+    if !get_holes(&program).map_err(proof_error)?.is_empty() {
+        return Err(unsupported("joint candidate left unresolved program holes"));
+    }
+    let program = populate_mutual_companions(&program);
+    Ok(crate::verification_driver::CheckedCore::check(
+        ctx,
+        &program,
+        expected,
+        fresh,
+        registry,
+        crate::verification_driver::CheckOptions {
+            timeout_ms,
+            source_path: None,
+            strict_decidable: false,
+        },
+    ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct CheckedSearch {
+    pub problem: SolverProblem,
+    pub search: crate::smt_solver::JointSearch,
+    /// One actual whole-program refinement/ownership report per candidate.
+    /// Errors in constructing the check are explicit; never a proof.
+    pub checks: Vec<std::result::Result<crate::verification_driver::CheckedCore, String>>,
+}
+pub fn checked_search(
+    ctx: &TypingContext,
+    program: &Term,
+    expected: &Type,
+    problem: SolverProblem,
+    limits: (usize, u32),
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> CheckedSearch {
+    let (max_models, timeout_ms) = limits;
+    let search = crate::smt_solver::search_joint_z3(&problem, max_models, timeout_ms);
+    let checks = search
+        .candidates
+        .iter()
+        .map(|candidate| {
+            validate_candidate(
+                ctx,
+                program,
+                expected,
+                (&problem, candidate),
+                fresh,
+                registry,
+                timeout_ms,
+            )
+            .map_err(|e| format!("{e:?}"))
+        })
+        .collect();
+    CheckedSearch {
+        problem,
+        search,
+        checks,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -818,6 +916,94 @@ mod tests {
             get_holes(&program).unwrap(),
             vec![h, k, Name::new("main", 0)]
         );
+    }
+
+    #[test]
+    fn actual_candidate_validation_rejects_wrong_contract_and_open_bundle() {
+        let h = Name::new("hole", 104);
+        let v = Name::new("v", 105);
+        let ctx = TypingContext::new(vec![]);
+        let program = rec(
+            &Name::new("f", 101),
+            refined(v.clone(), Type::builtin("Bool"), Liquid::variable(v)),
+            hole(&h),
+            hole(&Name::new("main", 0)),
+        );
+        let top = Type::new(TypeNode::Top, default_location());
+        let registry = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let holes = hole_specs(&ctx, &program, &top, &mut fresh, &registry, 1000).unwrap();
+        let problem = build_solver_problem(
+            &ctx,
+            &program,
+            &holes,
+            &Metadata::default(),
+            ProblemOptions {
+                lexical_only: true,
+                timeout_ms: 1000,
+            },
+            &mut fresh,
+            &registry,
+        )
+        .unwrap();
+        let search = crate::smt_solver::search_joint_z3(&problem, 3, 1000);
+        assert!(matches!(search.end, crate::smt_solver::SearchEnd::Unsat));
+        assert_eq!(search.candidates.len(), 1);
+        assert!(
+            validate_candidate(
+                &ctx,
+                &program,
+                &top,
+                (&problem, &search.candidates[0]),
+                &mut fresh,
+                &registry,
+                1000
+            )
+            .unwrap()
+            .accepted()
+        );
+        let wrong = term(TermNode::Literal {
+            literal: CoreValue::Bool(false),
+            ty: Type::builtin("Bool"),
+        });
+        assert!(
+            !validate_candidate(
+                &ctx,
+                &program,
+                &top,
+                (&problem, &[wrong]),
+                &mut fresh,
+                &registry,
+                1000
+            )
+            .unwrap()
+            .accepted()
+        );
+        assert!(
+            validate_candidate(
+                &ctx,
+                &program,
+                &top,
+                (&problem, &[hole(&Name::new("main", 500))]),
+                &mut fresh,
+                &registry,
+                1000
+            )
+            .is_err()
+        );
+        assert!(
+            validate_candidate(
+                &ctx,
+                &program,
+                &top,
+                (&problem, &[]),
+                &mut fresh,
+                &registry,
+                1000
+            )
+            .is_err()
+        );
+        assert_eq!(get_holes(&program).unwrap(), vec![h, Name::new("main", 0)]);
     }
 
     #[test]

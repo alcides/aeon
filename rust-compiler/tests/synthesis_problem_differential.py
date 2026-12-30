@@ -118,7 +118,7 @@ def connected_corpus():
         yield q
 
 
-def oracle(q):
+def oracle(q, compare=None):
     from aeon.synthesis.identification import get_holes_info, incomplete_functions_and_holes, get_holes
     from aeon.synthesis.solver_problem import build_solver_problem
     from aeon.synthesis.joint import HoleSpec
@@ -167,7 +167,7 @@ def oracle(q):
         info = get_holes_info(c, program, expected, targets, refined_types=True)
         holes = tuple(HoleSpec(name, owners[name], info[name][0], info[name][1]) for name in names)
         problem = build_solver_problem(c, program, holes, metadata, lexical_only=r["lexical_only"])
-        return {
+        encoded = {
             "problem": {
                 "holes": [
                     {
@@ -189,6 +189,9 @@ def oracle(q):
                 ],
             }
         }
+        if compare is not None:
+            return compare(c, program, expected, problem, encoded)
+        return encoded
     except Exception as e:
         from aeon.synthesis.api import SynthesisNotSuccessful
 

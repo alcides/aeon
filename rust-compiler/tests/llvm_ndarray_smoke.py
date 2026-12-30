@@ -736,38 +736,67 @@ def reference_ordinary_call_witness():
         assert a._storage.version == version and executor._engine is not None
 
 
+def compare_batch(probe, batch):
+    from loguru import logger
+
+    logger.disable("aeon")
+    proc = subprocess.run(
+        [str(probe)],
+        input="".join(json.dumps(q) + "\n" for q in batch),
+        capture_output=True,
+        encoding="utf-8",
+        env={**os.environ, "PATH": "/nonexistent"},
+        check=True,
+        timeout=180,  # transport only; no per-program budget change
+    )
+    lines = proc.stdout.splitlines()
+    assert len(lines) == len(batch), (len(lines), len(batch), proc.stderr)
+    version = None
+    for q, line in zip(batch, lines, strict=True):
+        actual = json.loads(line)
+        if q["request"].get("engine_details"):
+            version = actual.pop("engine_version")
+            assert version.startswith("19.1."), version
+        expected = oracle(q)
+        assert actual == expected and actual["compiled"], (Path(q["request"]["path"]).read_text(), actual, expected)
+    return len(batch), version
+
+
 def main():
     from loguru import logger
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
 
     logger.disable("aeon")
     parser = argparse.ArgumentParser()
     parser.add_argument("--probe", required=True, type=Path)
+    parser.add_argument("--jobs", type=int, default=1, choices=range(1, 5))
     args = parser.parse_args()
     requests = list(corpus())
     requests[0]["request"]["engine_details"] = True
-    # Match the aggregate differential harness: an expanded actual
-    # machine corpus can exceed a single subprocess transport deadline.
-    # Preserve every checked request and PATH-absent execution, using
-    # the same 64-request/180-second transport batches.
-    for batch in itertools.batched(requests, 64):
-        proc = subprocess.run(
-            [str(args.probe.resolve())],
-            input="".join(json.dumps(q) + "\n" for q in batch),
-            capture_output=True,
-            encoding="utf-8",
-            env={**os.environ, "PATH": "/nonexistent"},
-            check=True,
-            timeout=180,  # transport only; no per-program budget change
-        )
-        lines = proc.stdout.splitlines()
-        assert len(lines) == len(batch), (len(lines), len(batch), proc.stderr)
-        for q, line in zip(batch, lines, strict=True):
-            actual = json.loads(line)
-            if q["request"].get("engine_details"):
-                version = actual.pop("engine_version")
-                assert version.startswith("19.1."), version
-            expected = oracle(q)
-            assert actual == expected and actual["compiled"], (Path(q["request"]["path"]).read_text(), actual, expected)
+    batches = list(itertools.batched(requests, 64))
+    # No concurrent fixture reuse: every comparison keeps the native PATH
+    # absent, the independent actual source oracle and the same deadlines.
+    directories = [q["request"]["cwd"] for q in requests]
+    count, version = 0, None
+
+    def record(report):
+        nonlocal count, version
+        n, v = report
+        count += n
+        if v is not None:
+            version = v
+        print(f"Compared {count} of {len(requests)} NDArray machine calls", flush=True)
+
+    if args.jobs == 1 or len(directories) != len(set(directories)):
+        for batch in batches:
+            record(compare_batch(args.probe.resolve(), batch))
+    else:
+        with ProcessPoolExecutor(max_workers=args.jobs, mp_context=get_context("spawn")) as workers:
+            futures = [workers.submit(compare_batch, args.probe.resolve(), batch) for batch in batches]
+            for future in futures:
+                record(future.result())
+    assert count == len(requests) and version is not None
     reference_raw_witness()
     reference_nested_rows_witness()
     reference_filter_owner_witness()

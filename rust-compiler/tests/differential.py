@@ -55,6 +55,7 @@ import refinement_exec_differential  # noqa: E402
 import verification_driver_differential  # noqa: E402
 import theorem_completion_differential  # noqa: E402
 import synthesis_problem_differential  # noqa: E402
+import joint_smt_differential  # noqa: E402
 import tactic_state_differential  # noqa: E402
 import literal_models_differential  # noqa: E402
 import compilation_differential  # noqa: E402
@@ -251,10 +252,18 @@ def compare_batch(probe, batch):
     details = []
     for offset, (request, line) in enumerate(zip(batch, lines, strict=True)):
         result = json.loads(line)
-        expected = oracle(request)
-        if request["op"] == "verification_driver" and request["request"]["kind"] in (
-            "synthesis_problem",
-            "synthesis_source_problem",
+        if request["op"] == "verification_driver" and request["request"].get("joint_models") is not None:
+            result, expected = joint_smt_differential.compare(request, result)
+        else:
+            expected = oracle(request)
+        if (
+            request["op"] == "verification_driver"
+            and request["request"].get("joint_models") is None
+            and request["request"]["kind"]
+            in (
+                "synthesis_problem",
+                "synthesis_source_problem",
+            )
         ):
             result = synthesis_problem_differential.normalized(result)
             expected = synthesis_problem_differential.normalized(expected)
@@ -407,6 +416,7 @@ def main():
         theorem_completion_differential.direct_corpus(),
         synthesis_problem_differential.corpus(),
         synthesis_problem_differential.connected_corpus(),
+        joint_smt_differential.corpus(),
         tactic_state_differential.corpus(),
         tactic_state_differential.connected_corpus(),
         literal_models_differential.corpus(),

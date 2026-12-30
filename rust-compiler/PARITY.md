@@ -2930,3 +2930,21 @@ Validated: 67,039 aggregate differential requests, zero mismatches;
 native-only cases, plus the same contract/guard checks. Public Unit
 parameter signatures remain rejected (independent source ctypes
 argument binding fails).
+
+## Joint SMT synthesis model characterization
+
+The existing source shared solver uses one existential assignment for all
+holes and universal clause variables. A model is search output, not proof.
+Compare source construction of schemas and ordered clauses independently,
+then invoke the actual source Z3 enumerator. Model choices can differ;
+compare search cardinality, termination category, and verify every decoded
+candidate with the independently translated source clauses. Require
+extensional distinction between emitted model interpretations, not distinct
+printed terms. Independently substitute the complete candidate into the
+original checked program (remove only the exact synthetic main tail) and
+run source and native refinement and ownership checks. Report construction
+rejections, unsatisfiable, time/resource/unknown, decode failure and actual
+candidate rejection separately. A verified type alone does not discharge
+runtime-only property, example, require, CSV, bounded-CNF or fitness checks.
+No public native synthesis cutover until these checks and backend search
+orchestration are implemented and characterized.

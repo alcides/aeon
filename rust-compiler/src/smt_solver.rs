@@ -1315,6 +1315,10 @@ fn verify_inner(
     result
 }
 
+#[path = "joint_smt.rs"]
+mod joint_smt;
+pub use joint_smt::{JointSearch, SearchEnd, search_joint_z3};
+
 #[cfg(test)]
 mod tests {
     use super::*;

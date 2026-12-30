@@ -526,6 +526,33 @@ impl CompilationSession {
         )
     }
 
+    /// Search actual shared models and independently check each decoded
+    /// program. Neither a model nor a successful refinement/ownership check
+    /// is a runtime specification or fitness result.
+    pub fn synthesis_search(
+        &mut self,
+        unit: &CompiledUnit,
+        lexical_only: bool,
+        max_models: usize,
+        timeout_ms: u32,
+    ) -> Result<crate::synthesis_problem::CheckedSearch, crate::synthesis_problem::ProblemError>
+    {
+        let problem = self.synthesis_problem(unit, lexical_only, timeout_ms)?;
+        let linked = self
+            .link_unit(unit)
+            .map_err(|e| crate::synthesis_problem::ProblemError::Unsupported(format!("{e:?}")))?;
+        let top = crate::ast::Type::new(crate::ast::TypeNode::Top, crate::ast::default_location());
+        Ok(crate::synthesis_problem::checked_search(
+            &linked.context,
+            &linked.core,
+            &top,
+            problem,
+            (max_models, timeout_ms),
+            &mut self.fresh,
+            &unit.registry,
+        ))
+    }
+
     pub fn clear_units(&mut self) {
         self.modules.clear();
         self.source.clear_import_cache();

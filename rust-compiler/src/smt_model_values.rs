@@ -11,7 +11,7 @@ use z3::{
 use z3_sys::*;
 type Result<T> = std::result::Result<T, String>;
 
-fn numeral(a: &dyn Ast) -> Result<String> {
+pub(crate) fn numeral(a: &dyn Ast) -> Result<String> {
     let c = a.get_ctx().get_z3_context();
     let ast = a.get_z3_ast();
     // SAFETY: both handles come from the same live typed AST. Require a
