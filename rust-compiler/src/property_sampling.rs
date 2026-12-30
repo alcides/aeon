@@ -12,8 +12,8 @@ use crate::{
     name::{FreshCounter, Name},
     search_components::SkipPolicy,
     search_walk::{
-        self, EnumerationOptions, EnumerativeStream, LazyWalker, WalkError, WalkInitial,
-        WalkOptions, WalkOutcome,
+        self, EnumerationOptions, EnumerativeStream, InputPull, LazyWalker, TdInputMode,
+        TdInputStream, WalkError, WalkInitial, WalkOptions, WalkOutcome,
     },
     search_worklist::{Partial, closed_scalar_expansions},
     theorem_completion::get_holes,
@@ -483,25 +483,50 @@ enum InputSampler {
     Adt(Box<AdtSampler>),
 }
 
-/// Each configured enumeration backend owns a persistent FIFO stream
+/// Each configured nondefault backend owns a persistent candidate stream
 /// for this exact specialised type. The default random backend retains
 /// its independent initialized partial and RNG. Selecting another
 /// backend for one property trial never restarts either stream.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InputBackend {
     RandomSearch,
     Enumerative,
+    #[serde(rename = "tdsyn")]
+    TdSyn,
+    #[serde(rename = "tdsyn_enumerative")]
+    TdSynEnumerative,
+    #[serde(rename = "tdsyn_random")]
+    TdSynRandom,
+    #[serde(rename = "tdsyn_backward")]
+    TdSynBackward,
 }
-struct EnumSampler {
+impl InputBackend {
+    fn source_name(self) -> &'static str {
+        match self {
+            Self::RandomSearch => "random_search",
+            Self::Enumerative => "enumerative",
+            Self::TdSyn => "tdsyn",
+            Self::TdSynEnumerative => "tdsyn_enumerative",
+            Self::TdSynRandom => "tdsyn_random",
+            Self::TdSynBackward => "tdsyn_backward",
+        }
+    }
+}
+enum BackendStream {
+    Enumerative(Box<EnumerativeStream>),
+    TdSyn(Box<TdInputStream>),
+}
+struct StreamSampler {
     engine: LazyWalker,
-    stream: EnumerativeStream,
+    stream: BackendStream,
     context: TypingContext,
     ty: Type,
     policy: SkipPolicy,
     attempts: usize,
+    backend: InputBackend,
 }
-impl EnumSampler {
+impl StreamSampler {
     #[allow(clippy::too_many_arguments)]
     fn new(
         ctx: &TypingContext,
@@ -511,27 +536,45 @@ impl EnumSampler {
         fresh: &mut FreshCounter,
         registry: &ConstructorRegistry,
         deadline: Instant,
+        backend: InputBackend,
     ) -> Result<Self> {
         let context = ctx.property_context(&HashSet::new(), &[]);
         let initial = search_walk::initial_partial(&context, ty, false, fresh, registry)?;
-        let stream = EnumerativeStream::new(
-            &context,
-            initial,
-            EnumerationOptions {
-                max_depth: 5,
-                max_expansions: Some(4096),
-                max_worklist: Some(4096),
-                budget: None,
-                timeout_ms: remaining_ms(deadline)?,
-            },
-            None,
-        )?;
+        let options = EnumerationOptions {
+            max_depth: 5,
+            max_expansions: Some(4096),
+            max_worklist: Some(4096),
+            budget: None,
+            timeout_ms: remaining_ms(deadline)?,
+        };
+        let stream = match backend {
+            InputBackend::Enumerative => BackendStream::Enumerative(Box::new(
+                EnumerativeStream::new(&context, initial, options, None)?,
+            )),
+            InputBackend::TdSyn
+            | InputBackend::TdSynEnumerative
+            | InputBackend::TdSynRandom
+            | InputBackend::TdSynBackward => {
+                let mode = match backend {
+                    InputBackend::TdSynRandom => TdInputMode::Random,
+                    InputBackend::TdSynBackward => TdInputMode::Backward,
+                    _ => TdInputMode::Both,
+                };
+                BackendStream::TdSyn(Box::new(TdInputStream::new(
+                    &context, initial, mode, options, None,
+                )?))
+            }
+            InputBackend::RandomSearch => {
+                return Err(unsupported("random search uses its own sampler"));
+            }
+        };
         Ok(Self {
             engine: LazyWalker::new(seed)?,
             stream,
             context,
             ty: ty.clone(),
             policy: policy.clone(),
+            backend,
             attempts: if scalar_domain(&ty.base()).is_ok() {
                 64
             } else {
@@ -550,18 +593,36 @@ impl EnumSampler {
     ) -> Result<Term> {
         for _ in 0..self.attempts {
             check_time(deadline)?;
-            let Some(term) = self.stream.next_candidate(
-                &mut self.engine,
-                &self.context,
-                &self.policy,
-                fresh,
-                registry,
-                None,
-            )?
-            else {
-                return Err(unsupported(
-                    "PBT enumerative exhausted its bounded candidate stream",
-                ));
+            let pull = match &mut self.stream {
+                BackendStream::Enumerative(stream) => match stream.next_candidate(
+                    &mut self.engine,
+                    &self.context,
+                    &self.policy,
+                    fresh,
+                    registry,
+                    None,
+                )? {
+                    Some(term) => InputPull::Candidate(Some(term)),
+                    None => InputPull::End,
+                },
+                BackendStream::TdSyn(stream) => stream.next_candidate(
+                    &mut self.engine,
+                    &self.context,
+                    &self.policy,
+                    fresh,
+                    registry,
+                    None,
+                )?,
+            };
+            let term = match pull {
+                InputPull::Candidate(Some(term)) => term,
+                InputPull::Candidate(None) => continue,
+                InputPull::End => {
+                    return Err(unsupported(format!(
+                        "PBT {} exhausted its bounded candidate stream",
+                        self.backend.source_name()
+                    )));
+                }
             };
             if !get_holes(&term)
                 .map_err(|_| PreparationError::ResourceLimit)?
@@ -586,9 +647,10 @@ impl EnumSampler {
                 return Ok(term);
             }
         }
-        Err(unsupported(
-            "PBT enumerative failed to produce a checked input within its bounded attempts",
-        ))
+        Err(unsupported(format!(
+            "PBT {} failed to produce a checked input within its bounded attempts",
+            self.backend.source_name()
+        )))
     }
 }
 
@@ -1030,7 +1092,8 @@ pub fn prepare_with_backends(
                 // position and exact specialised type. Generate left-to-right
                 // so later constraints refer to actual earlier literals.
                 let mut samplers: HashMap<(usize, Type), InputSampler> = HashMap::new();
-                let mut enum_samplers: HashMap<(usize, Type), EnumSampler> = HashMap::new();
+                let mut stream_samplers: HashMap<(usize, Type, InputBackend), StreamSampler> =
+                    HashMap::new();
                 let mut cases = Vec::with_capacity(count);
                 let mut case_types = Vec::with_capacity(count);
                 for trial in 0..count {
@@ -1088,8 +1151,8 @@ pub fn prepare_with_backends(
                                     deadline,
                                 )?,
                             },
-                            InputBackend::Enumerative => {
-                                let sampler = match enum_samplers.entry(key) {
+                            backend => {
+                                let sampler = match stream_samplers.entry((key.0, key.1, backend)) {
                                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                                     std::collections::hash_map::Entry::Vacant(e) => {
                                         let ctx = if scalar_domain(&ty.base()).is_ok() {
@@ -1097,7 +1160,7 @@ pub fn prepare_with_backends(
                                         } else {
                                             &adt_ctx
                                         };
-                                        e.insert(EnumSampler::new(
+                                        e.insert(StreamSampler::new(
                                             ctx,
                                             &ty,
                                             &BigInt::from(idx * 7919),
@@ -1105,6 +1168,7 @@ pub fn prepare_with_backends(
                                             &mut local_fresh,
                                             registry,
                                             deadline,
+                                            backend,
                                         )?)
                                     }
                                 };

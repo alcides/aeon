@@ -13,14 +13,14 @@ use crate::{
     search_abduction::abduced_if_candidates,
     search_components::{
         ComponentLibrary, LibraryCache, Production, SkipPolicy, application_candidate,
-        close_candidate, concrete_vars, forward_candidate,
+        close_candidate, concrete_vars, forward_candidate, is_constructor,
     },
     search_recursive::{is_eliminator, recursive_fold_candidates},
     search_worklist::{
         Child, Partial, TypedHole, candidate_feasible, expand, obligations, scalar_descriptions,
-        substitute_holes_map,
+        substitute_holes_map, term_at,
     },
-    theorem_completion::search_shapes_match,
+    theorem_completion::{get_holes, search_shapes_match},
 };
 use num_bigint::BigInt;
 use serde::Serialize;
@@ -891,6 +891,307 @@ impl EnumerativeStream {
     }
 }
 
+/// Bounded, resumable TDSyn input backend. Unlike ordinary enumeration,
+/// children are completed immediately, and random failures are yielded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TdInputMode {
+    Both,
+    Backward,
+    Random,
+}
+
+pub enum InputPull {
+    Candidate(Option<Term>),
+    End,
+}
+
+pub struct TdInputStream {
+    mode: TdInputMode,
+    options: EnumerationOptions,
+    deadline: Instant,
+    worklist: VecDeque<WalkInitial>,
+    initial: Option<WalkInitial>,
+    pending: VecDeque<Term>,
+    deferred: Option<WalkInitial>,
+    children: VecDeque<WalkInitial>,
+    yielded: Vec<Term>,
+    pops: usize,
+    pub end: Option<SearchEnd>,
+}
+
+impl TdInputStream {
+    pub fn new(
+        ctx: &TypingContext,
+        initial: WalkInitial,
+        mode: TdInputMode,
+        options: EnumerationOptions,
+        check: Option<&SketchCheck<'_>>,
+    ) -> Result<Self> {
+        if options.max_depth > 128 {
+            return Err(WalkError::ResourceLimit);
+        }
+        if options.budget.is_some() {
+            return Err(unsupported(
+                "TDSyn input streams take count bounds, not a synthesis budget",
+            ));
+        }
+        let allowed = feasible(&initial.partial, ctx, check)?;
+        let mut worklist = VecDeque::new();
+        let initial = if !allowed {
+            None
+        } else if mode == TdInputMode::Random {
+            Some(initial)
+        } else {
+            worklist.push_back(initial);
+            None
+        };
+        Ok(Self {
+            mode,
+            options,
+            deadline: Instant::now() + Duration::from_millis(options.timeout_ms.into()),
+            worklist,
+            initial,
+            pending: VecDeque::new(),
+            deferred: None,
+            children: VecDeque::new(),
+            yielded: vec![],
+            pops: 0,
+            end: (!allowed).then_some(SearchEnd::Exhausted),
+        })
+    }
+
+    fn complete(
+        &self,
+        state: &WalkInitial,
+        ctx: &TypingContext,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        check: Option<&SketchCheck<'_>>,
+    ) -> Result<Vec<Term>> {
+        if state.partial.holes.is_empty() {
+            return Ok(vec![state.partial.term.clone()]);
+        }
+        scoped_literal_completions(
+            state.context_for(ctx, 0),
+            ctx,
+            &state.partial,
+            fresh,
+            registry,
+            remaining_ms(self.deadline)?,
+            check,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn expand_children(
+        &self,
+        state: &WalkInitial,
+        index: usize,
+        engine: &mut LazyWalker,
+        ctx: &TypingContext,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        check: Option<&SketchCheck<'_>>,
+    ) -> Result<Vec<WalkInitial>> {
+        let hole = &state.partial.holes[index];
+        let mut step = WalkStep {
+            engine,
+            ctx: state.context_for(ctx, index),
+            root_ctx: ctx,
+            child_scope: None,
+            policy,
+            fresh,
+            registry,
+            check,
+            options: WalkOptions {
+                max_depth: self.options.max_depth,
+                eager: true,
+                both: self.mode != TdInputMode::Backward,
+                timeout_ms: remaining_ms(self.deadline)?,
+            },
+            deadline: self.deadline,
+        };
+        let choices = step.all(&state.partial, hole)?;
+        // _iteration==0 and _recursive_guidance==false for a newly
+        // constructed input backend. A root bound eliminator still
+        // triggers the five source ordering lanes.
+        let mut ordered = Vec::with_capacity(choices.len());
+        let mut guided = false;
+        if state.partial.depth == 0 {
+            for choice in &choices {
+                let placed = term_at(&choice.selection.partial.term, &hole.path)?;
+                if bound_eliminator(placed, &hole.hole.expected) {
+                    guided = true;
+                    break;
+                }
+            }
+        }
+        if guided {
+            let mut lanes: [Vec<ScopedSelection>; 5] = std::array::from_fn(|_| vec![]);
+            for choice in choices {
+                let placed = term_at(&choice.selection.partial.term, &hole.path)?;
+                let lane = if bound_eliminator(placed, &hole.hole.expected) {
+                    0
+                } else if is_eliminator(placed) {
+                    4
+                } else if get_holes(placed)
+                    .map_err(|_| WalkError::ResourceLimit)?
+                    .is_empty()
+                {
+                    if is_constructor(placed, registry) {
+                        1
+                    } else {
+                        2
+                    }
+                } else {
+                    3
+                };
+                lanes[lane].push(choice);
+            }
+            ordered.extend(lanes.into_iter().flatten());
+        } else {
+            ordered = choices;
+        }
+        Ok(ordered
+            .into_iter()
+            .map(|choice| {
+                let mut next = state.snapshot();
+                next.accept_scoped(index, choice.selection.partial, choice.child_scope, ctx);
+                next
+            })
+            .collect())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn next_candidate(
+        &mut self,
+        engine: &mut LazyWalker,
+        ctx: &TypingContext,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        check: Option<&SketchCheck<'_>>,
+    ) -> Result<InputPull> {
+        if self.mode == TdInputMode::Random {
+            if self.end.is_some() {
+                return Ok(InputPull::End);
+            }
+            remaining_ms(self.deadline)?;
+            if self
+                .options
+                .max_expansions
+                .is_some_and(|max| self.pops >= max)
+            {
+                self.end = Some(SearchEnd::AttemptLimit);
+                return Ok(InputPull::End);
+            }
+            self.pops += 1;
+            let mut state = self
+                .initial
+                .as_ref()
+                .expect("allowed random initial")
+                .snapshot();
+            state.partial.depth = 0;
+            for _ in 0..self.options.max_depth * 2 {
+                remaining_ms(self.deadline)?;
+                if state.partial.holes.is_empty() {
+                    break;
+                }
+                let solved = self.complete(&state, ctx, fresh, registry, check)?;
+                if !solved.is_empty() {
+                    let i = engine.random.randbelow(
+                        u32::try_from(solved.len()).map_err(|_| WalkError::ResourceLimit)?,
+                    )?;
+                    return Ok(InputPull::Candidate(Some(solved[i].clone())));
+                }
+                let index = engine.random.randbelow(
+                    u32::try_from(state.partial.holes.len())
+                        .map_err(|_| WalkError::ResourceLimit)?,
+                )?;
+                let mut options = self
+                    .expand_children(&state, index, engine, ctx, policy, fresh, registry, check)?;
+                if options.is_empty() {
+                    break;
+                }
+                let selected = engine.random.randbelow(
+                    u32::try_from(options.len()).map_err(|_| WalkError::ResourceLimit)?,
+                )?;
+                state = options.swap_remove(selected);
+            }
+            let candidate =
+                if state.partial.holes.is_empty() && feasible(&state.partial, ctx, check)? {
+                    Some(state.partial.term)
+                } else {
+                    None
+                };
+            return Ok(InputPull::Candidate(candidate));
+        }
+        while self.end.is_none() {
+            remaining_ms(self.deadline)?;
+            if let Some(term) = self.pending.pop_front() {
+                if !self.yielded.iter().any(|prev| prev.source_eq(&term)) {
+                    self.yielded.push(term.clone());
+                    return Ok(InputPull::Candidate(Some(term)));
+                }
+                continue;
+            }
+            if let Some(state) = self.children.pop_front() {
+                let complete = self.complete(&state, ctx, fresh, registry, check)?;
+                if !state.partial.holes.is_empty() && complete.is_empty() {
+                    self.worklist.push_back(state);
+                    if self
+                        .options
+                        .max_worklist
+                        .is_some_and(|max| self.worklist.len() > max)
+                    {
+                        self.end = Some(SearchEnd::WorklistLimit);
+                    }
+                } else {
+                    self.pending.extend(complete);
+                }
+                continue;
+            }
+            if let Some(state) = self.deferred.take() {
+                let children =
+                    self.expand_children(&state, 0, engine, ctx, policy, fresh, registry, check)?;
+                self.children.extend(children);
+                continue;
+            }
+            if self
+                .options
+                .max_expansions
+                .is_some_and(|max| self.pops >= max)
+            {
+                self.end = Some(SearchEnd::ExpansionLimit);
+                break;
+            }
+            let Some(state) = self.worklist.pop_front() else {
+                self.end = Some(SearchEnd::Exhausted);
+                break;
+            };
+            self.pops += 1;
+            self.pending
+                .extend(self.complete(&state, ctx, fresh, registry, check)?);
+            if !state.partial.holes.is_empty() {
+                self.deferred = Some(state);
+            }
+        }
+        Ok(InputPull::End)
+    }
+}
+
+fn bound_eliminator(mut term: &Term, goal: &Type) -> bool {
+    let mut first = None;
+    while let TermNode::Application { fun, arg } = &*term.node {
+        first = Some(arg);
+        term = fun;
+    }
+    first.is_some_and(
+        |arg| matches!(&*arg.node, TermNode::Var { name } if goal.free_term_vars().contains(name)),
+    ) && is_eliminator(term)
+}
+
 /// Source random_search.iter_random_candidates: each attempt reuses the
 /// unchanged initialized state and advances the same Python RNG stream.
 pub struct RandomStream {
@@ -1721,6 +2022,121 @@ mod tests {
     }
     fn root(ty: Type) -> Partial {
         Partial::leaf(LiteralHole::new(Name::new("h", 701), ty))
+    }
+
+    #[test]
+    fn td_input_pop_and_child_completion_counts_differ_from_ordinary_fifo() {
+        let ctx = TypingContext::new(vec![]);
+        let reg = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut engine = LazyWalker::new(&0.into()).unwrap();
+        let options = EnumerationOptions {
+            max_depth: 0,
+            max_expansions: Some(1),
+            max_worklist: Some(8),
+            budget: None,
+            timeout_ms: 5000,
+        };
+        let goal = Type::builtin("Bool");
+        let initial = initial_partial(&ctx, &goal, false, &mut fresh, &reg).unwrap();
+        let mut stream =
+            TdInputStream::new(&ctx, initial, TdInputMode::Both, options, None).unwrap();
+        let mut actual = vec![];
+        while let InputPull::Candidate(Some(term)) = stream
+            .next_candidate(&mut engine, &ctx, &policy(), &mut fresh, &reg, None)
+            .unwrap()
+        {
+            actual.push(term);
+        }
+        assert_eq!(stream.pops, 1);
+        assert_eq!(actual.len(), 2);
+        assert_eq!(stream.end, Some(SearchEnd::ExpansionLimit));
+
+        let initial = initial_partial(&ctx, &goal, false, &mut fresh, &reg).unwrap();
+        let mut zero = TdInputStream::new(
+            &ctx,
+            initial,
+            TdInputMode::Both,
+            EnumerationOptions {
+                max_expansions: Some(0),
+                ..options
+            },
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            zero.next_candidate(&mut engine, &ctx, &policy(), &mut fresh, &reg, None)
+                .unwrap(),
+            InputPull::End
+        ));
+        assert_eq!(zero.pops, 0);
+    }
+
+    #[test]
+    fn td_random_failed_attempts_are_observable_and_not_end_of_stream() {
+        let ctx = TypingContext::new(vec![]);
+        let reg = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut engine = LazyWalker::new(&7.into()).unwrap();
+        let witness = engine.random_witness();
+        let initial =
+            initial_partial(&ctx, &Type::builtin("Int"), false, &mut fresh, &reg).unwrap();
+        let mut stream = TdInputStream::new(
+            &ctx,
+            initial,
+            TdInputMode::Random,
+            EnumerationOptions {
+                max_depth: 0,
+                max_expansions: Some(3),
+                max_worklist: Some(8),
+                budget: None,
+                timeout_ms: 5000,
+            },
+            None,
+        )
+        .unwrap();
+        for _ in 0..3 {
+            assert!(matches!(
+                stream
+                    .next_candidate(&mut engine, &ctx, &policy(), &mut fresh, &reg, None)
+                    .unwrap(),
+                InputPull::Candidate(None)
+            ));
+        }
+        assert!(matches!(
+            stream
+                .next_candidate(&mut engine, &ctx, &policy(), &mut fresh, &reg, None)
+                .unwrap(),
+            InputPull::End
+        ));
+        assert_eq!(stream.end, Some(SearchEnd::AttemptLimit));
+        assert_eq!(engine.random_witness(), witness);
+    }
+
+    #[test]
+    fn td_guidance_uses_exact_free_identity_on_the_first_rec_arg() {
+        let actual = Name::new("x", 123);
+        let other = Name::new("x", 124);
+        let goal = Type::new(
+            TypeNode::Refined {
+                name: Name::new("v", 133),
+                base: Type::builtin("Int"),
+                refinement: Liquid::variable(actual.clone()),
+            },
+            crate::ast::default_location(),
+        );
+        let rec = term(TermNode::Var {
+            name: Name::new("Box_rec", 125),
+        });
+        let app = |arg| {
+            term(TermNode::Application {
+                fun: rec.clone(),
+                arg: term(TermNode::Var { name: arg }),
+            })
+        };
+        assert!(bound_eliminator(&app(actual), &goal));
+        assert!(!bound_eliminator(&app(other), &goal));
+        assert!(!bound_eliminator(&rec, &goal));
     }
 
     #[test]

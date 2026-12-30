@@ -396,6 +396,54 @@ def stream_corpus():
     # satisfiable refined result. Random must not yield an invalid term.
     yield stream(e, ref(I, eq(V, lit(37))), sketch=single, site=H, depth=1, expansions=1, limit=6)
 
+    # TDSyn iter_input_candidates is not ordinary enumeration: every pop
+    # consumes a step, terminal/model children yield before later siblings,
+    # only unsolved partials are queued, failed random walks yield None.
+    for mode in ("tdsyn", "tdsyn_enumerative", "tdsyn_backward", "tdsyn_random"):
+        for ty in (I, B, F, SType, ref(I, lit(False))):
+            for depth, expansions, worklist in ((0, 0, 128), (0, 2, 128), (1, 2, 1)):
+                yield stream(
+                    [], ty, mode=mode, depth=depth, expansions=expansions, worklist=worklist, attempts=4, limit=8
+                )
+        for goal in (ab(I, B, x), ab(I, I, x), ab(I, ref(I, eq(V, vr("x", 810))), x)):
+            yield stream([], goal, mode=mode, depth=0, expansions=2, attempts=4, limit=8)
+        for d in (0, 1, 2):
+            yield stream(box_entries, box, mode=mode, depth=d, registry=reg, expansions=4, attempts=5, limit=8)
+        yield stream(box_entries, box, mode=mode, depth=1, registry=reg, expansions=4, worklist=0, attempts=5, limit=8)
+        for sketch in (single, duplicate, repeated, erased):
+            yield stream(
+                [var_entry(x, I), var_entry(pair, pair_ty)],
+                I,
+                mode=mode,
+                depth=1,
+                sketch=sketch,
+                site=H,
+                expansions=2,
+                attempts=3,
+                limit=5,
+            )
+
+    # A concrete variable mentioned by the result contract enables the
+    # source root recursor-priority lane, even without recursion guidance.
+    value, formal = n("value", 851), n("scrutinee", 852)
+    rec = n("Value_rec", 853)
+    entries = [
+        var_entry(value, I),
+        var_entry(rec, ab(I, ab(ab(I, I), ref(I, eq(V, vr("scrutinee", 852)))), formal)),
+    ]
+    for mode in ("tdsyn", "tdsyn_backward", "tdsyn_random"):
+        for seed in (2, 7):
+            yield stream(
+                entries,
+                ref(I, eq(V, vr("value", 851))),
+                mode=mode,
+                depth=1,
+                expansions=3,
+                attempts=4,
+                limit=6,
+                seed=seed,
+            )
+
 
 def joint_stream_corpus():
     from llvm_cpu_differential import request as source_request
@@ -473,13 +521,29 @@ def stream_oracle(r, context, skip, name, raw=False):
             patch.object(enumerative, "literal_completions", completions),
         ):
             terms = list(islice(it, r["limit"]))
+    elif r["mode"].startswith("tdsyn"):
+        mode = "random" if r["mode"] == "tdsyn_random" else "enumerative"
+        direction = "backward" if r["mode"] == "tdsyn_backward" else "both"
+        search = TDSynSynthesizer(mode, int(r["seed"]), direction=direction)
+        rng = search._rng
+        initial = S.initial_partial(context, goal, check_sketch=check) if check is not None else None
+        it = search.iter_input_candidates(
+            context,
+            goal,
+            skip,
+            r["max_depth"],
+            max_expansions=r["max_attempts"] if mode == "random" else r["max_expansions"],
+            max_worklist=r["max_worklist"],
+            initial=initial,
+        )
+        terms = list(islice(it, r["limit"]))
     else:
         it = iter_random_candidates(
             context, goal, name, metadata, rng, r["max_depth"], max_attempts=r["max_attempts"], check_sketch=check
         )
         terms = list(islice(it, r["limit"]))
     result = {
-        "terms": [encode("term", term) for term in terms],
+        "terms": [encode("term", term) if term is not None else None for term in terms],
         "stopped": len(terms) < r["limit"],
         "random_witness": rng_witness(rng),
         "stats": stats,

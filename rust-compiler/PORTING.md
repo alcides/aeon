@@ -5555,3 +5555,94 @@ synthesis and public LSP/CLI.
   cases retain their distinct sequences; neither is counted as
   exact model equality. All original corpus entries and unchanged
   solver bounds are retained. The draft stays nondefault and unmerged.
+
+## Checkpoint 76 — TDSyn input backend streams and property rotation
+
+- Port the actual bounded `TDSynSynthesizer.iter_input_candidates`
+  separately from ordinary enumeration. In TDSyn BFS every pop
+  counts against the bound. Solve/emit the pop before expansion,
+  then inspect its ordered eager children one at a time: emit the
+  terminal/model children immediately, and enqueue incomplete
+  children only if no models were found. Check the worklist after
+  each append, retain the paused sibling/model position and use
+  source-comparison deduplication. No expansion at a zero pop
+  allowance. Both-direction and backward-only modes use the actual
+  shared grammar. Root matching-input guidance orders the five
+  source lanes using exact free variable identity, the placed
+  replacement and constructor registry, not a heuristic on names.
+- Random TDSyn input attempts restart the same initialized partial
+  at depth zero; use joint SMT completion before uniformly choosing
+  the hole and one eager expansion, without terminal preference.
+  A failed walk yields an observable `None` and consumes the
+  attempt; only stream exhaustion ends the iteration. Preserve the
+  actual CPython RNG continuation and source ownership gate. Native
+  time/resource exhaustion remains an explicit error. This is not
+  the source's full iterative-budget TDSyn synthesis search.
+- The linked property-plan seam now accepts `tdsyn`,
+  `tdsyn_enumerative`, `tdsyn_backward`, `tdsyn_random`, alongside
+  ordinary `enumerative` and `random_search`. Each exact argument
+  position, specialised type and configured backend has its own
+  persistent stream, including the two equivalent source aliases.
+  Trial rotation never resets another backend's stream. Failed
+  random attempts count against the same source attempt bounds,
+  and every accepted input passes the actual whole-type and
+  dependency-sliced executable validation gate. Named one-action
+  PBT continuations, public one-step synthesis, lazy input mode,
+  full iterative constructor lanes/fitness orchestration and
+  public product backend scheduling remain separate stages.
+- PATH-absent focused differential: **404 actual source search
+  comparisons** (294 earlier + 110 TDSyn input streams): 28
+  `tdsyn`, 26 `tdsyn_enumerative`, 28 `tdsyn_backward`, 28
+  `tdsyn_random`. All 110 new streams compare exact ordered
+  terms/failed attempts, stop state and RNG witness. Across the
+  ordinary and TDSyn streams there are 586 candidate terms and 73
+  explicit failed random pulls, 140 stopped streams. Existing 8
+  real joint streams yield 38 products in 39 attempts. The earlier
+  two independent nonunique SMT sequences (17 native versus 12
+  source terms) retain their separate source type/runtime checks
+  rather than being reported as exact equality.
+- **33 actual linked property plans** (18 new, 31 ready, 206
+  checked argument values, two bounded exhaustion results); 120
+  additional checked argument values including alias-specific
+  rotation and all six configured backend names. The 111 scalar
+  sampling queries/2,231 independently checked values and prior
+  nonunique scalar/property evidence remain. Both final PATH-absent
+  smoke scripts pass. **301 required-LLVM Rust tests** pass
+  (three new: distinct pop bound, observable random failure, exact
+  root eliminator identity); all-target/all-feature build, strict
+  Clippy/fmt pass. Both boxed stream states keep the sampler enum
+  small without changing behavior. **235 focused frozen-source
+  Python tests** pass (enumerative/random, native QTT, PBT backend
+  and validation, TDSyn direction, expansion and candidate dedup).
+- Hosted exact checkpoints 74 and 75: Rust and Docs workflows
+  passed. Checkpoint 75 Python run 52840419453: 32 failed, 7,550
+  passed, 303 skipped, 30 subtests; 31 cvc5 1.5.0 construction
+  failures and one scikit-learn 1.10.0 removed
+  `PassiveAggressiveClassifier` import failure. The checkpoint
+  74 imported-class identity failure did not recur; optional
+  RL-MCTS repeats the cvc5 failure (42 passed, one failed).
+  The source example shard 5 separately timed out on
+  `examples/benchmarks/hakank/catalogue/wordsquare.ae`
+  (600.4 seconds, exit None, 252 other examples passed).
+  The exact PR base `bec02f84e8492746bb16374dd6a0e058bf59140e`
+  and checkpoint 75 have identical `aeon/` tree, that example,
+  Python lockfile, examples, pyproject and example runner; no
+  Python code or example change in this checkpoint either. The
+  timeout's precise cause is unverified and is not reported as a
+  successful source check. This draft does not fix those separate
+  source dependency or example issues.
+- Final native machine smoke without Python in the native PATH:
+  588 actual checked-source LLVM NDArray comparisons, zero
+  mismatches (LLVM 19.1.7). Both installed LLVM CLI modes: 65
+  exact results each, one contract guard, three unsupported,
+  three resource guards and three library guards, zero mismatches
+  in their stated contracts. All three generated table checks
+  pass. Pre-commit passes on the final code, fixtures and
+  documentation.
+- Final full native differential regression: **68,532 requests,
+  zero mismatches under the declared comparison contracts** (+128
+  actual requests). The final aggregate ran on the boxed,
+  all-feature native binary with unchanged corpus and solver
+  bounds; the two prior independently validated nonunique
+  streams retain their distinct sequences. No default compiler
+  change, release, or merge.

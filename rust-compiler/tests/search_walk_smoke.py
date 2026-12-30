@@ -41,7 +41,8 @@ def main():
         kind = q["request"]["kind"]
         if kind == "search_candidate_stream":
             counts[q["request"]["mode"] + "_streams"] += 1
-            counts["candidate_stream_terms"] += len(actual["terms"])
+            counts["candidate_stream_terms"] += sum(term is not None for term in actual["terms"])
+            counts["candidate_stream_failed_walks"] += sum(term is None for term in actual["terms"])
             counts["stream_stopped"] += actual["stopped"]
             continue
         if kind == "search_source_joint_random":

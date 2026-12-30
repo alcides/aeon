@@ -634,8 +634,8 @@ pub fn run(req: Request) -> Value {
             registry,
         } => {
             use aeon_compiler::search_walk::{
-                self, EnumerationOptions, EnumerativeStream, LazyWalker, RandomStream, SketchCheck,
-                WalkError, WalkOptions,
+                self, EnumerationOptions, EnumerativeStream, InputPull, LazyWalker, RandomStream,
+                SketchCheck, TdInputMode, TdInputStream, WalkError, WalkOptions,
             };
             use std::{collections::HashMap, time::Duration};
             let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
@@ -670,6 +670,47 @@ pub fn run(req: Request) -> Value {
                 let end;
                 let mut stats = None;
                 match mode.as_str() {
+                    "tdsyn" | "tdsyn_enumerative" | "tdsyn_backward" | "tdsyn_random" => {
+                        let mode = match mode.as_str() {
+                            "tdsyn_backward" => TdInputMode::Backward,
+                            "tdsyn_random" => TdInputMode::Random,
+                            _ => TdInputMode::Both,
+                        };
+                        let mut stream = TdInputStream::new(
+                            &ctx,
+                            initial,
+                            mode,
+                            EnumerationOptions {
+                                max_depth,
+                                max_expansions: if mode == TdInputMode::Random {
+                                    max_attempts
+                                } else {
+                                    max_expansions
+                                },
+                                max_worklist,
+                                budget: None,
+                                timeout_ms: 10_000,
+                            },
+                            gate,
+                        )?;
+                        let mut pulls = vec![];
+                        for _ in 0..limit {
+                            match stream.next_candidate(
+                                &mut walker,
+                                &ctx,
+                                &policy,
+                                &mut fresh,
+                                &registry,
+                                gate,
+                            )? {
+                                InputPull::Candidate(candidate) => pulls.push(candidate),
+                                InputPull::End => break,
+                            }
+                        }
+                        return Ok(
+                            json!({"terms": pulls, "stopped": stream.end.is_some(), "random_witness": walker.random_witness().to_string(), "stats": null}),
+                        );
+                    }
                     "enumerative" => {
                         let mut stream = EnumerativeStream::new(
                             &ctx,

@@ -463,6 +463,32 @@ def backend_corpus():
         q["request"].update(kind="property_source_plan", timeout_ms=15000, backends=list(backends))
         yield q
 
+    for backend in ("tdsyn", "tdsyn_enumerative", "tdsyn_backward", "tdsyn_random"):
+        for source, backends in (
+            ("def f:Int:=?h; @property(6) def law(x:Int):Bool:=f=1;", (backend,)),
+            ("def f:Int:=?h; @property(8) def law(x:Bool):Bool:=f=1;", ("random_search", backend)),
+            ("def f:Int:=?h; @property(4) def law(x:Int)(y:{v:Int|v=x}):Bool:=f=1;", (backend, "enumerative")),
+            (
+                "inductive Choice | a : Choice | b : Choice\ndef f:Int:=?h; @property(2) def law(x:Choice):Bool:=f=1;",
+                (backend,),
+            ),
+        ):
+            q = request(source)
+            q["op"] = "verification_driver"
+            q["request"].update(kind="property_source_plan", timeout_ms=15000, backends=list(backends))
+            yield q
+
+    # Equivalent source BFS aliases have distinct persistent streams;
+    # all configured modes can rotate without resetting a previously used one.
+    for backends in (
+        ("tdsyn", "tdsyn_enumerative"),
+        ("tdsyn", "tdsyn_random", "tdsyn_backward", "tdsyn_enumerative", "enumerative", "random_search"),
+    ):
+        q = request("def f:Int:=?h; @property(12) def law(x:Int):Bool:=f=1;")
+        q["op"] = "verification_driver"
+        q["request"].update(kind="property_source_plan", timeout_ms=15000, backends=list(backends))
+        yield q
+
     # Distinct bounded stream: an uninhabited domain must report
     # exhaustion rather than passing an empty corpus.
     q = request("type Empty; def f:Int:=?h; @property(1) def law(x:Empty):Bool:=f=1;")

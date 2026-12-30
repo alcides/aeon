@@ -233,7 +233,7 @@ fn child_mut(node: &mut TermNode, step: Child) -> Result<&mut Term> {
         _ => return Err("zipper path does not match term".into()),
     })
 }
-fn term_at<'a>(mut t: &'a Term, path: &[Child]) -> Result<&'a Term> {
+pub(crate) fn term_at<'a>(mut t: &'a Term, path: &[Child]) -> Result<&'a Term> {
     if path.len() > MAX_DEPTH {
         return Err("search worklist resource limit".into());
     }

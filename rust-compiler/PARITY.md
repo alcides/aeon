@@ -3388,3 +3388,59 @@ result, distinct bounded proposals, no residual holes, and source
 typechecking and actual runtime result on every term of both streams.
 This is not exact ordered model-stream equivalence, nor an assertion
 that arbitrary synthesized programs satisfy a runtime contract.
+
+### TDSyn input backend streams (checkpoint 76)
+
+The source input-only `TDSynSynthesizer.iter_input_candidates` is a
+distinct continuation protocol, not an alias for ordinary FIFO search or
+`TDSynSynthesizer.synthesize`. It peels leading function binders at depth
+zero in the same source scope and checks feasibility of the initial
+partial. Its default eager expansion with `_iteration == 0` and no
+recursive guidance preserves the source's backward-then-forward candidate
+order; backward mode omits the forward actions. If the root expansion
+includes a recursor whose first applied argument is a variable appearing
+free in the original goal contract, it orders the five source lanes
+(bound eliminators, completed constructor folds, complete values,
+ordinary incomplete productions, nested eliminators). Use exact variable
+identity, the actual replacement at the zipper path, and the constructor
+registry rather than inferring this ordering from display text.
+
+In bounded TDSyn BFS, **every** pop consumes an expansion slot, including
+a closed initial partial. Emit each complete term or joint scalar model
+of that pop once using source term equality, then expand the original
+incomplete pop even when it yielded models. Produce the eager expansion
+list before consuming its first child; inspect each child immediately.
+Emit complete children or child SMT completions directly, and enqueue
+only incomplete children with no completions. Check the worklist bound
+after each append, not after a whole batch. Generator pulls preserve
+the pending sibling position and model rows. Zero expansions emits
+nothing; normal count exhaustion differs from a native hard timeout.
+
+Random TDSyn input search resets the initialized partial's depth to zero
+each attempt, calls joint literal completion before choosing a hole,
+uniformly chooses one eager expansion without terminal preference,
+and performs at most twice the configured depth steps. It returns an
+observable failed attempt (`None`) when no complete feasible candidate
+was found, rather than hiding that attempt or terminating the stream.
+The exact seeded RNG continues across both successes and failures.
+Initial, expanded, and SMT-completed sketches use the same whole-root
+or supplied linked-sketch ownership gate. Every proposed input still
+needs the common source-shaped independent whole-type validation and
+runtime dependency-slice check.
+
+The linked property-plan seam now accepts `tdsyn`,
+`tdsyn_enumerative`, `tdsyn_backward`, and `tdsyn_random` in addition
+to `random_search` and ordinary `enumerative`. The two equivalent
+source BFS names have separate configured streams when rotated;
+stream keys include argument position, exact specialised type and
+backend name. Source random TDSyn failed attempts count against the
+same PBT attempt bounds. Backend-specific count exhaustion is an
+unavailable input search, never an accepted empty property corpus.
+Actual source candidate stream sequences, failed attempts, stopped
+states and RNG witness are compared directly; actual source property
+plans compare the full accepted deterministic input corpora and types.
+This does not extend the earlier nonunique model-choice comparison to
+these new deterministic cases. Named individual one-step PBT actions,
+lazy TDSyn input configuration outside the PBT modes, full synthesis
+fair constructor lanes/recursive guidance across iterations, and
+optimization and product CLI/LSP integration remain separate stages.
