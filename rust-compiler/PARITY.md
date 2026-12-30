@@ -2867,3 +2867,33 @@ limits and the independent source oracle. Prior exact Rust individual
 tests/smoke/install and Docs CI passed; aggregate CI was pending at
 last check. Python baseline dependency failures remain documented in
 PORTING.md.
+
+### Checkpoint 58: shared scalar lets before collective stages
+
+Source scalar lets survive array normalization and lower their RHS
+exactly once before substituting the returned stage value into the
+body. Native normalized scalar bindings retain lexical scope and
+concrete scalar type, including typed scalar Rec, and local functions
+may capture active caller scalar lets. A computed RHS is a real scalar
+machine stage with its declared return width, not an inlined callback
+expression; literal/variable aliases use zero extra launches.
+Unused computed RHS still launches. Retain evaluation order before
+branches and inside selected arms, and do not fuse through a retained
+scalar-let barrier that the source planner does not eliminate.
+
+43 additional checked machine comparisons distinguish widened
+arithmetic narrowed at shared return, shared scan/map capture,
+literal/alias versus unused computed RHS, shadowed locals, branch-local
+and outer binding, local-function capture/body, inner array dependency
+and Float, ranks 1–3 and zero extents. Independent actual raw source
+and native witnesses compare launch/owner/version, identity arm without
+launch, and invalid axis after scalar and successful upstream map
+publication. Wrong declared scalar type rejected. No claim for
+arbitrary scalar calls/array-dependent RHS or local binders inside RHS,
+direct typed anonymous functions or scalar-result reduction/Unit,
+wider providers/GPU, synthesis, LSP/public CLI.
+
+Validated: 66,983 aggregate differential requests, zero mismatches;
+386 standalone checked NDArray machine cases, zero mismatches;
+256 Rust tests with LLVM required; 54 installed CLI exact and 54
+native-only cases, plus the same contract/guard checks.

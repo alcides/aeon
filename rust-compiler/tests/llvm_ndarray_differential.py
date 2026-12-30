@@ -79,6 +79,7 @@ def corpus():
     yield from helper_schedule_corpus()
     yield from computed_helper_corpus()
     yield from local_helper_corpus()
+    yield from shared_scalar_corpus()
 
 
 def row_corpus():
@@ -564,3 +565,61 @@ def local_helper_corpus():
         + "NDArray.zipWith (helper a) (helper b) (fun x => fun y => x-y); "
         + "def main(u:Int):(Array Int):=to_array (run (full1 4 2) (full1 4 3) 7);"
     )
+
+
+def shared_scalar_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for dims in [(4,), (0,), (2, 3), (2, 0), (2, 1, 3)]:
+        rank = len(dims)
+        ty = f"(NDArray Int Rank{rank})"
+        create = f"(full{rank} {' '.join(map(str, dims))} 7)"
+        for body, bias in [
+            ("let seed:=bias+1 in NDArray.map a (fun x => x+seed/2)", 2147483647),
+            ("let seed:Int:=bias+1 in NDArray.map a (fun x => x+seed/2)", 2147483647),
+            ("let seed:=bias+1 in NDArray.map (NDArray.scan a (fun x => fun y => x+y) seed) (fun x => x+seed)", 3),
+            ("let seed:=bias+1 in NDArray.map a (fun x => x*2)", 3),
+            ("let seed:=3 in NDArray.map a (fun x => x+seed)", 7),
+            ("let seed:=bias in NDArray.map a (fun x => x+seed)", 7),
+        ]:
+            yield request(
+                pre
+                + f"@llvm\ndef run(1 a:{ty})(bias:Int):{ty}:={body}; "
+                + f"def main(u:Int):(Array Int):=to_array (to_1d (run {create} {bias}));"
+            )
+    one = "(NDArray Int Rank1)"
+    for gate in ["true", "false"]:
+        for body in [
+            "if gate then let seed:=bias+1 in NDArray.map a (fun x => x+seed) else NDArray.map a (fun x => x)",
+            "let seed:=bias+1 in if gate then NDArray.map a (fun x => x+seed) else a",
+            "let gate2:=!gate in if gate2 then NDArray.map a (fun x => x+bias) else a",
+        ]:
+            yield request(
+                pre
+                + f"@llvm\ndef run(1 a:{one})(bias:Int)(gate:Bool):{one}:={body}; "
+                + f"def main(u:Int):(Array Int):=to_array (run (from_array #[1,2,3,4]) 7 {gate});"
+            )
+    for body, bias in [
+        (
+            f"let seed:=bias+1 in let helper : (1 arr:{one}) -> {one} := fun arr => NDArray.map arr (fun x => x+seed/2) in helper a",
+            2147483647,
+        ),
+        ("let seed:=bias+1 in let seed:=seed*2 in NDArray.map a (fun x => x+seed/2)", 2147483647),
+        ("NDArray.map (let seed:=bias+1 in NDArray.map a (fun x => x+seed)) (fun x => x*2)", 7),
+        ("NDArray.map (let seed:=3 in NDArray.map a (fun x => x+seed)) (fun x => x*2)", 7),
+        (
+            f"let helper : (1 arr:{one}) -> (n:Int) -> {one} := fun arr => fun n => let seed:Int:=n+1 in NDArray.map arr (fun x => x+seed/2) in helper a (bias+1)",
+            2147483646,
+        ),
+    ]:
+        yield request(
+            pre
+            + f"@llvm\ndef run(1 a:{one})(bias:Int):{one}:={body}; "
+            + f"def main(u:Int):(Array Int):=to_array (run (from_array #[1,2,3,4]) {bias});"
+        )
+    for n in [0, 4]:
+        typ = "(NDArray Float Rank1)"
+        yield request(
+            pre
+            + f"@llvm\ndef run(1 a:{typ})(bias:Float):{typ}:=let seed:=bias + 1.0 in NDArray.map a (fun x => x + (seed - 16777216.0)); "
+            + f"def main(u:Int):(Array Float):=to_array (run (full1 {n} 1.0) 16777216.0);"
+        )

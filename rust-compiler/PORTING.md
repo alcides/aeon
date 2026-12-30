@@ -3972,3 +3972,70 @@ Next: shared scalar lets (stage return-width and evaluation-order
 parity), direct typed anonymous collective callee, scalar-result
 reduction composition/Unit/discard, wider providers/backends,
 synthesis and public LSP/CLI.
+
+## Checkpoint 58 — shared scalar lets in native collective schedules
+
+- **Source correspondence:** `aeon/llvm/array_plan.py::normalize`
+  keeps scalar LLVMLet values shared, unlike single-use owned array
+  lets and function-value bindings. `build_plans::lower` lowers
+  the RHS before substituting the resulting variable/literal in the
+  body. A computed scalar RHS is a real typed machine stage with an
+  ordinary result-width boundary; literal and variable aliases add
+  no launch. Even an unused computed binding is evaluated. The
+  native normalizer retains typed and untyped scalar lets in the
+  normalized array tree, checks their concrete pure scalar types in
+  lexical scope (including active scalar locals), and allows typed
+  local collective functions to capture those scalars. Typed scalar
+  Rec is handled only with supported multiplicity and nonmutual,
+  nonrecursive scalar RHS. Ownership captures and unmatched names
+  remain rejected.
+- The private builder lowers the scalar RHS once, then substitutes
+  its resolved stage slot or literal (not the original computation)
+  into the normalized body, preserving checked concrete type
+  instantiations and lexical scope. This preserves the staged Int
+  return-width distinction: a shared `bias+1` at Int max wraps to a
+  narrowed negative value before the callback division, unlike a
+  directly inlined actual from checkpoint 56. Literal/alias bindings
+  do not create an artificial launch. Scalar lets inside array
+  dependency expressions remain separate from adjacent map fusion;
+  outer scalar lets run before branching, whereas branch-local lets
+  execute only in their selected arm.
+- **Characterization:** 43 additional checked source/native actual
+  machine programs compare rank 1–3, zero extents, widened result
+  narrowing, untyped/typed scalar lets, shared scan and callback
+  capture, unused computed binding, literal/slot alias, nested and
+  shadowed scalar bindings, branch conditions, local typed helper
+  capture and scalar let in its body, inner array let and Float
+  rounding. Separate actual source/native raw witnesses verify
+  computed versus literal/alias launch and owner version, outer versus
+  selected-arm scalar computation (including zero-launch identity
+  arm), invalid axis after scalar stage then upstream map (the
+  successful mutation remains published). Raw native wrong declared
+  scalar type is rejected. Installed CLI demonstrates the narrowed
+  shared scalar width rather than the inlined-actual result.
+- **Boundaries:** arbitrary scalar selected calls or array-dependent
+  RHS, scalar let values with nested local binders outside the
+  supported primitive/If grammar, direct typed anonymous collective
+  normalization, shared owned array bindings crossing branches,
+  scalar-result reduction composition and Unit/discard remain future
+  work; broader provider/GPU/synthesis/public product parity unclaimed.
+  Python production unchanged.
+- **Validation:** 66,983 aggregate differential requests, zero
+  mismatches (+43 actual checked-source machine programs); 386
+  standalone PATH-absent checked NDArray machine comparisons, zero
+  mismatches. 256 Rust tests with LLVM required, 43 focused original
+  Python CPU tests (54 deselected, six warnings). Installed CLI:
+  54 exact source comparisons and 54 native-only successes, one
+  contract and three each unsupported/resource/library guards in
+  each run. All-target/all-feature build, fmt, Clippy -D warnings,
+  three generator checks passed. LLVM 19.1.7 vs source 22.1.0.
+  Previous checkpoint 57 hosted Rust and Docs workflows passed;
+  Python application full suite had 32 known dependency failures
+  (31 cvc5 API construction, one scikit-learn removed classifier;
+  7,551 passed) and the existing cvc5 failure in rl_mcts optional job.
+  Unchanged Python production; these failures remain separate.
+- **Next:** scalar-result reduction composition and terminal Unit/
+  discard (checked source reduce-borrow, map-reduce, filter-reduce,
+  discard and nested reduction probes all use actual machine stages);
+  direct typed anonymous collective callee, wider providers/GPU,
+  synthesis and LSP/public CLI.

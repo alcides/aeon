@@ -488,6 +488,46 @@ def reference_elementwise_owner_witness():
         assert "Recursive array pipelines" in str(e)
     else:
         raise AssertionError("Source nested direct same-helper call unexpectedly accepted")
+    # Shared scalar lets stage computed RHS once and return the source
+    # logical width before callback use. A literal/slot creates no stage.
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun bias => let seed = bias+1 in NDArray_map a (fun x => x+seed/2)",
+        [one, LLVMInt],
+        one,
+    )
+    assert len(plan.steps) == 2
+    a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+    before, version = calls, a._storage.version
+    assert run(a, 2147483647) is a
+    assert list(a.data) == [-1073741823, -1073741822, -1073741821, -1073741820]
+    assert calls == before + 2 and a._storage.version - version == 1
+    for body, launches in [
+        ("let seed = bias+1 in if gate then NDArray_map a (fun x => x+seed) else a", 1),
+        ("if gate then let seed = bias+1 in NDArray_map a (fun x => x+seed) else a", 0),
+    ]:
+        run, _, _ = compile_plan(backend, "fun a => fun bias => fun gate => " + body, [one, LLVMInt, LLVMBool], one)
+        a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+        before, version = calls, a._storage.version
+        assert run(a, 7, False) is a and list(a.data) == [1, 2, 3, 4]
+        assert calls == before + launches and a._storage.version == version
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun dim => let seed = dim+1 in NDArray_reduce_axis "
+        "(NDArray_map a (fun x => x+3)) seed (fun x => fun y => x+y) 1",
+        [two, LLVMInt],
+        two,
+    )
+    assert len(plan.steps) == 3
+    a = NDArray(ManagedArray([1, 2, 3, 4, 5, 6]), (2, 3))
+    before, version = calls, a._storage.version
+    try:
+        run(a, 1)
+    except IndexError:
+        assert calls == before + 2 and list(a.data) == [4, 5, 6, 7, 8, 9]
+        assert a._storage.version - version == 1
+    else:
+        raise AssertionError("Invalid shared scalar axis accepted")
     backend.executor.execute = execute
     # Inclusive and exclusive scans each reuse the original owner.
     for exclusive in (False, True):

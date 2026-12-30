@@ -276,6 +276,25 @@ fn used(
             used(body, scope, bound, out, work, depth + 1)?;
             bound.pop();
         }
+        TermNode::Rec {
+            var_name,
+            var_type,
+            var_value,
+            body,
+            multiplicity,
+            mutual_group_id,
+            companions,
+            ..
+        } if Scalar::of(var_type).is_ok_and(scalar)
+            && matches!(multiplicity, Multiplicity::One | Multiplicity::Omega)
+            && mutual_group_id.is_none()
+            && companions.is_empty() =>
+        {
+            used(var_value, scope, bound, out, work, depth + 1)?;
+            bound.push(var_name.clone());
+            used(body, scope, bound, out, work, depth + 1)?;
+            bound.pop();
+        }
         TermNode::If {
             cond,
             then,
@@ -311,6 +330,21 @@ fn contains_collective(
         TermNode::Let {
             var_value, body, ..
         } => vec![var_value, body],
+        TermNode::Rec {
+            var_type,
+            var_value,
+            body,
+            multiplicity,
+            mutual_group_id,
+            companions,
+            ..
+        } if Scalar::of(var_type).is_ok_and(scalar)
+            && matches!(multiplicity, Multiplicity::One | Multiplicity::Omega)
+            && mutual_group_id.is_none()
+            && companions.is_empty() =>
+        {
+            vec![var_value, body]
+        }
         TermNode::If {
             cond,
             then,
@@ -375,6 +409,33 @@ fn instantiate(
             body: go(body)?,
             multiplicity: *multiplicity,
         },
+        TermNode::Rec {
+            var_name,
+            var_type,
+            var_value,
+            body,
+            multiplicity,
+            mutual_group_id,
+            companions,
+            decreasing_by,
+        } if binder(var_name)
+            && Scalar::of(var_type).is_ok_and(scalar)
+            && matches!(multiplicity, Multiplicity::One | Multiplicity::Omega)
+            && mutual_group_id.is_none()
+            && companions.is_empty()
+            && decreasing_by.is_empty() =>
+        {
+            TermNode::Rec {
+                var_name: var_name.clone(),
+                var_type: var_type.clone(),
+                var_value: go(var_value)?,
+                body: go(body)?,
+                multiplicity: *multiplicity,
+                mutual_group_id: None,
+                companions: vec![],
+                decreasing_by: vec![],
+            }
+        }
         TermNode::If {
             cond,
             then,
@@ -410,6 +471,7 @@ struct Normalizer<'a> {
     params: &'a HashMap<Name, Ref>,
     definitions: &'a [Definition],
     locals: HashMap<Name, Definition>,
+    scalar_locals: HashMap<Name, Ref>,
     stack: Vec<Name>,
     inlined: bool,
     aliases: HashMap<Name, Option<ArrayExpr>>,
@@ -436,6 +498,80 @@ impl Normalizer<'_> {
             .collect()
     }
 
+    fn scalar_scope(&self) -> HashMap<Name, Ref> {
+        // Types only during normalization. The builder assigns real
+        // scalar stage slots once, at the retained lexical binding.
+        let mut scope = self.params.clone();
+        scope.extend(
+            self.scalar_locals
+                .iter()
+                .map(|(n, r)| (n.clone(), r.clone())),
+        );
+        scope
+    }
+
+    fn scalar_type(&mut self, t: &Term) -> Option<Scalar> {
+        scalar_actual_type(t, &self.scalar_scope(), &mut self.budget, 0)
+    }
+
+    /// The source planner keeps shared scalar lets until host lowering.
+    /// Never substitute a computed RHS directly into a callback: a
+    /// separate typed scalar stage must return its declared width once.
+    fn scalar_binding(&mut self, original: &Term, ty: Scalar, depth: usize) -> Option<ArrayExpr> {
+        let (name, value, body, multiplicity) = match &*peel(original).ok()?.node {
+            TermNode::Let {
+                var_name,
+                var_value,
+                body,
+                multiplicity,
+            }
+            | TermNode::Rec {
+                var_name,
+                var_value,
+                body,
+                multiplicity,
+                ..
+            } => (var_name, var_value, body, *multiplicity),
+            _ => return None,
+        };
+        if !matches!(multiplicity, Multiplicity::One | Multiplicity::Omega)
+            || self.params.contains_key(name)
+            || self.scalar_locals.contains_key(name)
+            || self.aliases.contains_key(name)
+            || self.locals.contains_key(name)
+            || self.ops.contains_key(name)
+            || self.definitions.iter().any(|d| d.name == *name)
+            || scalar_primitive(name)
+        {
+            return None;
+        }
+        let value = self.scalar_term(value)?;
+        self.scalar_locals.insert(
+            name.clone(),
+            Ref {
+                name: name.clone(),
+                slot: 0,
+                ty,
+            },
+        );
+        let result = self.normalize(body, depth + 1);
+        self.scalar_locals.remove(name)?;
+        let result = result?;
+        self.inlined = true; // also permits a zero-launch literal/slot binding
+        Some(ArrayExpr {
+            ty: result.ty,
+            term: Term::new(
+                TermNode::Let {
+                    var_name: name.clone(),
+                    var_value: value,
+                    body: result.term,
+                    multiplicity,
+                },
+                original.loc.clone(),
+            ),
+        })
+    }
+
     fn scalar_term(&mut self, t: &Term) -> Option<Term> {
         // Do not move an owned alias or a function value under a scalar
         // expression or callback. Only their supported application sites
@@ -453,6 +589,7 @@ impl Normalizer<'_> {
     /// a machine-call ABI or interpreting closures at run time.
     fn local_definition(&mut self, name: &Name, ty: &Type, value: &Term) -> Option<Definition> {
         if self.params.contains_key(name)
+            || self.scalar_locals.contains_key(name)
             || self.aliases.contains_key(name)
             || self.locals.contains_key(name)
             || self.definitions.iter().any(|d| d.name == *name)
@@ -483,6 +620,7 @@ impl Normalizer<'_> {
                 || var_name == name
                 || params.contains(var_name)
                 || self.params.contains_key(var_name)
+                || self.scalar_locals.contains_key(var_name)
                 || self.aliases.contains_key(var_name)
                 || self.locals.contains_key(var_name)
                 || self.ops.contains_key(var_name)
@@ -505,7 +643,7 @@ impl Normalizer<'_> {
         // and ordinary selected scalar callback calls remain available
         // to the existing native emitter.
         let mut scope = self.local_scope();
-        scope.extend(self.params.iter().map(|(n, r)| (n.clone(), r.clone())));
+        scope.extend(self.scalar_scope());
         scope.insert(
             name.clone(),
             Ref {
@@ -556,6 +694,7 @@ impl Normalizer<'_> {
             .clone();
         if self.stack.contains(name)
             || self.params.contains_key(name)
+            || self.scalar_locals.contains_key(name)
             || self.aliases.contains_key(name)
             || !matches!(d.sig.result, Scalar::NDArray(..))
             || d.params.len() != args.len()
@@ -585,7 +724,7 @@ impl Normalizer<'_> {
                     value.term
                 } else if scalar(*ty) {
                     let arg = self.scalar_term(arg)?;
-                    if scalar_actual_type(&arg, self.params, &mut self.budget, 0)? != *ty {
+                    if self.scalar_type(&arg)? != *ty {
                         return None;
                     }
                     peel(&arg).ok()?.clone()
@@ -598,7 +737,7 @@ impl Normalizer<'_> {
             }
             let mut counts = HashMap::new();
             let mut caller = self.local_scope();
-            caller.extend(self.params.iter().map(|(n, r)| (n.clone(), r.clone())));
+            caller.extend(self.scalar_scope());
             let body = instantiate(
                 &d.body,
                 &bindings,
@@ -686,6 +825,14 @@ impl Normalizer<'_> {
                 {
                     return None;
                 }
+                if let Ok(ty) = Scalar::of(var_type)
+                    && scalar(ty)
+                {
+                    if self.scalar_type(var_value)? != ty {
+                        return None;
+                    }
+                    return self.scalar_binding(t, ty, depth);
+                }
                 let definition = self.local_definition(var_name, var_type, var_value)?;
                 self.locals.insert(var_name.clone(), definition);
                 let result = self.normalize(body, depth + 1);
@@ -702,8 +849,12 @@ impl Normalizer<'_> {
                 body,
                 multiplicity,
             } => {
+                if let Some(ty) = self.scalar_type(var_value) {
+                    return self.scalar_binding(t, ty, depth);
+                }
                 if *multiplicity != Multiplicity::One
                     || self.params.contains_key(var_name)
+                    || self.scalar_locals.contains_key(var_name)
                     || self.aliases.contains_key(var_name)
                     || self.locals.contains_key(var_name)
                 {
@@ -893,6 +1044,32 @@ impl Builder<'_> {
         }
         match &*peel(t).ok()?.node {
             TermNode::Var { name } => return self.scope.get(name).cloned(),
+            TermNode::Let {
+                var_name,
+                var_value,
+                body,
+                ..
+            } => {
+                // All remaining lets here are normalized scalar lets.
+                // Lower RHS first (including when unused); computed RHS
+                // gets a real scalar return boundary, literal/slot none.
+                // Substitute the resolved scalar, not the old expression,
+                // to retain sharing and the source launch/width semantics.
+                if self.scope.contains_key(var_name) || scalar_primitive(var_name) {
+                    return None;
+                }
+                let ty = scalar_actual_type(var_value, &self.scope, &mut self.budget, 0)?;
+                let value = self.scalar_operand(var_value, ty)?;
+                let body = instantiate(
+                    body,
+                    &HashMap::from([(var_name.clone(), value)]),
+                    &mut HashMap::new(),
+                    &self.scope,
+                    &mut self.budget,
+                    0,
+                )?;
+                return self.lower(&body, depth + 1);
+            }
             TermNode::If {
                 cond,
                 then,
@@ -1094,6 +1271,7 @@ pub(super) fn expand(
             params: &builder.scope,
             definitions: defs,
             locals: HashMap::new(),
+            scalar_locals: HashMap::new(),
             stack: vec![d.name.clone()],
             inlined: false,
             aliases: HashMap::new(),
@@ -1218,6 +1396,212 @@ mod tests {
             facts: vec![],
             result_fact: None,
         }
+    }
+
+    #[test]
+    fn shared_scalar_let_stages_once_before_branch_and_narrows_width() {
+        let map = Name::new("NDArray_map", 1);
+        let a = Name::new("a", 3);
+        let x = Name::new("x", 5);
+        let bias = Name::new("bias", 6);
+        let seed = Name::new("seed", 7);
+        let gate = Name::new("gate", 8);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let ops = HashMap::from([(map.clone(), arrays::ArrayOp::ND(Op::Map))]);
+        let mapped = |callback| operation(&map, &["Int", "Int", "Rank1"], vec![var(&a), callback]);
+        let let_seed = |rhs, body| {
+            term(TermNode::Let {
+                var_name: seed.clone(),
+                var_value: rhs,
+                body,
+                multiplicity: Multiplicity::Omega,
+            })
+        };
+        let rhs = bin("+", var(&bias), int(1));
+        let callback = lambda(&x, bin("+", var(&x), bin("/", var(&seed), int(2))));
+        let computed = let_seed(rhs.clone(), mapped(callback.clone()));
+        let typed = term(TermNode::Rec {
+            var_name: seed.clone(),
+            var_type: Type::builtin("Int"),
+            var_value: rhs.clone(),
+            body: mapped(callback.clone()),
+            decreasing_by: vec![],
+            multiplicity: Multiplicity::Omega,
+            mutual_group_id: None,
+            companions: vec![],
+        });
+        let unused = let_seed(rhs.clone(), mapped(lambda(&x, bin("+", var(&x), int(3)))));
+        let literal = let_seed(int(6), mapped(callback.clone()));
+        let alias = let_seed(var(&bias), mapped(callback.clone()));
+        let outer = let_seed(
+            rhs.clone(),
+            term(TermNode::If {
+                cond: var(&gate),
+                then: mapped(callback.clone()),
+                otherwise: var(&a),
+            }),
+        );
+        let inner = term(TermNode::If {
+            cond: var(&gate),
+            then: let_seed(rhs, mapped(callback)),
+            otherwise: var(&a),
+        });
+        let args = vec![
+            (a.clone(), ty),
+            (bias.clone(), Scalar::I32),
+            (gate.clone(), Scalar::Bool),
+        ];
+        let defs = [
+            definition("computed", 10, args.clone(), ty, computed),
+            definition("typed", 11, args.clone(), ty, typed),
+            definition("unused", 12, args.clone(), ty, unused),
+            definition("literal", 13, args.clone(), ty, literal),
+            definition("alias", 14, args.clone(), ty, alias),
+            definition("outer", 15, args.clone(), ty, outer),
+            definition("inner", 16, args.clone(), ty, inner),
+        ];
+        let expanded = expand(&defs, &ops).unwrap();
+        assert_eq!(expanded.schedules[&0].steps.len(), 2);
+        assert_eq!(expanded.schedules[&1].steps.len(), 2);
+        assert_eq!(expanded.schedules[&2].steps.len(), 2);
+        assert_eq!(expanded.schedules[&3].steps.len(), 1);
+        assert_eq!(expanded.schedules[&4].steps.len(), 1);
+        assert!(matches!(&expanded.schedules[&5].steps[..],
+            [Step::Launch { .. }, Step::Branch { yes, no, .. }] if yes.len()==1 && no.is_empty()));
+        assert!(matches!(&expanded.schedules[&6].steps[..],
+            [Step::Branch { yes, no, .. }] if yes.len()==2 && no.is_empty()));
+        let program = match CpuProgram::compile(&defs, &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("actual shared scalar let: {e}"),
+        };
+        let wide = vec![-1073741823, -1073741822, -1073741821, -1073741820];
+        let cases = [
+            (0, i64::from(i32::MAX), true, wide.clone(), 2, 1),
+            (1, i64::from(i32::MAX), true, wide.clone(), 2, 1),
+            (2, 7, true, vec![4, 5, 6, 7], 2, 1),
+            (3, 7, true, vec![4, 5, 6, 7], 1, 1),
+            (4, 6, true, vec![4, 5, 6, 7], 1, 1),
+            (5, i64::from(i32::MAX), true, wide.clone(), 2, 1),
+            (5, 7, false, vec![1, 2, 3, 4], 1, 0),
+            (6, i64::from(i32::MAX), true, wide, 2, 1),
+            (6, 7, false, vec![1, 2, 3, 4], 0, 0),
+        ];
+        for (i, n, choose, expected, launches, version) in cases {
+            let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                [1, 2, 3, 4].into_iter().map(value).collect(),
+            )));
+            let a_value = NDArray::from_host(host.clone(), vec![4]).unwrap();
+            let calls = program.calls();
+            let result = program
+                .invoke(
+                    i,
+                    &[
+                        a_value.clone(),
+                        value(n),
+                        Rc::new(RuntimeValue::Bool(choose)),
+                    ],
+                )
+                .unwrap();
+            assert!(Rc::ptr_eq(&a_value, &result));
+            assert_eq!(cells(&a_value), expected);
+            assert_eq!(program.calls(), calls + launches);
+            let RuntimeValue::ManagedArray(host) = &*host else {
+                panic!()
+            };
+            assert_eq!(host.version(), version);
+        }
+        let wrong = term(TermNode::Rec {
+            var_name: seed,
+            var_type: Type::builtin("Bool"),
+            var_value: int(3),
+            body: mapped(lambda(&x, var(&x))),
+            decreasing_by: vec![],
+            multiplicity: Multiplicity::Omega,
+            mutual_group_id: None,
+            companions: vec![],
+        });
+        let invalid = definition("wrong_scalar_type", 17, args, ty, wrong);
+        assert!(
+            expand(std::slice::from_ref(&invalid), &ops)
+                .unwrap()
+                .schedules
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn shared_scalar_axis_let_keeps_preceding_stage_publication_on_failure() {
+        let map = Name::new("NDArray_map", 1);
+        let axis = Name::new("NDArray_reduce_axis", 2);
+        let a = Name::new("a", 3);
+        let x = Name::new("x", 5);
+        let y = Name::new("y", 6);
+        let dim = Name::new("dim", 7);
+        let seed = Name::new("seed", 8);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 2);
+        let ops = HashMap::from([
+            (map.clone(), arrays::ArrayOp::ND(Op::Map)),
+            (axis.clone(), arrays::ArrayOp::ND(Op::ReduceAxis)),
+        ]);
+        let mapped = operation(
+            &map,
+            &["Int", "Int", "Rank2"],
+            vec![var(&a), lambda(&x, bin("+", var(&x), int(3)))],
+        );
+        let reduced = operation(
+            &axis,
+            &["Int", "Rank2"],
+            vec![
+                mapped,
+                var(&seed),
+                lambda(&x, lambda(&y, bin("+", var(&x), var(&y)))),
+                int(1),
+            ],
+        );
+        let body = term(TermNode::Let {
+            var_name: seed,
+            var_value: bin("+", var(&dim), int(1)),
+            body: reduced,
+            multiplicity: Multiplicity::Omega,
+        });
+        let d = definition(
+            "shared_axis",
+            9,
+            vec![(a, ty), (dim, Scalar::I32)],
+            ty,
+            body,
+        );
+        let program = match CpuProgram::compile(&[d], &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("shared axis let: {e}"),
+        };
+        let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+            [1, 2, 3, 4, 5, 6].into_iter().map(value).collect(),
+        )));
+        let a_value = NDArray::from_host(host.clone(), vec![2, 3]).unwrap();
+        let calls = program.calls();
+        assert_eq!(
+            program.invoke(0, &[a_value.clone(), value(1)]).unwrap_err(),
+            RuntimeError::Index
+        );
+        assert_eq!(program.calls(), calls + 2); // scalar let then map, no invalid axis launch
+        assert_eq!(cells(&a_value), vec![4, 5, 6, 7, 8, 9]);
+        let RuntimeValue::ManagedArray(host) = &*host else {
+            panic!()
+        };
+        assert_eq!(host.version(), 1);
     }
 
     #[test]
