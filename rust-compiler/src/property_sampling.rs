@@ -3,12 +3,15 @@
 //! arbitrary samples for unimplemented grammar expansions.
 use crate::{
     ast::{CoreValue, Literal, Term, TermNode, Type, TypeNode, default_location},
+    bindings::BinderData,
     core_typing::{TypingContext, TypingError},
     core_value_substitute::substitution_in_type,
     decorators::Metadata,
     inductives::ConstructorRegistry,
     literal_models::{LiteralHole, has_refinement, solve_literals_with_status},
     name::{FreshCounter, Name},
+    search_components::SkipPolicy,
+    search_walk::{self, LazyWalker, WalkError, WalkInitial, WalkOptions, WalkOutcome},
     search_worklist::{Partial, closed_scalar_expansions},
     theorem_completion::get_holes,
     verification_driver::{CheckOptions, CheckedCore},
@@ -376,6 +379,211 @@ impl ScalarSampler {
     }
 }
 
+impl From<WalkError> for PreparationError {
+    fn from(error: WalkError) -> Self {
+        match error {
+            WalkError::ResourceLimit => Self::ResourceLimit,
+            WalkError::Timeout => Self::Timeout,
+            WalkError::Unsupported { reason } => Self::Unsupported { reason },
+        }
+    }
+}
+
+/// Actual source TypeSampler for non-scalar input types. Reuse its
+/// initialized lexical context, original partial and RNG across attempts.
+struct AdtSampler {
+    walker: LazyWalker,
+    ty: Type,
+    initial: WalkInitial,
+    ctx: TypingContext,
+    policy: SkipPolicy,
+}
+impl AdtSampler {
+    fn new(
+        ctx: &TypingContext,
+        ty: &Type,
+        seed: &BigInt,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+    ) -> Result<Self> {
+        let ctx = ctx.property_context(&HashSet::new(), &[]);
+        let initial = search_walk::initial_partial(&ctx, ty, false, fresh, registry)?;
+        Ok(Self {
+            walker: LazyWalker::new(seed)?,
+            ty: ty.clone(),
+            initial,
+            ctx,
+            policy: policy.clone(),
+        })
+    }
+    fn sample(
+        &mut self,
+        validation_ctx: &TypingContext,
+        validator: &mut InputValidator,
+        registry: &ConstructorRegistry,
+        fresh: &mut FreshCounter,
+        deadline: Instant,
+    ) -> Result<Term> {
+        for preference in [None, Some(true)] {
+            for _ in 0..64 {
+                let report = match self.walker.sample_initial(
+                    &self.ctx,
+                    &self.initial,
+                    &self.policy,
+                    fresh,
+                    registry,
+                    WalkOptions {
+                        timeout_ms: remaining_ms(deadline)?,
+                        ..Default::default()
+                    },
+                    preference,
+                ) {
+                    Ok(report) => report,
+                    Err(WalkError::Unsupported { .. }) => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                let WalkOutcome::Complete { term } = report.outcome else {
+                    continue;
+                };
+                if !get_holes(&term)
+                    .map_err(|_| PreparationError::ResourceLimit)?
+                    .is_empty()
+                {
+                    continue;
+                }
+                let check = CheckedCore::check(
+                    validation_ctx,
+                    &term,
+                    &self.ty,
+                    fresh,
+                    registry,
+                    CheckOptions {
+                        timeout_ms: remaining_ms(deadline)?,
+                        source_path: None,
+                        strict_decidable: false,
+                    },
+                );
+                check_time(deadline)?;
+                if check.accepted() && validator.valid(&term, registry, deadline)? {
+                    return Ok(term);
+                }
+            }
+        }
+        Err(unsupported(
+            "property input sampler exhausted 128 checked ADT attempts",
+        ))
+    }
+}
+enum InputSampler {
+    Scalar(Box<ScalarSampler>),
+    Adt(Box<AdtSampler>),
+}
+
+/// Source _input_validator includes only runtime bindings needed by the
+/// proposed input. Preserve the actual recursive declaration (including
+/// mutual-group information) when replacing its body.
+struct InputValidator<'a> {
+    bindings: Vec<(&'a Name, &'a Term)>,
+    dependencies: HashMap<Name, HashSet<Name>>,
+    cache: HashMap<Term, bool>,
+}
+impl<'a> InputValidator<'a> {
+    fn new(mut program: &'a Term) -> Result<Self> {
+        let mut bindings = vec![];
+        let mut dependencies = HashMap::new();
+        loop {
+            if bindings.len() >= MAX_DEFS {
+                return Err(PreparationError::ResourceLimit);
+            }
+            match &*program.node {
+                TermNode::Let {
+                    var_name,
+                    var_value,
+                    body,
+                    ..
+                }
+                | TermNode::Rec {
+                    var_name,
+                    var_value,
+                    body,
+                    ..
+                } => {
+                    bindings.push((var_name, program));
+                    dependencies.insert(var_name.clone(), references(var_value)?);
+                    program = body;
+                }
+                TermNode::Annotation { expr, .. } => program = expr,
+                _ => break,
+            }
+        }
+        Ok(Self {
+            bindings,
+            dependencies,
+            cache: HashMap::new(),
+        })
+    }
+    fn valid(
+        &mut self,
+        input: &Term,
+        registry: &ConstructorRegistry,
+        deadline: Instant,
+    ) -> Result<bool> {
+        if let Some(ok) = self.cache.get(input) {
+            return Ok(*ok);
+        }
+        let mut needed = references(input)?;
+        let mut pending = needed.iter().cloned().collect::<Vec<_>>();
+        let mut work = 100_000usize;
+        while let Some(name) = pending.pop() {
+            work = work.checked_sub(1).ok_or(PreparationError::ResourceLimit)?;
+            if let Some(dependencies) = self.dependencies.get(&name) {
+                for dep in dependencies {
+                    if needed.insert(dep.clone()) {
+                        pending.push(dep.clone());
+                    }
+                }
+            }
+        }
+        let mut program = Term::new(
+            TermNode::Let {
+                var_name: Name::new("__pbt_input", 0),
+                var_value: input.clone(),
+                body: term(CoreValue::Bool(true), &Type::builtin("Bool")),
+                multiplicity: crate::multiplicity::Multiplicity::Omega,
+            },
+            default_location(),
+        );
+        for (name, binding) in self.bindings.iter().rev() {
+            if !needed.contains(*name) {
+                continue;
+            }
+            let mut node = (*binding.node).clone();
+            match &mut node {
+                TermNode::Rec { body, .. } | TermNode::Let { body, .. } => *body = program,
+                _ => unreachable!("only top-level executable bindings collected"),
+            }
+            program = Term::new(node, binding.loc.clone());
+        }
+        check_time(deadline)?;
+        let limit = deadline.min(Instant::now() + Duration::from_secs(5));
+        let result = crate::runtime::Evaluator::new(registry).evaluate_until(&program, limit);
+        check_time(deadline)?;
+        let ok = matches!(
+            result.as_deref(),
+            Ok(crate::runtime::RuntimeValue::Bool(true))
+        );
+        // A timeout or fuel budget is not a proof of permanent invalidity.
+        if !matches!(
+            result,
+            Err(crate::runtime::RuntimeError::Timeout | crate::runtime::RuntimeError::ResourceLimit)
+        ) {
+            self.cache.insert(input.clone(), ok);
+        }
+        Ok(ok)
+    }
+}
+
 /// Standalone scalar sampler, through the same actual generator used by
 /// property preparation. Retain the source stream for unconstrained types.
 pub fn scalar_samples(
@@ -612,13 +820,49 @@ pub fn prepare(
             }
             impacted.push((d.name.clone(), args, sample_count(p.samples.as_ref())?));
         }
+        let mut unavailable = targets.clone();
+        loop {
+            let added = by_name
+                .iter()
+                .filter(|(name, refs)| {
+                    !unavailable.contains(*name) && !refs.is_disjoint(&unavailable)
+                })
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>();
+            if added.is_empty() {
+                break;
+            }
+            unavailable.extend(added);
+            check_time(deadline)?;
+        }
+        let values = defs
+            .iter()
+            .map(|d| (d.name.clone(), d.ty.clone()))
+            .collect::<Vec<_>>();
+        let adt_ctx = ctx.property_context(&unavailable, &values);
+        let executable = adt_ctx
+            .scope
+            .entries()
+            .iter()
+            .filter(|b| matches!(b.data(), BinderData::Variable(_)))
+            .map(|b| b.name().value())
+            .collect::<HashSet<_>>();
+        let logical_only = adt_ctx
+            .scope
+            .entries()
+            .iter()
+            .filter(|b| {
+                matches!(b.data(), BinderData::Uninterpreted(_))
+                    && !executable.contains(&b.name().value())
+            })
+            .map(|b| b.name().value())
+            .collect::<Vec<_>>();
+        let mut validator = InputValidator::new(program)?;
         let mut corpora = vec![];
         type Cases = (Vec<Vec<Term>>, Vec<Vec<Type>>);
         let mut cached: Vec<(Vec<Type>, usize, Cases)> = vec![];
         let mut cells = 0usize;
         for (name, args, count) in impacted {
-            // Fixed corpus only contains closed scalar literals: no
-            // unavailable target/helper can enter the input context.
             cells = cells
                 .checked_add(
                     count
@@ -630,8 +874,18 @@ pub fn prepare(
                 return Err(PreparationError::ResourceLimit);
             }
             let types = args.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
-            let (cases, case_types) = if let Some((_, _, cases)) =
-                cached.iter().find(|(t, c, _)| t == &types && *c == count)
+            let all_scalar = types.iter().all(|ty| scalar_domain(&ty.base()).is_ok());
+            let policy = SkipPolicy {
+                target: name.clone(),
+                recursion: metadata
+                    .get(&name)
+                    .and_then(|m| m.recursion)
+                    .unwrap_or(false),
+                unavailable: logical_only.clone(),
+            };
+            let (cases, case_types) = if all_scalar
+                && let Some((_, _, cases)) =
+                    cached.iter().find(|(t, c, _)| t == &types && *c == count)
             {
                 cases.clone()
             } else {
@@ -639,7 +893,7 @@ pub fn prepare(
                 // Per-property sampler reuse keyed by original argument
                 // position and exact specialised type. Generate left-to-right
                 // so later constraints refer to actual earlier literals.
-                let mut samplers: HashMap<(usize, Type), ScalarSampler> = HashMap::new();
+                let mut samplers: HashMap<(usize, Type), InputSampler> = HashMap::new();
                 let mut cases = Vec::with_capacity(count);
                 let mut case_types = Vec::with_capacity(count);
                 for _ in 0..count {
@@ -658,23 +912,43 @@ pub fn prepare(
                                 })?;
                         }
                         let key = (idx, ty.clone());
-                        let sampler = match samplers.entry(key) {
-                            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                            std::collections::hash_map::Entry::Vacant(e) => {
-                                e.insert(ScalarSampler::new(
-                                    &ty,
-                                    &BigInt::from(idx * 7919),
-                                    &mut local_fresh,
-                                )?)
-                            }
-                        };
-                        case.push(sampler.sample(
-                            ctx,
-                            &generation_ctx,
-                            registry,
-                            &mut local_fresh,
-                            deadline,
-                        )?);
+                        let sampler =
+                            match samplers.entry(key) {
+                                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                                std::collections::hash_map::Entry::Vacant(e) => {
+                                    let seed = BigInt::from(idx * 7919);
+                                    if scalar_domain(&ty.base()).is_ok() {
+                                        e.insert(InputSampler::Scalar(Box::new(
+                                            ScalarSampler::new(&ty, &seed, &mut local_fresh)?,
+                                        )))
+                                    } else {
+                                        e.insert(InputSampler::Adt(Box::new(AdtSampler::new(
+                                            &adt_ctx,
+                                            &ty,
+                                            &seed,
+                                            &policy,
+                                            &mut local_fresh,
+                                            registry,
+                                        )?)))
+                                    }
+                                }
+                            };
+                        case.push(match sampler {
+                            InputSampler::Scalar(sampler) => sampler.sample(
+                                &adt_ctx,
+                                &generation_ctx,
+                                registry,
+                                &mut local_fresh,
+                                deadline,
+                            )?,
+                            InputSampler::Adt(sampler) => sampler.sample(
+                                &adt_ctx,
+                                &mut validator,
+                                registry,
+                                &mut local_fresh,
+                                deadline,
+                            )?,
+                        });
                         specialised.push(ty);
                     }
                     cases.push(case);
@@ -685,7 +959,9 @@ pub fn prepare(
                         "Cannot check property {name}: no input cases could be generated"
                     )));
                 }
-                cached.push((types, count, (cases.clone(), case_types.clone())));
+                if all_scalar {
+                    cached.push((types, count, (cases.clone(), case_types.clone())));
+                }
                 (cases, case_types)
             };
             corpora.push(PropertyCorpus {
@@ -707,6 +983,105 @@ pub fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn input_validation_checks_dependency_slice_not_unrelated_sketch() {
+        let reg = ConstructorRegistry::default();
+        let integer = Type::builtin("Int");
+        let value = |n: i64| term(CoreValue::Int(crate::ast::DecimalInt(n.into())), &integer);
+        let var = |text, id| {
+            Term::new(
+                TermNode::Var {
+                    name: Name::new(text, id),
+                },
+                default_location(),
+            )
+        };
+        let application =
+            |fun, arg| Term::new(TermNode::Application { fun, arg }, default_location());
+        let let_in = |text, id, var_value, body| {
+            Term::new(
+                TermNode::Let {
+                    var_name: Name::new(text, id),
+                    var_value,
+                    body,
+                    multiplicity: crate::multiplicity::Multiplicity::Omega,
+                },
+                default_location(),
+            )
+        };
+        let hole = Term::new(
+            TermNode::Hole {
+                name: Name::new("unfinished", 901),
+            },
+            default_location(),
+        );
+        let division = application(application(var("/", 0), value(1)), value(0));
+        let program = let_in(
+            "ok",
+            902,
+            value(7),
+            let_in(
+                "alias",
+                903,
+                var("ok", 902),
+                let_in("bad", 904, division, let_in("open", 905, hole, value(0))),
+            ),
+        );
+        let mut validator = InputValidator::new(&program).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        // Actual native execution of the slice; unrelated invalid and
+        // open declarations must not enter the accepted input program.
+        assert!(validator.valid(&var("alias", 903), &reg, deadline).unwrap());
+        assert!(!validator.valid(&var("bad", 904), &reg, deadline).unwrap());
+        assert!(!validator.valid(&var("open", 905), &reg, deadline).unwrap());
+        assert!(
+            !validator
+                .valid(&var("missing", 906), &reg, deadline)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn property_scope_excludes_only_unavailable_executable_bindings() {
+        use crate::bindings::Binder;
+        use crate::bindings::SharedName;
+        let x = Name::new("x", 910);
+        let y = Name::new("y", 911);
+        let ctx = TypingContext::new(vec![
+            Binder::new(
+                SharedName::new(x.clone()),
+                BinderData::Variable(Type::builtin("Int")),
+            ),
+            Binder::new(
+                SharedName::new(x.clone()),
+                BinderData::Uninterpreted(Type::builtin("Int")),
+            ),
+        ]);
+        let filtered = ctx.property_context(
+            &HashSet::from([x.clone()]),
+            &[
+                (x.clone(), Type::builtin("Int")),
+                (y.clone(), Type::builtin("Bool")),
+            ],
+        );
+        let entries = filtered.scope.entries();
+        assert!(
+            !entries
+                .iter()
+                .any(|b| b.name().value() == x && matches!(b.data(), BinderData::Variable(_)))
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|b| b.name().value() == x && matches!(b.data(), BinderData::Uninterpreted(_)))
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|b| b.name().value() == y && matches!(b.data(), BinderData::Variable(_)))
+        );
+    }
+
     #[test]
     fn exact_python_choice_stream_and_negative_seed() {
         let mut a = PythonRandom::new(&0.into()).unwrap();

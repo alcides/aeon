@@ -242,8 +242,6 @@ def property_plan_expected(driver, ctx, program, native_plan=None, solver_choice
     relevant = [spec for spec in collected if dependencies(spec.name) & names]
     if not relevant:
         return {"status": "ready", "corpora": []}, [], anchor
-    if any(any(not is_base_type(t) for _, t in spec.arg_specs) for spec in relevant):
-        return {"status": "unsupported"}, None, anchor
     if any(spec.samples > 1024 for spec in relevant):
         return {"status": "resource_limit"}, None, anchor
     driver.prepare_execution()
@@ -265,6 +263,22 @@ def property_plan_expected(driver, ctx, program, native_plan=None, solver_choice
         # input validation and source fitness. This is a solver-choice
         # comparison, not exact equality of independently selected cases.
         assert len(native_plan["corpora"]) == len(corpora)
+        from aeon.synthesis.pbt.generators import build_adt_context
+        from aeon.typechecking.context import TypingContext, VariableBinder
+
+        unavailable = set(names)
+        while True:
+            added = {n for n, body in values.items() if runner._term_references(body) & unavailable} - unavailable
+            if not added:
+                break
+            unavailable.update(added)
+        adt_ctx = build_adt_context(
+            TypingContext(
+                [e for e in ctx.entries if not isinstance(e, VariableBinder) or e.name not in unavailable],
+                trusted_names=ctx.trusted_names,
+            ),
+            [VariableBinder(n, t) for n, t in runner._iter_top_level(program) if n not in unavailable],
+        )
         validator = runner._input_validator(program, driver.evaluation_ctx, runner.DEFAULT_TIMEOUT)
         actual_corpora = []
         for native, reference in zip(native_plan["corpora"], corpora, strict=True):
@@ -279,7 +293,8 @@ def property_plan_expected(driver, ctx, program, native_plan=None, solver_choice
                     for prev_name, term in chosen:
                         ty = substitution_in_type(ty, term, prev_name)
                     term = decode("term", encoded)
-                    assert isinstance(term, Literal) and check_type(ctx, term, ty) and validator(term), (ty, term)
+                    assert not (runner._term_references(term) & unavailable)
+                    assert check_type(adt_ctx, term, ty) and validator(term), (ty, term)
                     chosen.append((name, term))
                     terms.append(term)
                 cases.append(tuple(terms))
@@ -369,3 +384,90 @@ def normalize_property_report(report):
         ],
         "output": report["output"],
     }
+
+
+def adt_corpus():
+    from llvm_cpu_differential import request
+
+    for source, solver_choice in (
+        (
+            "inductive Choice | a : Choice | b : Choice\ndef f:Int:=?h; @property(6) def law(x:Choice):Bool:=f=1;",
+            False,
+        ),
+        (
+            "inductive Nat | zero : {v:Nat | size v = 0} | succ (prev:Nat) : {v:Nat | size v = size prev + 1} "
+            "+ size (v:Nat) : Int\ndef f:Int:=?h; @property(3) def law(x:{v:Nat | Nat.size v = 1}):Bool:=f=1;",
+            True,
+        ),
+        (
+            "inductive PosList | pnil : PosList | pcons (hd:{v:Int | v>10}) (tl:PosList) : PosList\n"
+            "def valid_pos:PosList:=PosList.pcons 11 PosList.pnil; def f:Int:=?h; "
+            "@property(5) def law(x:PosList):Bool:=f=1;",
+            True,
+        ),
+        (
+            "inductive Choice | a : Choice | b : Choice\ndef f:Int:=?h; "
+            "def dependent:Choice:=if f=0 then Choice.a else Choice.b; "
+            "@property(6) def law(x:Choice)(b:Bool):Bool:=(f=1)||b;",
+            False,
+        ),
+        (
+            "inductive Nat | zero : {v:Nat | size v = 0} | succ (prev:Nat) : {v:Nat | size v = size prev + 1} "
+            "+ size (v:Nat) : Int\ndef f:Int:=?h; "
+            "@property(2) def law(n:{v:Int | v=1})(x:{v:Nat | Nat.size v = n}):Bool:=f=1;",
+            True,
+        ),
+        (
+            "inductive Choice | a : Choice | b : Choice\ndef logical : (x:Bool) -> Choice := uninterpreted; "
+            "def f:Int:=?h; @property(8) def law(x:Choice):Bool:=f=1;",
+            False,
+        ),
+    ):
+        q = request(source)
+        q["op"] = "verification_driver"
+        q["request"].update(kind="property_source_plan", timeout_ms=15000)
+        q["solver_choice"] = solver_choice
+        yield q
+
+    q = request("type Empty; def f:Int:=?h; @property(1) def law(x:Empty):Bool:=f=1;")
+    q["op"] = "verification_driver"
+    q["request"].update(kind="property_source_plan", timeout_ms=15000)
+    q["empty_adt_domain"] = True
+    yield q
+
+
+def compare_adt(q, native):
+    """Actual source-linked corpus generation independent of the joint solver."""
+    import os
+    from aeon.facade.driver import AeonConfig, AeonDriver
+    from aeon.synthesis.uis.api import SilentSynthesisUI
+    from aeon.synthesis.fitness_eval import without_main_placeholder
+    from aeon.utils.name import fresh_counter
+
+    r = q["request"]
+    old, cwd = fresh_counter.counter, os.getcwd()
+    fresh_counter.counter = 0
+    try:
+        os.chdir(r["cwd"])
+        driver = AeonDriver(AeonConfig("none", SilentSynthesisUI(), 0, no_main=True, check_only=True))
+        errors = driver.parse(r["path"])
+        if errors:
+            return {"error": native.get("error")}, {"error": "SourceRejected"}
+        with driver.session.activate():
+            program = without_main_placeholder(driver.core)
+            try:
+                expected, _, _ = property_plan_expected(
+                    driver, driver.typing_ctx, program, native.get("property_plan"), q.get("solver_choice", False)
+                )
+            except RuntimeError as error:
+                if not q.get("empty_adt_domain") or "within 128 attempts" not in str(error):
+                    raise
+                expected = {"status": "unsupported"}
+                assert "128 checked ADT attempts" in native.get("property_plan", {}).get("reason", "")
+
+            if "property_plan" not in native:
+                return native, expected
+            return normalize_plan(native["property_plan"]), expected
+    finally:
+        os.chdir(cwd)
+        fresh_counter.counter = old

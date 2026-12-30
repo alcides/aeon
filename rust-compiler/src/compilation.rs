@@ -608,6 +608,18 @@ impl CompilationSession {
         seed: &num_bigint::BigInt,
         options: crate::search_walk::WalkOptions,
     ) -> Result<Vec<crate::search_walk::WalkSite>, crate::search_walk::WalkError> {
+        self.synthesis_walk_sites(unit, seed, options, None)
+    }
+
+    /// The same actual compiled source sites, with an explicit choice
+    /// of the ordered eager walk instead of lazy production consumption.
+    pub fn synthesis_walk_sites(
+        &mut self,
+        unit: &CompiledUnit,
+        seed: &num_bigint::BigInt,
+        options: crate::search_walk::WalkOptions,
+        prefer_closed: Option<bool>,
+    ) -> Result<Vec<crate::search_walk::WalkSite>, crate::search_walk::WalkError> {
         use crate::search_components::SkipPolicy;
         use crate::search_walk::{LazyWalker, WalkSite};
         use crate::search_worklist::Partial;
@@ -652,14 +664,26 @@ impl CompilationSession {
                 spec.ty.clone(),
             ));
             let mut walker = LazyWalker::new(seed)?;
-            let report = walker.sample(
-                &context,
-                &root,
-                &policy,
-                &mut self.fresh,
-                &unit.registry,
-                options,
-            )?;
+            let report = if let Some(prefer_closed) = prefer_closed {
+                walker.sample_eager(
+                    &context,
+                    &root,
+                    &policy,
+                    &mut self.fresh,
+                    &unit.registry,
+                    options,
+                    prefer_closed,
+                )?
+            } else {
+                walker.sample(
+                    &context,
+                    &root,
+                    &policy,
+                    &mut self.fresh,
+                    &unit.registry,
+                    options,
+                )?
+            };
             result.push(WalkSite {
                 name: spec.name,
                 function: spec.function,
@@ -669,6 +693,30 @@ impl CompilationSession {
             });
         }
         Ok(result)
+    }
+
+    /// Prepare the fixed property corpus from the real linked sketch
+    /// without requiring that a different joint SMT backend encode it.
+    pub fn synthesis_property_plan(
+        &mut self,
+        unit: &CompiledUnit,
+        timeout_ms: u32,
+    ) -> Result<crate::property_sampling::PropertyPlan, String> {
+        if !unit.is_main || unit.remaining_holes.is_empty() || !unit.deferred.is_empty() {
+            return Err(
+                "property corpus requires a main unit with ordinary holes and no deferred work"
+                    .into(),
+            );
+        }
+        let linked = self.link_unit(unit).map_err(|e| format!("{e:?}"))?;
+        Ok(crate::property_sampling::prepare(
+            &linked.context,
+            &linked.core,
+            &linked.metadata,
+            &unit.registry,
+            &self.fresh,
+            timeout_ms,
+        ))
     }
 
     /// Search actual shared models and independently check each decoded

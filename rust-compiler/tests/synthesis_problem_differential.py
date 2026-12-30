@@ -131,6 +131,9 @@ def oracle(q, compare=None, *, include_driver=False):
     import os
 
     cwd = os.getcwd()
+    from contextlib import ExitStack
+
+    session_scope = ExitStack()
     try:
         if r["kind"] == "synthesis_source_problem":
             from aeon.facade.driver import AeonConfig, AeonDriver
@@ -141,6 +144,10 @@ def oracle(q, compare=None, *, include_driver=False):
             errors = driver.parse(r["path"])
             if errors:
                 return {"error": "SourceRejected", "reason": str(errors)}
+            # Real driver synthesis runs inside its compilation session.
+            # Constructor/measure registries are session-local; comparing
+            # against the default empty registry changes the grammar.
+            session_scope.enter_context(driver.session.activate())
             c = driver.typing_ctx
             program = without_main_placeholder(driver.core)
             expected = Y.Top()
@@ -201,6 +208,7 @@ def oracle(q, compare=None, *, include_driver=False):
             return {"error": "SynthesisNotSuccessful", "reason": str(e)}
         raise
     finally:
+        session_scope.close()
         os.chdir(cwd)
         fresh_counter.counter = old
 

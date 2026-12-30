@@ -78,6 +78,43 @@ impl TypingContext {
     pub fn with_var(&self, name: Name, ty: Type) -> Self {
         self.with_binding(name, BinderData::Variable(ty))
     }
+    /// Keep the exact trusted signature set while deriving a new source
+    /// PBT generation/validation context. Only unavailable executable
+    /// declarations are removed; logical declarations remain visible.
+    pub(crate) fn property_context(
+        &self,
+        unavailable: &HashSet<Name>,
+        values: &[(Name, Type)],
+    ) -> Self {
+        let mut entries = self
+            .scope
+            .entries()
+            .into_iter()
+            .filter(|b| {
+                !matches!(b.data(), BinderData::Variable(_))
+                    || !unavailable.contains(&b.name().value())
+            })
+            .collect::<Vec<_>>();
+        let mut known = entries
+            .iter()
+            .filter(|b| matches!(b.data(), BinderData::Variable(_)))
+            .map(|b| b.name().value())
+            .collect::<HashSet<_>>();
+        for (name, ty) in values {
+            if !unavailable.contains(name) && known.insert(name.clone()) {
+                entries.push(Binder::new(
+                    SharedName::new(name.clone()),
+                    BinderData::Variable(ty.clone()),
+                ));
+            }
+        }
+        Self {
+            scope: Scope::new(entries),
+            trusted_names: self.trusted_names.clone(),
+            identity: Rc::new(()),
+        }
+    }
+
     /// Source synthesis replaces the exact recursive declaration in its
     /// existing lexical position, retaining every other binder and the
     /// context's established trusted names. This is a new grammar scope.

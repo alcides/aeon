@@ -29,7 +29,7 @@ fn term(node: TermNode) -> Term {
         },
     )
 }
-fn is_eliminator(mut t: &Term) -> bool {
+pub(crate) fn is_eliminator(mut t: &Term) -> bool {
     loop {
         match &*t.node {
             TermNode::Var { name } => return name.pretty().ends_with("_rec"),

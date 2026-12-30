@@ -16,7 +16,7 @@ def main():
     parser.add_argument("--probe", required=True, type=Path)
     args = parser.parse_args()
     logger.disable("aeon")
-    requests = list(fixture.corpus())
+    requests = list(fixture.corpus()) + list(fixture.eager_corpus())
     proc = subprocess.run(
         [str(args.probe.resolve())],
         input="".join(json.dumps(q) + "\n" for q in requests),
@@ -31,7 +31,8 @@ def main():
     counts, families = Counter(), Counter()
     for q, line in zip(requests, lines, strict=True):
         actual = json.loads(line)
-        assert fixture.normalize(actual) == fixture.oracle(q), (q, actual, fixture.oracle(q))
+        expected = fixture.oracle(q)
+        assert fixture.normalize(actual) == expected, (q, actual, expected)
         if "terms" in actual:
             counts["leaf_queries"] += 1
             counts["leaf_completions"] += len(actual["terms"])
@@ -43,6 +44,10 @@ def main():
             reports = [actual["walk"]["report"]]
         elif "reports" in actual["walk"]:
             reports = actual["walk"]["reports"]
+        elif "options" in actual["walk"]:
+            counts["eager_expansion_lists"] += 1
+            families.update(option["family"] for option in actual["walk"]["options"])
+            continue
         else:
             counts["first_expansions"] += 1
             selection = actual["walk"]["selected"]
@@ -52,7 +57,9 @@ def main():
             counts[report["outcome"]["status"]] += 1
             counts["walk_steps"] += len(report["steps"])
             families.update(step["selection"]["family"] for step in report["steps"])
-    print(f"Native source lazy walks: {len(requests)} comparisons, {dict(counts)}, {dict(families)}; zero mismatches")
+    print(
+        f"Native source lazy/eager walks: {len(requests)} comparisons, {dict(counts)}, {dict(families)}; zero mismatches"
+    )
 
 
 if __name__ == "__main__":

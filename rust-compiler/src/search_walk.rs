@@ -15,11 +15,12 @@ use crate::{
         ComponentLibrary, LibraryCache, Production, SkipPolicy, application_candidate,
         close_candidate, concrete_vars, forward_candidate,
     },
-    search_recursive::recursive_fold_candidates,
+    search_recursive::{is_eliminator, recursive_fold_candidates},
     search_worklist::{
-        Partial, TypedHole, candidate_feasible, expand, obligations, scalar_descriptions,
+        Child, Partial, TypedHole, candidate_feasible, expand, obligations, scalar_descriptions,
         substitute_holes_map,
     },
+    theorem_completion::search_shapes_match,
 };
 use num_bigint::BigInt;
 use serde::Serialize;
@@ -150,6 +151,7 @@ pub enum Family {
     ConstructorApplication,
     Abstraction,
     RecursiveFold,
+    ScrutineeEliminator,
     Literal,
     Close,
     Application,
@@ -203,6 +205,105 @@ impl Default for WalkOptions {
             timeout_ms: 1000,
         }
     }
+}
+
+fn open_abstraction(
+    ctx: &TypingContext,
+    var_name: &Name,
+    var_type: &Type,
+    result: &Type,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Result<(Name, Type, TypingContext)> {
+    // Same grammar binder-level scope and printed-name collision
+    // rule as bindings.GrammarScope.bind/open_abstraction.
+    let bindings: Vec<_> = ctx
+        .scope
+        .entries()
+        .into_iter()
+        .filter(|b| {
+            matches!(
+                b.data(),
+                BinderData::Variable(_)
+                    | BinderData::Uninterpreted(_)
+                    | BinderData::Reflected { .. }
+                    | BinderData::Refinement(_)
+            )
+        })
+        .map(|b| b.name().value())
+        .collect();
+    let mut name = Name::new(var_name.pretty(), fresh.fresh());
+    while bindings.iter().any(|b| b.pretty() == name.pretty()) {
+        let hint = format!("{}_{}_{}", var_name.pretty(), bindings.len(), fresh.fresh());
+        name = Name::new(&hint, fresh.fresh());
+    }
+    let context = ctx.with_var(name.clone(), var_type.clone());
+    let body = substitution_in_type(
+        result,
+        &term(TermNode::Var { name: name.clone() }),
+        var_name,
+        fresh,
+        registry,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    Ok((name, body, context))
+}
+
+/// The original source initial_partial peels the full leading arrow
+/// spine at depth zero. Retain the lexical scope and exact initial hole
+/// across all retries, rather than charging the preopened binders depth.
+pub struct WalkInitial {
+    pub partial: Partial,
+    scopes: HashMap<Name, TypingContext>,
+}
+
+pub fn initial_partial(
+    ctx: &TypingContext,
+    target: &Type,
+    logical: bool,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Result<WalkInitial> {
+    let mut names = vec![];
+    let mut context = ctx.snapshot();
+    let mut goal = target.clone();
+    while let TypeNode::Abstraction {
+        var_name,
+        var_type,
+        result,
+        ..
+    } = &*goal.node
+    {
+        if names.len() >= 128 {
+            return Err(WalkError::ResourceLimit);
+        }
+        let (name, next, opened) =
+            open_abstraction(&context, var_name, var_type, result, fresh, registry)?;
+        names.push(name);
+        goal = next;
+        context = opened;
+    }
+    let child_name = Name::new("tdsyn_hole", fresh.fresh());
+    let mut hole = LiteralHole::new(child_name.clone(), goal);
+    hole.refinement_domain = logical;
+    let mut partial = Partial::leaf(hole);
+    partial.expected_type = Some(target.clone());
+    partial.holes[0].path = vec![Child::Body; names.len()];
+    for var_name in names.into_iter().rev() {
+        partial.term = term(TermNode::Abstraction {
+            var_name,
+            body: partial.term,
+        });
+    }
+    let scopes = HashMap::from([(child_name, context)]);
+    Ok(WalkInitial { partial, scopes })
+}
+
+/// Selection retains the changed lexical context until a random option is chosen.
+type ScopedProduction = (Production, Family, Option<(Name, TypingContext)>);
+struct ScopedSelection {
+    selection: Selection,
+    child_scope: Option<(Name, TypingContext)>,
 }
 
 pub struct LazyWalker {
@@ -265,13 +366,120 @@ impl LazyWalker {
         registry: &ConstructorRegistry,
         options: WalkOptions,
     ) -> Result<WalkReport> {
+        self.sample_mode(ctx, initial, policy, fresh, registry, options, None, None)
+    }
+
+    /// The source eager random walk enumerates all backward and forward
+    /// possibilities with pruning disabled, then makes one seeded choice.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_eager(
+        &mut self,
+        ctx: &TypingContext,
+        initial: &Partial,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        options: WalkOptions,
+        prefer_closed: bool,
+    ) -> Result<WalkReport> {
+        self.sample_mode(
+            ctx,
+            initial,
+            policy,
+            fresh,
+            registry,
+            options,
+            Some(prefer_closed),
+            None,
+        )
+    }
+
+    /// Resume a source-style preopened initial partial with either lazy
+    /// exploration or ordered eager terminal preference.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_initial(
+        &mut self,
+        ctx: &TypingContext,
+        initial: &WalkInitial,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        options: WalkOptions,
+        prefer_closed: Option<bool>,
+    ) -> Result<WalkReport> {
+        self.sample_mode(
+            ctx,
+            &initial.partial,
+            policy,
+            fresh,
+            registry,
+            options,
+            prefer_closed,
+            Some(&initial.scopes),
+        )
+    }
+
+    /// Ordered, depth/ownership-filtered eager expansion list. No RNG draw.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eager_expansions(
+        &mut self,
+        ctx: &TypingContext,
+        partial: &Partial,
+        index: usize,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        options: WalkOptions,
+    ) -> Result<Vec<Selection>> {
+        let hole = partial
+            .holes
+            .get(index)
+            .ok_or_else(|| unsupported("invalid hole index"))?;
+        let deadline = Instant::now() + Duration::from_millis(options.timeout_ms.into());
+        let mut walk = WalkStep {
+            engine: self,
+            ctx,
+            root_ctx: ctx,
+            child_scope: None,
+            policy,
+            fresh,
+            registry,
+            options,
+            deadline,
+        };
+        Ok(walk
+            .all(partial, hole)?
+            .into_iter()
+            .map(|s| s.selection)
+            .collect())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sample_mode(
+        &mut self,
+        ctx: &TypingContext,
+        initial: &Partial,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        mut options: WalkOptions,
+        prefer_closed: Option<bool>,
+        initial_scopes: Option<&HashMap<Name, TypingContext>>,
+    ) -> Result<WalkReport> {
+        if prefer_closed.is_some() {
+            options.eager = false;
+        }
         if options.max_depth > 128 {
             return Err(WalkError::ResourceLimit);
         }
         let deadline = Instant::now() + Duration::from_millis(options.timeout_ms.into());
         let mut partial = initial.clone();
         let mut steps = vec![];
-        let mut scopes: HashMap<Name, TypingContext> = HashMap::new();
+        let mut scopes: HashMap<Name, TypingContext> = initial_scopes
+            .into_iter()
+            .flat_map(|m| m.iter())
+            .map(|(name, ctx)| (name.clone(), ctx.snapshot()))
+            .collect();
         remaining_ms(deadline)?;
         if partial.qtt_feasible(ctx)? {
             for _ in 0..options.max_depth * 2 {
@@ -318,7 +526,29 @@ impl LazyWalker {
                     options,
                     deadline,
                 };
-                let Some(selection) = walk.first(&partial, hole)? else {
+                let chosen = if let Some(prefer_closed) = prefer_closed {
+                    let mut choices = walk.all(&partial, hole)?;
+                    if prefer_closed
+                        && choices
+                            .iter()
+                            .any(|c| c.selection.partial.holes.len() < partial.holes.len())
+                    {
+                        choices.retain(|c| c.selection.partial.holes.len() < partial.holes.len());
+                    }
+                    if choices.is_empty() {
+                        None
+                    } else {
+                        let i = walk.engine.random.randbelow(
+                            u32::try_from(choices.len()).map_err(|_| WalkError::ResourceLimit)?,
+                        )?;
+                        let chosen = choices.swap_remove(i);
+                        walk.child_scope = chosen.child_scope;
+                        Some(chosen.selection)
+                    }
+                } else {
+                    walk.first(&partial, hole)?
+                };
+                let Some(selection) = chosen else {
                     return Ok(WalkReport {
                         outcome: WalkOutcome::Stuck,
                         steps,
@@ -491,6 +721,20 @@ impl WalkStep<'_> {
     }
 
     fn abstraction(&mut self, partial: &Partial, hole: &TypedHole) -> Result<Option<Selection>> {
+        let Some((p, scope)) = self.abstraction_production(hole)? else {
+            return Ok(None);
+        };
+        let selected = self.accept(partial, hole, p, Family::Abstraction)?;
+        if selected.is_some() {
+            self.child_scope = Some(scope);
+        }
+        Ok(selected)
+    }
+
+    fn abstraction_production(
+        &mut self,
+        hole: &TypedHole,
+    ) -> Result<Option<(Production, (Name, TypingContext))>> {
         let TypeNode::Abstraction {
             var_name,
             var_type,
@@ -500,43 +744,14 @@ impl WalkStep<'_> {
         else {
             return Ok(None);
         };
-        // Same grammar binder-level scope and printed-name collision
-        // rule as bindings.GrammarScope.bind/open_abstraction.
-        let bindings: Vec<_> = self
-            .ctx
-            .scope
-            .entries()
-            .into_iter()
-            .filter(|b| {
-                matches!(
-                    b.data(),
-                    BinderData::Variable(_)
-                        | BinderData::Uninterpreted(_)
-                        | BinderData::Reflected { .. }
-                        | BinderData::Refinement(_)
-                )
-            })
-            .map(|b| b.name().value())
-            .collect();
-        let mut name = Name::new(var_name.pretty(), self.fresh.fresh());
-        while bindings.iter().any(|b| b.pretty() == name.pretty()) {
-            let hint = format!(
-                "{}_{}_{}",
-                var_name.pretty(),
-                bindings.len(),
-                self.fresh.fresh()
-            );
-            name = Name::new(&hint, self.fresh.fresh());
-        }
-        let context = self.ctx.with_var(name.clone(), var_type.clone());
-        let body = substitution_in_type(
-            result,
-            &term(TermNode::Var { name: name.clone() }),
+        let (name, body, context) = open_abstraction(
+            self.ctx,
             var_name,
+            var_type,
+            result,
             self.fresh,
             self.registry,
-        )
-        .map_err(|e| format!("{e:?}"))?;
+        )?;
         let child_name = Name::new("tdsyn_hole", self.fresh.fresh());
         let mut child = LiteralHole::new(child_name.clone(), body);
         child.refinement_domain = hole.hole.refinement_domain;
@@ -546,9 +761,7 @@ impl WalkStep<'_> {
                 name: child_name.clone(),
             }),
         });
-        let selected = self.accept(
-            partial,
-            hole,
+        Ok(Some((
             Production {
                 replacement,
                 children: vec![TypedHole {
@@ -556,12 +769,291 @@ impl WalkStep<'_> {
                     path: vec![],
                 }],
             },
-            Family::Abstraction,
-        )?;
-        if selected.is_some() {
-            self.child_scope = Some((child_name, context));
+            (child_name, context),
+        )))
+    }
+
+    fn ordinary_conditional(&mut self, hole: &TypedHole) -> Production {
+        let mut children = vec![];
+        let mut new_hole = |ty: Type| {
+            let name = Name::new("tdsyn_hole", self.fresh.fresh());
+            let mut h = LiteralHole::new(name.clone(), ty);
+            h.refinement_domain = hole.hole.refinement_domain;
+            children.push(TypedHole {
+                hole: h,
+                path: vec![],
+            });
+            term(TermNode::Hole { name })
+        };
+        let cond = new_hole(Type::builtin("Bool"));
+        let then = new_hole(hole.hole.expected.clone());
+        let otherwise = new_hole(hole.hole.expected.clone());
+        Production {
+            replacement: term(TermNode::If {
+                cond,
+                then,
+                otherwise,
+            }),
+            children,
         }
-        Ok(selected)
+    }
+
+    fn ordered_components(&mut self, hole: &TypedHole, close: bool) -> Result<Vec<Production>> {
+        let lib = self.library(hole)?;
+        let entries = if close {
+            lib.matching(&hole.hole.expected)
+        } else {
+            lib.returning(&hole.hole.expected)
+        };
+        let mut found = vec![];
+        for entry in entries {
+            let timeout = remaining_ms(self.deadline)?;
+            let candidate = if close {
+                close_candidate(
+                    self.ctx,
+                    entry,
+                    hole,
+                    false,
+                    self.options.eager,
+                    self.fresh,
+                    self.registry,
+                    timeout,
+                )?
+            } else {
+                application_candidate(
+                    self.ctx,
+                    entry,
+                    hole,
+                    false,
+                    self.options.eager,
+                    self.fresh,
+                    self.registry,
+                    timeout,
+                )?
+            };
+            if let Some(candidate) = candidate {
+                found.push(candidate);
+            }
+        }
+        Ok(found)
+    }
+
+    fn ordered_forward(&mut self, hole: &TypedHole) -> Result<Vec<Production>> {
+        let lib = self.library(hole)?;
+        let mut found = vec![];
+        for (name, ty) in concrete_vars(self.ctx, hole.hole.refinement_domain, self.policy) {
+            for entry in lib.accepting(&ty) {
+                let ms = remaining_ms(self.deadline)?;
+                if let Some(candidate) = forward_candidate(
+                    self.ctx,
+                    entry,
+                    &(name.clone(), ty.clone()),
+                    hole,
+                    self.options.eager,
+                    self.fresh,
+                    self.registry,
+                    ms,
+                )? {
+                    found.push(candidate);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn scrutinee_eliminator(
+        &mut self,
+        hole: &TypedHole,
+        applications: &[Production],
+    ) -> Result<Option<Production>> {
+        let variables = concrete_vars(self.ctx, hole.hole.refinement_domain, self.policy);
+        for p in applications {
+            let Some(scrutinee) = p.children.first() else {
+                continue;
+            };
+            if !is_eliminator(&p.replacement) {
+                continue;
+            }
+            for (name, ty) in &variables {
+                if !search_shapes_match(ty, &scrutinee.hole.expected) {
+                    continue;
+                }
+                let replacement = substitute_holes_map(
+                    &p.replacement,
+                    &HashMap::from([(
+                        scrutinee.hole.name.clone(),
+                        term(TermNode::Var { name: name.clone() }),
+                    )]),
+                )?;
+                let children = p.children[1..].to_vec();
+                let o = obligations(
+                    self.ctx,
+                    hole,
+                    &replacement,
+                    &children,
+                    None,
+                    self.fresh,
+                    self.registry,
+                )?;
+                if candidate_feasible(
+                    self.ctx,
+                    &o,
+                    self.options.eager,
+                    self.fresh,
+                    self.registry,
+                    remaining_ms(self.deadline)?,
+                )? {
+                    return Ok(Some(Production {
+                        replacement,
+                        children,
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Generate the actual source backward list before expanding any
+    /// partial. In particular a refined goal allocates applications
+    /// before the scrutinee, folds, literals, close and branch slices.
+    fn ordered_backward(&mut self, hole: &TypedHole) -> Result<Vec<ScopedProduction>> {
+        if let Some((p, scope)) = self.abstraction_production(hole)? {
+            return Ok(vec![(p, Family::Abstraction, Some(scope))]);
+        }
+        let refined = !hole.hole.refinement_domain && has_refinement(&hole.hole.expected);
+        let mut found = vec![];
+        let applications = if refined {
+            let applications = self.ordered_components(hole, false)?;
+            if let Some(p) = self.scrutinee_eliminator(hole, &applications)? {
+                found.push((p, Family::ScrutineeEliminator, None));
+            }
+            Some(applications)
+        } else {
+            None
+        };
+        if base_name(&hole.hole.expected).is_some()
+            && !scalar(&hole.hole.expected)
+            && !hole.hole.refinement_domain
+        {
+            let lib = self.library(hole)?;
+            let folds = recursive_fold_candidates(
+                self.ctx,
+                &lib,
+                hole,
+                self.policy,
+                self.fresh,
+                self.registry,
+                self.options.eager,
+                remaining_ms(self.deadline)?,
+            )?;
+            found.extend(folds.into_iter().map(|p| (p, Family::RecursiveFold, None)));
+        }
+        for replacement in scalar_descriptions(hole) {
+            let o = obligations(
+                self.ctx,
+                hole,
+                &replacement,
+                &[],
+                None,
+                self.fresh,
+                self.registry,
+            )?;
+            if candidate_feasible(
+                self.ctx,
+                &o,
+                self.options.eager,
+                self.fresh,
+                self.registry,
+                remaining_ms(self.deadline)?,
+            )? {
+                found.push((
+                    Production {
+                        replacement,
+                        children: vec![],
+                    },
+                    Family::Literal,
+                    None,
+                ));
+            }
+        }
+        found.extend(
+            self.ordered_components(hole, true)?
+                .into_iter()
+                .map(|p| (p, Family::Close, None)),
+        );
+        let branches = if refined {
+            let lib = self.library(hole)?;
+            abduced_if_candidates(
+                self.ctx,
+                &lib,
+                hole,
+                self.policy,
+                self.fresh,
+                self.registry,
+                self.options.eager,
+                remaining_ms(self.deadline)?,
+            )?
+        } else {
+            vec![]
+        };
+        let inferred = !branches.is_empty();
+        found.extend(
+            branches
+                .into_iter()
+                .map(|p| (p, Family::AbducedConditional, None)),
+        );
+        let applications = match applications {
+            Some(a) => a,
+            None => self.ordered_components(hole, false)?,
+        };
+        found.extend(
+            applications
+                .into_iter()
+                .map(|p| (p, Family::Application, None)),
+        );
+        if !inferred {
+            found.push((self.ordinary_conditional(hole), Family::Conditional, None));
+        }
+        Ok(found)
+    }
+
+    fn all(&mut self, partial: &Partial, hole: &TypedHole) -> Result<Vec<ScopedSelection>> {
+        let mut selections = vec![];
+        // The source isolates the backward and forward actions. Resource
+        // exhaustion and deadline are explicit rather than empty lists.
+        let backward = match self.ordered_backward(hole) {
+            Ok(p) => p,
+            Err(WalkError::Unsupported { .. }) => vec![],
+            Err(error) => return Err(error),
+        };
+        for (p, family, child_scope) in backward {
+            match self.accept(partial, hole, p, family) {
+                Ok(Some(selection)) => selections.push(ScopedSelection {
+                    selection,
+                    child_scope,
+                }),
+                Ok(None) | Err(WalkError::Unsupported { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if self.options.both {
+            let forward = match self.ordered_forward(hole) {
+                Ok(p) => p,
+                Err(WalkError::Unsupported { .. }) => vec![],
+                Err(error) => return Err(error),
+            };
+            for p in forward {
+                match self.accept(partial, hole, p, Family::Forward) {
+                    Ok(Some(selection)) => selections.push(ScopedSelection {
+                        selection,
+                        child_scope: None,
+                    }),
+                    Ok(None) | Err(WalkError::Unsupported { .. }) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(selections)
     }
 
     fn action(
@@ -687,33 +1179,8 @@ impl WalkStep<'_> {
                         return Ok(None);
                     }
                 }
-                let mut children = vec![];
-                let mut new_hole = |ty: Type| {
-                    let name = Name::new("tdsyn_hole", self.fresh.fresh());
-                    let mut h = LiteralHole::new(name.clone(), ty);
-                    h.refinement_domain = hole.hole.refinement_domain;
-                    children.push(TypedHole {
-                        hole: h,
-                        path: vec![],
-                    });
-                    term(TermNode::Hole { name })
-                };
-                let cond = new_hole(Type::builtin("Bool"));
-                let then = new_hole(hole.hole.expected.clone());
-                let otherwise = new_hole(hole.hole.expected.clone());
-                return self.accept(
-                    partial,
-                    hole,
-                    Production {
-                        replacement: term(TermNode::If {
-                            cond,
-                            then,
-                            otherwise,
-                        }),
-                        children,
-                    },
-                    Family::Conditional,
-                );
+                let p = self.ordinary_conditional(hole);
+                return self.accept(partial, hole, p, Family::Conditional);
             }
         }
         Ok(None)
@@ -761,6 +1228,42 @@ mod tests {
     }
     fn root(ty: Type) -> Partial {
         Partial::leaf(LiteralHole::new(Name::new("h", 701), ty))
+    }
+
+    #[test]
+    fn ordered_expansions_do_not_consume_rng_and_depth_filters_after_generation() {
+        let ctx = TypingContext::new(vec![]);
+        let mut walker = LazyWalker::new(&0.into()).unwrap();
+        let witness = walker.random_witness();
+        let reg = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let p = root(Type::builtin("Int"));
+        let options = walker
+            .eager_expansions(
+                &ctx,
+                &p,
+                0,
+                &policy(),
+                &mut fresh,
+                &reg,
+                WalkOptions {
+                    max_depth: 0,
+                    eager: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(options.len(), 13);
+        assert!(
+            options
+                .iter()
+                .all(|s| matches!(s.family, Family::Literal) && s.partial.holes.is_empty())
+        );
+        assert_eq!(walker.random_witness(), witness);
+        assert!(options[0].partial.term.source_eq(&term(TermNode::Literal {
+            literal: crate::ast::CoreValue::Int(crate::ast::DecimalInt((-2).into())),
+            ty: Type::builtin("Int")
+        })));
     }
 
     #[test]

@@ -329,6 +329,8 @@ def compare_batch(probe, batch):
         elif request["op"] == "verification_driver" and request["request"]["kind"].startswith("search_"):
             result = search_worklist_differential.normalize(result)
             expected = search_worklist_differential.oracle(request)
+        elif request["op"] == "verification_driver" and request["request"]["kind"] == "property_source_plan":
+            result, expected = property_sampling_differential.compare_adt(request, result)
         elif request["op"] == "verification_driver" and request["request"]["kind"] == "property_samples":
             result, expected = property_sampling_differential.compare_scalar(request, result)
         elif request["op"] == "verification_driver" and request["request"]["kind"] == "joint_witness":
@@ -518,9 +520,11 @@ def main():
         joint_witness_differential.corpus(),
         bounded_cnf_differential.corpus(),
         property_sampling_differential.scalar_corpus(),
+        property_sampling_differential.adt_corpus(),
         search_worklist_differential.corpus(),
         search_components_differential.corpus(),
         search_walk_differential.corpus(),
+        search_walk_differential.eager_corpus(),
         search_recursive_differential.corpus(),
         search_guards_differential.corpus(),
         search_weakest_differential.corpus(),

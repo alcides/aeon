@@ -55,6 +55,10 @@ pub enum Request {
         max_depth: usize,
         eager: bool,
         #[serde(default)]
+        prefer_closed: Option<bool>,
+        #[serde(default)]
+        initial_type: Option<Type>,
+        #[serde(default)]
         first_index: Option<usize>,
         #[serde(default)]
         attempts: Option<usize>,
@@ -139,6 +143,8 @@ pub enum Request {
         seed: aeon_compiler::ast::DecimalInt,
         max_depth: usize,
         eager: bool,
+        #[serde(default)]
+        prefer_closed: Option<bool>,
     },
     SearchLibrary {
         entries: Vec<Entry>,
@@ -181,6 +187,12 @@ pub enum Request {
         entries: Vec<Entry>,
         partial: aeon_compiler::search_worklist::Partial,
         index: usize,
+    },
+    PropertySourcePlan {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+        timeout_ms: u32,
     },
     PropertySamples {
         ty: Type,
@@ -460,6 +472,8 @@ pub fn run(req: Request) -> Value {
             max_depth,
             eager,
             first_index,
+            prefer_closed,
+            initial_type,
             attempts,
             registry,
         } => {
@@ -474,22 +488,56 @@ pub fn run(req: Request) -> Value {
                     timeout_ms: 5000,
                     ..Default::default()
                 };
+                let initial = initial_type
+                    .as_ref()
+                    .map(|ty| {
+                        aeon_compiler::search_walk::initial_partial(
+                            &ctx, ty, false, &mut fresh, &registry,
+                        )
+                    })
+                    .transpose()?;
+                let sample = |walker: &mut LazyWalker, fresh: &mut FreshCounter| {
+                    if let Some(initial) = &initial {
+                        walker.sample_initial(
+                            &ctx,
+                            initial,
+                            &policy,
+                            fresh,
+                            &registry,
+                            options,
+                            prefer_closed,
+                        )
+                    } else if let Some(prefer_closed) = prefer_closed {
+                        walker.sample_eager(
+                            &ctx,
+                            &partial,
+                            &policy,
+                            fresh,
+                            &registry,
+                            options,
+                            prefer_closed,
+                        )
+                    } else {
+                        walker.sample(&ctx, &partial, &policy, fresh, &registry, options)
+                    }
+                };
                 let selected = if let Some(index) = first_index {
-                    json!({"selected":walker.first_expansion(&ctx, &partial, index, &policy, &mut fresh, &registry, options)?})
+                    if prefer_closed.is_some() {
+                        json!({"options": walker.eager_expansions(&ctx, &partial, index, &policy, &mut fresh, &registry, options)?})
+                    } else {
+                        json!({"selected":walker.first_expansion(&ctx, &partial, index, &policy, &mut fresh, &registry, options)?})
+                    }
                 } else if let Some(attempts) = attempts {
                     if attempts > 64 {
                         return Err(WalkError::ResourceLimit);
                     }
                     let mut reports = vec![];
                     for _ in 0..attempts {
-                        reports.push(
-                            walker
-                                .sample(&ctx, &partial, &policy, &mut fresh, &registry, options)?,
-                        );
+                        reports.push(sample(&mut walker, &mut fresh)?);
                     }
                     json!({"reports":reports})
                 } else {
-                    json!({"report":walker.sample(&ctx, &partial, &policy, &mut fresh, &registry, options)?})
+                    json!({"report":sample(&mut walker, &mut fresh)?})
                 };
                 Ok(json!({"walk":selected,"random_witness":walker.random_witness().to_string()}))
             })();
@@ -748,6 +796,7 @@ pub fn run(req: Request) -> Value {
             seed,
             max_depth,
             eager,
+            prefer_closed,
         } => {
             use aeon_compiler::{
                 compilation::{CompilationSession, CompileOptions},
@@ -771,7 +820,7 @@ pub fn run(req: Request) -> Value {
             if !outcome.accepted() {
                 return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
             }
-            match session.synthesis_lazy_walk_sites(
+            match session.synthesis_walk_sites(
                 &outcome.unit.expect("accepted unit"),
                 &seed.0,
                 WalkOptions {
@@ -780,6 +829,7 @@ pub fn run(req: Request) -> Value {
                     timeout_ms: 5000,
                     ..Default::default()
                 },
+                prefer_closed,
             ) {
                 Ok(sites) => json!({"sites":sites}),
                 Err(error) => json!({"error":error}),
@@ -951,6 +1001,39 @@ pub fn run(req: Request) -> Value {
                 });
             match result {
                 Ok(partials) => json!({"partials":partials}),
+                Err(error) => json!({"error":error}),
+            }
+        }
+        Request::PropertySourcePlan {
+            cwd,
+            package,
+            path,
+            timeout_ms,
+        } => {
+            use aeon_compiler::{
+                compilation::{CompilationSession, CompileOptions},
+                module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+            };
+            let mut session = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = session.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(false),
+                    ..CompileOptions::default()
+                },
+            );
+            if !outcome.accepted() {
+                return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
+            }
+            match session.synthesis_property_plan(&outcome.unit.expect("accepted unit"), timeout_ms)
+            {
+                Ok(plan) => json!({"property_plan":plan}),
                 Err(error) => json!({"error":error}),
             }
         }

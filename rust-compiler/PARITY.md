@@ -3277,3 +3277,48 @@ are distinct from successful proposals. Context-changing native lazy
 walk now consumes actual folds and abduction; whole-program
 verification and linked sketch QTT still separate, and complete
 eager/native backend scheduling/PBT input validation remain unported.
+
+### Ordered eager walk and default random ADT property input contract
+
+Eager expansion is the actual ordered list of source backward then forward
+productions, each after path replacement, dependent obligation propagation,
+depth and root-partial ownership filtering. The refined backward list
+computes its ordered applications before other families, and the first
+eligible scrutinee elimination fills the first argument with the first
+matching concrete variable while preserving the original remaining child
+constraints. The ordinary conditional is generated only when no branch
+is inferred. No random draw is consumed by enumerating the list. Eager
+random sampling first tries actual simultaneous scalar leaf completion,
+chooses one focal hole, disables expensive eager pruning but retains
+necessary equality consistency, optionally restricts to fewer remaining
+holes, and makes exactly one seeded choice. Unchosen alternatives' lexical
+children are not leaked into the selected partial. Initial leading
+function abstractions are opened at depth zero with dependent substitution;
+root ownership is still checked using the original root context and type.
+Compare ordered alternatives, actual partials, selected terms and
+continuation of the CPython RNG stream, including stuck and depth-bound
+controls. Timing and actual abduction subdeadline remain source-shaped;
+inconclusive inference is not a successful inferred guard.
+
+The default PBT random backend samples non-scalar ADT inputs from the
+actual program's available declarations, removing only the forward closure
+of unfinished executable declarations and excluding logical-only
+definitions from the executable grammar. Source context trusted names,
+constructor/measure registry and exact binder identity are retained.
+64 lazy and 64 terminal-preferring eager attempts use one initialized
+partial and seeded stream per specialised argument type. No incomplete
+term, failed whole-type check or failed dependency-sliced input evaluation
+enters the corpus. Runtime input validation reconstructs actual Let/Rec
+nodes and mutual metadata in original order; unrelated open or throwing
+definitions cannot contaminate the input validation. Runtime timeout and
+resource failures do not count as success. Exact deterministic cases
+are compared directly; independently generated nonunique model streams
+remain separate evidence and every native value is checked against the
+source type and source runtime, using that very corpus for linked property
+execution when joint candidate construction is supported. A standalone
+fixed property-plan request does not assert joint SMT backend support;
+a source-invalid empty domain reports exhaustion, not a passing empty
+corpus. The scalar-only optimization remains restricted to literal
+inputs. Other PBT backend streams/rotation, whole surrounding-sketch QTT
+callback and full BFS/optimization/public backend scheduling remain
+separate unported stages.

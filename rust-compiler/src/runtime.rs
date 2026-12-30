@@ -576,6 +576,15 @@ impl<'a> Evaluator<'a> {
     pub fn evaluate(&mut self, t: &Term) -> Result<Value> {
         self.eval(t, 0, 0)
     }
+    /// Use the same evaluator with a bounded input-construction deadline.
+    pub(crate) fn evaluate_until(
+        &mut self,
+        t: &Term,
+        deadline: std::time::Instant,
+    ) -> Result<Value> {
+        self.deadline = Some(deadline);
+        self.evaluate(t)
+    }
     fn tick(&mut self, depth: usize) -> Result<()> {
         if self
             .deadline

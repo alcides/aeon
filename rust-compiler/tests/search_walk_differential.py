@@ -193,6 +193,95 @@ def corpus():
         yield q
 
 
+def eager_corpus():
+    # The same public worklist requests with all ordered eager options.
+    # No source grammar reimplemented in this oracle.
+    selected = 0
+    for q in corpus():
+        r = q["request"]
+        if r["kind"] != "search_lazy_walk":
+            continue
+        if r.get("first_index") is not None:
+            if int(r["seed"]) not in (0, 1, 7):
+                continue
+        elif r.get("attempts") is None and int(r["seed"]) not in (0, 3, 7):
+            continue
+        r["prefer_closed"] = bool(selected % 2)
+        selected += 1
+        yield q
+
+    # Function root is preopened at depth zero (including dependent binders
+    # and a colliding outer name), unlike an ordinary abstraction production.
+    from aeon.core.multiplicity import M0, M1
+
+    formal = n("preopened", 765)
+    for goal in (
+        ab(I, I, formal),
+        ab(I, ab(I, I, n("inner", 766)), formal),
+        ab(I, ref(I, eq(V, vr("preopened", 765))), formal),
+        Y.AbstractionType(formal, I, I, multiplicity=M0),
+        Y.AbstractionType(formal, I, I, multiplicity=M1),
+    ):
+        for preference in (None, True, False):
+            q = walk([], root(goal), 3, max_depth=2)
+            q["request"]["initial_type"] = encode("type", goal)
+            q["request"]["prefer_closed"] = preference
+            yield q
+    # Whole ordered expansion with a real in-scope recursor scrutinee,
+    # dependent inputs and the branch-first scalar path.
+    box = t("Box", ident=770)
+    rec = n("Box_rec", 771)
+    entries = [
+        ctor_entry(n("Box", 770)),
+        var_entry(n("Box_make", 772), ab(I, box, n("payload", 773))),
+        var_entry(rec, ab(box, ab(ab(I, I), I, n("handler", 774)), n("scrutinee", 775))),
+        var_entry(n("a", 776), box),
+        var_entry(n("b", 777), box),
+    ]
+    reg = {**EMPTY, "groups": {"Box": ["Box_make"]}, "parameter_counts": {"Box": 0}, "fields": {"Box_make": ["Int"]}}
+    for goal in (I, ref(I, eq(V, lit(37))), ref(I, lit(False))):
+        for prune in (False, True):
+            q = walk(entries, root(goal), 0, first_index=0, eager=prune, registry=reg)
+            q["request"]["prefer_closed"] = True
+            yield q
+    from search_abduction_differential import prelude_entries, X, YN, FLAG, v, x, y, flag
+    from core_typing_differential import app
+
+    goals = (
+        ref(I, flag),
+        ref(I, app("&&", app("&&", app(">=", v, x), app(">=", v, y)), app("||", eq(v, x), eq(v, y)))),
+    )
+    e = prelude_entries() + [var_entry(X, I), var_entry(YN, I), var_entry(FLAG, B)]
+    for goal in goals:
+        for prune in (False, True):
+            q = walk(e, root(goal), 0, first_index=0, eager=prune)
+            q["request"]["prefer_closed"] = True
+            yield q
+
+    # Preserve the measured recursive context from real compiled source,
+    # including eager traversal through its existing linked constructors.
+    from llvm_cpu_differential import request as source_request
+
+    for source, depth in (
+        ("inductive Choice | a : Choice | b : Choice\ndef f:Choice := ?body;", 2),
+        ("inductive Box | box (x:Int) : Box\ndef f:Box := ?body;", 2),
+        ("inductive Nat | zero : Nat | succ (prev:Nat) : Nat\ndef f:Nat := ?body;", 3),
+        ("def f(n:{v:Int|v>=0}):Int decreasing_by [n] := ?body;", 3),
+    ):
+        q = source_request(source)
+        q["op"] = "verification_driver"
+        q["request"].update(kind="search_source_walk", seed="3", max_depth=depth, eager=False, prefer_closed=True)
+        yield q
+
+    from search_recursive_differential import corpus as recursive_corpus
+
+    for fold in recursive_corpus():
+        if fold["request"]["kind"] != "search_lazy_walk" or int(fold["request"]["seed"]) != 2:
+            continue
+        fold["request"]["prefer_closed"] = True
+        yield fold
+
+
 def decode_partial(raw, context):
     return W.PartialAST(
         decode("term", raw["term"]),
@@ -213,9 +302,37 @@ def rng_witness(rng):
         rng.setstate(state)
 
 
-def run_walk(p, skip, seed, depth, eager, first_index=None, rng=None):
+def run_walk(p, skip, seed, depth, eager, first_index=None, rng=None, prefer_closed=None):
     if rng is None:
         rng = random.Random(int(seed))
+    if prefer_closed is not None:
+        if first_index is not None:
+            options = S.expansions_for_hole(p, p.holes[first_index], skip, depth, prune=eager)
+            return {
+                "walk": {"options": [{"partial": encode_partial(option)} for option in options]},
+                "random_witness": rng_witness(rng),
+            }
+        steps = []
+        selected_hole = None
+        current = p
+
+        def traced_choice(seq):
+            nonlocal selected_hole, current
+            selected = original_choice(seq)
+            if isinstance(selected, W.TypedHole):
+                selected_hole = selected
+            elif isinstance(selected, W.PartialAST):
+                assert selected_hole is not None
+                index = next(i for i, h in enumerate(current.holes) if h.name == selected_hole.name)
+                steps.append({"index": index, "selection": {"partial": encode_partial(selected)}})
+                current = selected
+            return selected
+
+        original_choice = rng.choice
+        with patch.object(rng, "choice", traced_choice):
+            proposal = S.sample_one(p, skip, rng, depth, prefer_closed=prefer_closed, lazy=False)
+        outcome = {"status": "stuck"} if proposal is None else {"status": "complete", "term": encode("term", proposal)}
+        return {"walk": {"report": {"outcome": outcome, "steps": steps}}, "random_witness": rng_witness(rng)}
     token = C.eager_pruning.set(eager)
     try:
         search = TDSynSynthesizer(mode="random", expansion="lazy")
@@ -274,7 +391,9 @@ def source_oracle(r):
                     skip = make_skip_fn(fun, driver.metadata)
                     hole = W.TypedHole(name, goal, local)
                     p = W.PartialAST(T.Hole(name), [hole], 0, expected_type=goal, context=local)
-                    result = run_walk(p, skip, r["seed"], r["max_depth"], r["eager"])
+                    result = run_walk(
+                        p, skip, r["seed"], r["max_depth"], r["eager"], prefer_closed=r.get("prefer_closed")
+                    )
                     result["random_witness"] = int(result["random_witness"])
                     sites.append(
                         {
@@ -306,7 +425,11 @@ def oracle(query):
             for name, ms in reg.get("measures", {}).items():
                 register_measures(name, ms, structural=reg.get("structural_measures", {}).get(name, []))
             context = ctx(r["entries"])
-            p = decode_partial(r["partial"], context)
+            p = (
+                S.initial_partial(context, decode("type", r["initial_type"]))
+                if r.get("initial_type") is not None
+                else decode_partial(r["partial"], context)
+            )
             if r["kind"] == "search_literal_completions":
                 return normalize({"terms": [encode("term", term) for term in S.literal_completions(p)]})
             pol = r["policy"]
@@ -320,11 +443,23 @@ def oracle(query):
             if r.get("attempts") is not None:
                 rng = random.Random(int(r["seed"]))
                 reports = [
-                    run_walk(p, skip, r["seed"], r["max_depth"], r["eager"], rng=rng)["walk"]["report"]
+                    run_walk(
+                        p, skip, r["seed"], r["max_depth"], r["eager"], rng=rng, prefer_closed=r.get("prefer_closed")
+                    )["walk"]["report"]
                     for _ in range(r["attempts"])
                 ]
                 return normalize({"walk": {"reports": reports}, "random_witness": rng_witness(rng)})
-            return normalize(run_walk(p, skip, r["seed"], r["max_depth"], r["eager"], r.get("first_index")))
+            return normalize(
+                run_walk(
+                    p,
+                    skip,
+                    r["seed"],
+                    r["max_depth"],
+                    r["eager"],
+                    r.get("first_index"),
+                    prefer_closed=r.get("prefer_closed"),
+                )
+            )
     finally:
         fresh_counter.counter = old
 

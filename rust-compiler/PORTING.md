@@ -5340,3 +5340,133 @@ synthesis and public LSP/CLI.
 - Full native differential run: **68,234 actual requests, zero
   mismatches**, including all 157 new recursive/guard/weakest/IFAB
   requests. Default Python compiler remains authoritative; no cutover.
+
+## 74. Ordered eager search and checked ADT property inputs
+
+- Port source `tdsyn/actions.backward_candidates` and
+  `native_search.expansions_for_hole` to an actual ordered native
+  expansion list. For refined goals allocate the backward applications
+  before the first matching in-scope scrutinee elimination; keep the
+  remaining dependent handler obligations, then folds, literal, close,
+  abduced condition, applications and ordinary fallback iff inference
+  returned no branch. For unrefined goals preserve the historical fold,
+  literal, close, application, conditional order. Forward generation
+  consumes the actual ordered concrete-variable and accepting buckets
+  separately. Depth/root-partial QTT filters happen after each source
+  family generates its list. Abstraction is the sole backward family
+  for function goals, but forward remains independent. Each successful
+  option retains the lexical child context until it is chosen.
+- Source `native_search.sample_one(lazy=False)`: try actual joint leaf
+  completion first; otherwise select the hole, enumerate actual ordered
+  expansions with expensive eager SMT pruning disabled (the equality
+  conflict check remains), filter to options with fewer holes when
+  `prefer_closed` and any exist, consume one CPython random choice.
+  Ordered expansion itself consumes no RNG draws. Preserve the lazy
+  route and its separate demand-driven shuffle behavior. Port
+  `peel_abstractions` / `initial_partial`: preopen leading arrows at
+  depth zero, substitute actual dependent binders and carry their
+  lexical scopes and initial hole across retries. The compiled-source
+  walk entry now supports both paths without changing the prior lazy
+  interface. Resource limits/deadlines remain explicit.
+- Source `pbt/generators.TypeSampler` default random-search ADT path:
+  fixed original initial partial and seeded walker/context per
+  specialised argument type, up to 64 actual lazy attempts then 64
+  prefer-closed eager attempts; no reset of the RNG between retries.
+  No open term is accepted. Verify every completed proposal against
+  the actual specialised type and full available validation context
+  through the native whole-term checker, then validate actual input
+  construction in the native evaluator. Invalid, unsupported, unknown,
+  timeout and fuel-exhausted candidates are not successful inputs.
+  Preserve the previous scalar stream/caching behavior; no other
+  PBT backend or backend rotation is claimed.
+- Source `property_corpora_for_targets`: derive unavailable forward
+  dependency closure of unfinished Rec bindings, remove only exact
+  unavailable executable variable binders, retain trusted names and
+  logical declarations, append actual available top-level typed Rec
+  bindings in order when not already known. Exclude logical-only names
+  from executable ADT grammar. Each ADT property owns its sampler(s);
+  preserve left-to-right dependent substitution and same seed/argument
+  index reuse. The source joint target route does not share ADT corpora
+  across properties. The existing scalar-only cache remains confined
+  to closed scalar literals.
+- Source `pbt/runner._input_validator`: transitive exact-reference slice
+  of top-level Let/Rec/Annotation chain, rebuild the original binding
+  nodes (including mutual companions and termination metadata) around
+  the actual input and true. Use native evaluator with an input-specific
+  five-second deadline bounded by the preparation deadline. An unrelated
+  open/throwing declaration is not evaluated to construct the input.
+  Cache completed runtime validity by exact term; resource/timeout
+  failures are not reused as a proof of permanent invalidity.
+- New actual linked-source property-plan entry is independent of the
+  joint SMT problem construction; this allows checking fixed refined
+  ADT input corpora even where a different solver backend cannot
+  encode the full joint program. This does not claim that backend
+  accepts those goals. The source differential oracle now activates
+  the actual driver compilation session for synthesis problem and
+  property checks; the constructor/measure registry is session-local
+  and running the source with its default empty registry would change
+  both the grammar and refinement checking. No Python production
+  source is changed.
+- PATH-absent focused validation: **226 source walk/completion
+  comparisons** (147 existing + 79 new); 46 lazy first-expansions,
+  27 eager expansion lists, 341 selected walk steps, 170 complete
+  and 21 stuck walks, 11 linked source sites, 12 leaf queries/seven
+  completions. Actual new eager options include three scrutinee
+  eliminators, four abduced conditionals and eight recursive folds.
+  The original 147 cases are unchanged. Explicit independent
+  root-arrow opening, repeated seeded attempts, QTT, dependent
+  obligations, depth-bound and ordinary fallback cases included.
+- **Seven actual linked property-plan comparisons**, six ready
+  plans with 38 accepted values (ordinary, recursive, refined-field,
+  measured/dependent, mixed scalar+ADT, unavailable/logical-only
+  controls), one empty ADT whose source and native samplers exhaust
+  128 attempts explicitly. Three solver-choice property corpora/
+  12 values independently source type- and runtime-validated; one
+  stream differs. Exact scalar regression remains 111 queries/
+  2,231 independently checked samples (two nonunique streams/
+  24 values differ and remain separately validated).
+- **104 actual linked candidate runtime checks** (96 existing + eight
+  new, including seven ADT-property paths and one separate joint
+  solver-rejected measure goal) and 13 joint search queries/26
+  independently verified candidates. 247 actual property trials
+  (previously 206), including five refined constructor-field trials
+  on the same native corpus through the source runtime. Four
+  nonunique property corpora/45 values checked against source type
+  and runtime; three streams differ. Source ordinary exact streams
+  are compared directly. Existing runtime/spec checks and prior
+  source logical/ownership checks remain separate gates.
+- Three new Rust tests check actual ordered expansion/depth/RNG,
+  exact executable/logical declaration filtering, and real runtime
+  dependency-slice acceptance/rejection. **295 required-LLVM Rust
+  tests** pass; 155 focused original source PBT validation,
+  PBT backend and TDSyn direction tests pass. All-target/all-feature
+  native build, strict Clippy/fmt, generated checks and pre-commit
+  pass. Independent native LLVM NDArray smoke: 588 actual
+  checked-source machine comparisons / zero mismatches (LLVM
+  19.1.7). Both installed LLVM CLI modes: 65 exact results each,
+  one contract guard, three unsupported, three resource guards,
+  three library guards, zero mismatches.
+- Concurrent high-load stress exposed deadline-sensitive variation:
+  a native eager maximum guard query used the actual ordinary
+  three-hole fallback under its one-second inference subdeadline
+  while the source found an abduced branch. A separate
+  scalar empty-domain stress run timed out rather than reporting
+  source exhaustion. No inference or successful input is claimed
+  from those runs. With other heavy checks finished, the unchanged
+  focused 226 + 118 + 117 comparisons above passed exactly under
+  their stated contracts. Native source-shaped wall deadlines are
+  retained; source-identical solver timing is not claimed. Source
+  session-wide alpha-cache/incremental solver optimization remains
+  an open follow-up; no fixture or deadline was removed or relaxed.
+- Prior exact checkpoint 72 hosted Rust and Docs workflows passed.
+  Checkpoint 73 Docs passed; its exact Python full-suite failure
+  is the established dependency drift: 7,551 passed, 302 skipped,
+  30 subtests; 31 cvc5 construction failures and one sklearn
+  removed `PassiveAggressiveClassifier` import failure. Optional
+  RL-MCTS repeats the cvc5 failure (42 passed, one failed).
+  The migration does not change this separate dependency issue.
+- Final full native differential regression: **68,328 actual
+  requests, zero mismatches**, including all 94 new eager walk,
+  ADT property-plan and candidate runtime requests. No corpus
+  thinning, no source production or default compiler change. This
+  is staged behavioral evidence, not full backend parity or cutover.

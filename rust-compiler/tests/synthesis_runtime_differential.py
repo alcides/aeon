@@ -212,6 +212,59 @@ def corpus():
         ("f", "unrelated", "score"),
     )
 
+    # ADT fixed corpus from the real linked constructors and program
+    # context. Plain nullary ADTs have an exact seeded stream; refined
+    # data may involve nonunique independent SMT models.
+    for value in (0, 1):
+        yield q(
+            "inductive Choice | a : Choice | b : Choice\ndef f:Int:=?h; @property(6) def law(x:Choice):Bool:=f=1;",
+            [value],
+            ("f",),
+        )
+    yield q(
+        "inductive Nat | zero : Nat | succ (prev:Nat) : Nat\ndef f:Int:=?h; @property(8) def law(x:Nat):Bool:=f=1;",
+        [1],
+        ("f",),
+    )
+    box = q(
+        "inductive Box | box (x:Int) : Box\ndef f:Int:=?h; @property(6) def law(x:Box):Bool:=f=1;",
+        [1],
+        ("f",),
+    )
+    yield box
+    yield q(
+        "inductive Choice | a : Choice | b : Choice\ndef good:Choice:=Choice.a; "
+        "def f:Int:=?h; def unavailable:Choice:=if f=0 then Choice.a else Choice.b; "
+        "@property(8) def law(x:Choice):Bool:=f=1;",
+        [1],
+        ("f",),
+    )
+    # A true dependency-slice input validator must reject executable
+    # proposals that call a throwing function; other constructors survive.
+    yield q(
+        'inductive Choice | a : Choice | b : Choice\ndef broken(x:Bool):Choice:=native "1 // 0"; '
+        "def f:Int:=?h; @property(8) def law(x:Choice):Bool:=f=1;",
+        [1],
+        ("f",),
+    )
+    refined_fields = q(
+        "inductive PosList | pnil : PosList | pcons (hd:{v:Int | v>10}) (tl:PosList) : PosList\n"
+        "def valid_pos:PosList:=PosList.pcons 11 PosList.pnil; def f:Int:=?h; "
+        "@property(5) def law(x:PosList):Bool:=f=1;",
+        [1],
+        ("f",),
+    )
+    refined_fields["solver_choice"] = True
+    yield refined_fields
+    refined = q(
+        "inductive Nat | zero : {v:Nat | size v = 0} | succ (prev:Nat) : {v:Nat | size v = size prev + 1} "
+        "+ size (v:Nat) : Int\ndef f:Int:=?h; @property(3) def law(x:{v:Nat | Nat.size v = 1}):Bool:=f=1;",
+        [1],
+        ("f",),
+    )
+    refined["solver_choice"] = True
+    yield refined
+
 
 def compare(query, native):
     return compare_terms(query, native, query["request"]["candidate"])
