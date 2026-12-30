@@ -2825,3 +2825,45 @@ generator checks and precommit pass. The full aggregate was restarted
 from the beginning after a session interruption; partial run was not
 counted. Prior exact Rust/Docs CI passed; Python baseline dependency
 failures remain documented in PORTING.md.
+
+### Checkpoint 57: typed local collective functions
+
+Checked typed local Rec function-valued bindings lower to scoped
+LLVMFunction values in the source planner. For concrete array-result
+functions with supported collective body, preserve exact local
+definition scopes and fully applied calls, capturing only caller
+scalar variables. The source eliminates function-value bindings even
+when unused. Native substitution precedes the existing real machine
+stage/fusion logic, including computed scalar actuals. No added machine
+closure ABI. Reject unsupported ownership captures, local function
+capture/escape, mutual/erased definitions and recursive expansion.
+Match the source callee-stack rule for an inlined actual (direct
+same-helper nesting rejected versus a previously normalized linear let
+accepted); test both observed source cases.
+
+32 checked source examples distinguish scalar capture, typed local
+formals, zero extents, fused/unused/repeated local functions, branch
+selection, same-spelling lexical shadowing and multi-stage/independent
+array composition by actual calls and result. Raw reference/native
+witnesses check ownership, managed publication/version and one fused
+launch. Raw controls reject unsupported wrong exact identity,
+owned capture, escaping or recursive local functions. An untyped
+local abstraction is not claimed to compile (source checked probe
+assertion); direct typed anonymous callee and shared scalar lets still
+require distinct parity evidence, followed by scalar-result scheduling,
+other providers and public product coverage.
+
+Final validation: **66,940 independent requests, zero mismatches**,
+343 PATH-absent actual checked NDArray CPU comparisons including 32 new
+local-function programs, 254 Rust tests with LLVM required, 43 focused
+original CPU tests, and 53 exact installed CLI source comparisons and
+53 native-only successes (plus one contract and three each unsupported/
+resource/library guards). All-target/all-feature build, fmt, Clippy,
+generator checks and precommit pass. The standalone NDArray smoke's
+initial all-at-once transport was interrupted by its 600-second
+deadline; the complete smoke passed using the same 64-request/180-second
+transport batching as the aggregate harness, with unchanged per-program
+limits and the independent source oracle. Prior exact Rust individual
+tests/smoke/install and Docs CI passed; aggregate CI was pending at
+last check. Python baseline dependency failures remain documented in
+PORTING.md.

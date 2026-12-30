@@ -331,6 +331,16 @@ def cases():
             "1073741825\n",
         ),
         (
+            "ndarray-local-helper",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef run(1 a:(NDArray Int Rank1))(bias:Int):(NDArray Int Rank1):= "
+            "let helper : (1 arr:(NDArray Int Rank1)) -> (NDArray Int Rank1) := "
+            "fun arr => NDArray.map arr (fun x => x+bias) in NDArray.map (helper a) (fun x => x*2); "
+            "def main(u:Int):Unit:=let 1 a:=to_array (run (from_array #[1,2,3,4]) 7) "
+            "in let total:=sum a in let _:=Array.dispose a in print total;",
+            "76\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

@@ -1,6 +1,7 @@
 """Actual CPU NDArray machine calls with Python absent from native PATH."""
 
 import argparse
+import itertools
 import json
 import os
 from pathlib import Path
@@ -451,6 +452,42 @@ def reference_elementwise_owner_witness():
     result = run(a, 0)
     assert result is not a and result.shape == (2, 1) and list(result.data) == [7, 16]
     assert calls == before + 2 and a._storage.version == version
+    # Typed function-valued local Rec eliminates the LLVMFunction
+    # value before array planning; its capture stays in the callback.
+    local = (
+        "let helper : (arr:(NDArray (Int) (Rank1))) -> (NDArray (Int) (Rank1)) = "
+        "fun arr => NDArray_map arr (fun x => x+bias) in "
+    )
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun bias => " + local + "NDArray_map (helper a) (fun x => x*2)",
+        [one, LLVMInt],
+        one,
+    )
+    assert len(plan.steps) == 1
+    a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+    before, version = calls, a._storage.version
+    assert run(a, 3) is a and list(a.data) == [8, 10, 12, 14]
+    assert calls == before + 1 and a._storage.version - version == 1
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun bias => " + local + "let tmp = helper a in helper tmp",
+        [one, LLVMInt],
+        one,
+    )
+    assert len(plan.steps) == 1
+    a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+    before, version = calls, a._storage.version
+    assert run(a, 3) is a and list(a.data) == [7, 8, 9, 10]
+    assert calls == before + 1 and a._storage.version - version == 1
+    from aeon.llvm.core import LLVMBackendError
+
+    try:
+        compile_plan(backend, "fun a => fun bias => " + local + "helper (helper a)", [one, LLVMInt], one)
+    except LLVMBackendError as e:
+        assert "Recursive array pipelines" in str(e)
+    else:
+        raise AssertionError("Source nested direct same-helper call unexpectedly accepted")
     backend.executor.execute = execute
     # Inclusive and exclusive scans each reuse the original owner.
     for exclusive in (False, True):
@@ -507,24 +544,29 @@ def main():
     args = parser.parse_args()
     requests = list(corpus())
     requests[0]["request"]["engine_details"] = True
-    proc = subprocess.run(
-        [str(args.probe.resolve())],
-        input="".join(json.dumps(q) + "\n" for q in requests),
-        capture_output=True,
-        encoding="utf-8",
-        env={**os.environ, "PATH": "/nonexistent"},
-        check=True,
-        timeout=600,
-    )
-    lines = proc.stdout.splitlines()
-    assert len(lines) == len(requests), (len(lines), len(requests), proc.stderr)
-    for q, line in zip(requests, lines, strict=True):
-        actual = json.loads(line)
-        if q["request"].get("engine_details"):
-            version = actual.pop("engine_version")
-            assert version.startswith("19.1."), version
-        expected = oracle(q)
-        assert actual == expected and actual["compiled"], (Path(q["request"]["path"]).read_text(), actual, expected)
+    # Match the aggregate differential harness: an expanded actual
+    # machine corpus can exceed a single subprocess transport deadline.
+    # Preserve every checked request and PATH-absent execution, using
+    # the same 64-request/180-second transport batches.
+    for batch in itertools.batched(requests, 64):
+        proc = subprocess.run(
+            [str(args.probe.resolve())],
+            input="".join(json.dumps(q) + "\n" for q in batch),
+            capture_output=True,
+            encoding="utf-8",
+            env={**os.environ, "PATH": "/nonexistent"},
+            check=True,
+            timeout=180,  # transport only; no per-program budget change
+        )
+        lines = proc.stdout.splitlines()
+        assert len(lines) == len(batch), (len(lines), len(batch), proc.stderr)
+        for q, line in zip(batch, lines, strict=True):
+            actual = json.loads(line)
+            if q["request"].get("engine_details"):
+                version = actual.pop("engine_version")
+                assert version.startswith("19.1."), version
+            expected = oracle(q)
+            assert actual == expected and actual["compiled"], (Path(q["request"]["path"]).read_text(), actual, expected)
     reference_raw_witness()
     reference_nested_rows_witness()
     reference_filter_owner_witness()

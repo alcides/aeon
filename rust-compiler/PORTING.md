@@ -3899,3 +3899,76 @@ Actual LLVM 19.1.7 vs source 22.1.0.
 Next: scoped typed local function-value binding/direct collective callee
 normalization, shared scalar lets, scalar-result reduction composition/
 Unit/discard, wider providers/backends, synthesis and public LSP/CLI.
+
+## Checkpoint 57 — scoped typed local collective function values
+
+- **Source correspondence:** CPU lowerer `_lower_rec` flattens the
+  declared type and lowers the local function, then puts its exact
+  identity in the lexical environment. `array_plan.normalize` eliminates
+  the resulting LLVMFunction-valued LLVMLet and substitutes applied
+  collective functions. The native normalizer now extracts concrete
+  signatures and flattened lambdas from checked local typed Rec
+  bindings with array-result collective bodies, scoped by exact linked
+  name. Only caller scalar captures are admitted: owned array/alias
+  captures, recursive or captured local function values, erased/mutual/
+  unsupported multiplicities and escaping/partial calls are rejected.
+  The existing native substitution and private stage paths implement
+  exact full applications, including computed scalar actuals. No new
+  machine function ABI or interpreted closure is introduced.
+- Deleting an unused supported local lambda has no launch; its body
+  is never executed. Distinct same-spelling checked local names retain
+  lexical scopes. Exact primitive/operation/formal/root name collisions
+  in raw input are rejected. The active callee stack now includes
+  normalization of inline actuals: the source rejects a directly
+  nested same-helper application as recursive, but accepts that
+  helper applied to an already normalized linear-let result. Preserve
+  that distinction rather than widening the source accepted subset.
+- **Characterization:** 32 additional independently checked programs
+  compare actual source/native machine results and launch counts
+  across rank 1–3, zero extents, outer scalar capture, typed explicit
+  scalar formal with computed wide actual, one-stage fusion, unused
+  local lambda, repeated calls through a linear let, branch-local
+  binding, same-spelling lexical shadowing, multi-stage scan/filter and
+  independent two-array zip. Source raw witnesses demonstrate the
+  single fused launch retaining the owner/version, reuse through the
+  linear let and nested-direct source recursion rejection. Native raw
+  witnesses confirm actual owner/version, one-stage fusion, unused
+  elimination, lexical shadowing and negative controls for exact-name,
+  owned capture, escape and recursion. Installed CLI tests a local
+  captured helper fused with a following map.
+- **Boundaries:** untyped abstraction synthesis is not assumed to be
+  accepted (the source checked untyped local fixture raises an
+  assertion); direct anonymous typed callee normalization, nested local
+  function captures, arbitrary scalar call actuals, shared scalar lets,
+  scalar-result reduction composition and Unit/discard remain future
+  work. No changes to Python production or broader provider/GPU,
+  synthesis or public product parity claims.
+
+Prior exact CI: checkpoint 56 Docs workflow 52653882207 passed.
+Python application 52653882080 full-suite job 162945493525:
+32 failed/7,551 passed/302 skipped (31 pre-existing cvc5 API
+incompatibilities and one removed scikit-learn classifier); optional
+RL_MCTS job 162945494362 failed one cvc5 test (42 passed). All other
+observed Python jobs passed. Rust workflow 52653882088 had passed
+build, fmt, unit tests, Clippy and all individual native smoke/install
+steps, with aggregate differential still in progress when last checked.
+
+Final validation: **66,940 independent requests, zero mismatches**
+(66,908 previous full corpus plus 32 checked-source local-function
+programs). 343 PATH-absent checked NDArray machine comparisons passed.
+The expanded standalone smoke's first all-at-once 600-second
+subprocess transport expired; the smoke now uses the aggregate's
+64-request/180-second transport batches, preserving all requests,
+actual execution, and individual-program limits. A full rerun passed;
+the timeout is not counted as success. Separate raw source and native
+local-function/owner/version/launch witnesses passed. 254 Rust tests
+with LLVM required; 43 focused original Python CPU tests (54
+deselected, six warnings). Installed CLI 53 exact source comparisons
+and 53 native-only successes, one contract, three each unsupported/
+resource/library guards. All-target/all-feature build, fmt, Clippy
+-D warnings, three generator checks and final precommit pass. Actual
+LLVM 19.1.7 vs source 22.1.0.
+Next: shared scalar lets (stage return-width and evaluation-order
+parity), direct typed anonymous collective callee, scalar-result
+reduction composition/Unit/discard, wider providers/backends,
+synthesis and public LSP/CLI.

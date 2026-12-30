@@ -409,6 +409,7 @@ struct Normalizer<'a> {
     ops: &'a HashMap<Name, arrays::ArrayOp>,
     params: &'a HashMap<Name, Ref>,
     definitions: &'a [Definition],
+    locals: HashMap<Name, Definition>,
     stack: Vec<Name>,
     inlined: bool,
     aliases: HashMap<Name, Option<ArrayExpr>>,
@@ -416,26 +417,123 @@ struct Normalizer<'a> {
 }
 
 impl Normalizer<'_> {
-    fn scalar_term(&mut self, t: &Term) -> Option<Term> {
-        // Do not move an owned alias under a callback, scalar expression
-        // or lexical binder. Only array operand positions are substituted.
-        let scope = self
-            .aliases
+    fn local_scope(&self) -> HashMap<Name, Ref> {
+        // Marker types are not runtime values. Array aliases and local
+        // function values may only be consumed by explicit normalization.
+        self.aliases
             .keys()
+            .chain(self.locals.keys())
             .map(|name| {
                 (
                     name.clone(),
                     Ref {
                         name: name.clone(),
                         slot: 0,
-                        ty: Scalar::Bool,
+                        ty: Scalar::Ptr,
                     },
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    fn scalar_term(&mut self, t: &Term) -> Option<Term> {
+        // Do not move an owned alias or a function value under a scalar
+        // expression or callback. Only their supported application sites
+        // may consume them.
+        let scope = self.local_scope();
         let mut refs = vec![];
         used(t, &scope, &mut vec![], &mut refs, &mut self.budget, 0)?;
         refs.is_empty().then(|| t.clone())
+    }
+
+    /// The reference lowerer makes a checked typed Rec binding whose
+    /// value is a flattened LLVMFunction. The array planner eliminates
+    /// that function value and substitutes its exact applications. Retain
+    /// a lexical definition for this bounded subset instead of adding
+    /// a machine-call ABI or interpreting closures at run time.
+    fn local_definition(&mut self, name: &Name, ty: &Type, value: &Term) -> Option<Definition> {
+        if self.params.contains_key(name)
+            || self.aliases.contains_key(name)
+            || self.locals.contains_key(name)
+            || self.definitions.iter().any(|d| d.name == *name)
+            || self.ops.contains_key(name)
+            || scalar_primitive(name)
+            || self.locals.len() >= MAX_STAGES
+        {
+            return None;
+        }
+        let sig = Signature::of(ty).ok()?;
+        if !matches!(sig.result, Scalar::NDArray(..))
+            || !sig
+                .args
+                .iter()
+                .all(|t| scalar(*t) || matches!(t, Scalar::NDArray(..)))
+            || !sig.args.iter().any(|t| matches!(t, Scalar::NDArray(..)))
+        {
+            return None;
+        }
+        let mut params = vec![];
+        let mut body = value;
+        while let TermNode::Abstraction {
+            var_name,
+            body: next,
+        } = &*peel(body).ok()?.node
+        {
+            if params.len() >= MAX_ARGS
+                || var_name == name
+                || params.contains(var_name)
+                || self.params.contains_key(var_name)
+                || self.aliases.contains_key(var_name)
+                || self.locals.contains_key(var_name)
+                || self.ops.contains_key(var_name)
+                || scalar_primitive(var_name)
+            {
+                return None;
+            }
+            params.push(var_name.clone());
+            body = next;
+        }
+        if params.len() != sig.args.len()
+            || !contains_collective(body, self.ops, &mut self.budget, 0)?
+        {
+            return None;
+        }
+        // Capture only normalized caller scalar variables. Reject free
+        // owned arrays, array aliases, self/other local function values
+        // rather than duplicating captures or silently creating an
+        // escaping/recursive closure. Linked operators/copy evidence
+        // and ordinary selected scalar callback calls remain available
+        // to the existing native emitter.
+        let mut scope = self.local_scope();
+        scope.extend(self.params.iter().map(|(n, r)| (n.clone(), r.clone())));
+        scope.insert(
+            name.clone(),
+            Ref {
+                name: name.clone(),
+                slot: 0,
+                ty: Scalar::Ptr,
+            },
+        );
+        let mut captures = vec![];
+        used(
+            body,
+            &scope,
+            &mut params.clone(),
+            &mut captures,
+            &mut self.budget,
+            0,
+        )?;
+        if captures.iter().any(|r| !scalar(r.ty)) {
+            return None;
+        }
+        Some(Definition {
+            name: name.clone(),
+            sig,
+            params,
+            body: body.clone(),
+            facts: vec![],
+            result_fact: None,
+        })
     }
 
     fn inline_helper(&mut self, t: &Term, depth: usize) -> Option<ArrayExpr> {
@@ -451,7 +549,11 @@ impl Normalizer<'_> {
         let TermNode::Var { name } = &*head.node else {
             return None;
         };
-        let d = self.definitions.iter().find(|d| d.name == *name)?;
+        let d = self
+            .locals
+            .get(name)
+            .or_else(|| self.definitions.iter().find(|d| d.name == *name))?
+            .clone();
         if self.stack.contains(name)
             || self.params.contains_key(name)
             || self.aliases.contains_key(name)
@@ -465,46 +567,55 @@ impl Normalizer<'_> {
         // their use sites, neither narrowed by an ordinary call ABI
         // nor eagerly staged. The scheduler decides if the expression
         // belongs inside a callback or in a real scalar operand stage.
-        args.reverse();
-        let mut bindings = HashMap::new();
-        for ((param, ty), arg) in d.params.iter().zip(&d.sig.args).zip(args) {
-            let value = if matches!(ty, Scalar::NDArray(..)) {
-                let value = self.normalize(arg, depth + 1)?;
-                if value.ty != *ty {
+        // Source substitutes arguments before recursively normalizing
+        // the expanded callee. Its active callee stack therefore also
+        // covers inline actuals: f (f a) is rejected as recursive even
+        // when a linear let f a followed by f of the normalized value
+        // succeeds. Keep that observed distinction, not a guessed ABI.
+        self.stack.push(name.clone());
+        let result = (|| {
+            args.reverse();
+            let mut bindings = HashMap::new();
+            for ((param, ty), arg) in d.params.iter().zip(&d.sig.args).zip(args) {
+                let value = if matches!(ty, Scalar::NDArray(..)) {
+                    let value = self.normalize(arg, depth + 1)?;
+                    if value.ty != *ty {
+                        return None;
+                    }
+                    value.term
+                } else if scalar(*ty) {
+                    let arg = self.scalar_term(arg)?;
+                    if scalar_actual_type(&arg, self.params, &mut self.budget, 0)? != *ty {
+                        return None;
+                    }
+                    peel(&arg).ok()?.clone()
+                } else {
+                    return None;
+                };
+                if bindings.insert(param.clone(), value).is_some() {
                     return None;
                 }
-                value.term
-            } else if scalar(*ty) {
-                let arg = self.scalar_term(arg)?;
-                if scalar_actual_type(&arg, self.params, &mut self.budget, 0)? != *ty {
-                    return None;
-                }
-                peel(&arg).ok()?.clone()
-            } else {
-                return None;
-            };
-            if bindings.insert(param.clone(), value).is_some() {
+            }
+            let mut counts = HashMap::new();
+            let mut caller = self.local_scope();
+            caller.extend(self.params.iter().map(|(n, r)| (n.clone(), r.clone())));
+            let body = instantiate(
+                &d.body,
+                &bindings,
+                &mut counts,
+                &caller,
+                &mut self.budget,
+                0,
+            )?;
+            if d.params
+                .iter()
+                .zip(&d.sig.args)
+                .any(|(p, ty)| matches!(ty, Scalar::NDArray(..)) && counts.get(p) != Some(&1))
+            {
                 return None;
             }
-        }
-        let mut counts = HashMap::new();
-        let body = instantiate(
-            &d.body,
-            &bindings,
-            &mut counts,
-            self.params,
-            &mut self.budget,
-            0,
-        )?;
-        if d.params
-            .iter()
-            .zip(&d.sig.args)
-            .any(|(p, ty)| matches!(ty, Scalar::NDArray(..)) && counts.get(p) != Some(&1))
-        {
-            return None;
-        }
-        self.stack.push(name.clone());
-        let result = self.normalize(&body, depth + 1);
+            self.normalize(&body, depth + 1)
+        })();
         self.stack.pop();
         let result = result?;
         if result.ty != d.sig.result {
@@ -559,6 +670,32 @@ impl Normalizer<'_> {
                     ),
                 });
             }
+            TermNode::Rec {
+                var_name,
+                var_type,
+                var_value,
+                body,
+                multiplicity,
+                mutual_group_id,
+                companions,
+                ..
+            } => {
+                if !matches!(multiplicity, Multiplicity::One | Multiplicity::Omega)
+                    || mutual_group_id.is_some()
+                    || !companions.is_empty()
+                {
+                    return None;
+                }
+                let definition = self.local_definition(var_name, var_type, var_value)?;
+                self.locals.insert(var_name.clone(), definition);
+                let result = self.normalize(body, depth + 1);
+                // Even an unused supported function binding is removed
+                // by the source planner. Do not retain a private entry
+                // for the value itself. Lexical scope ends here.
+                self.locals.remove(var_name)?;
+                self.inlined = true;
+                return result;
+            }
             TermNode::Let {
                 var_name,
                 var_value,
@@ -568,6 +705,7 @@ impl Normalizer<'_> {
                 if *multiplicity != Multiplicity::One
                     || self.params.contains_key(var_name)
                     || self.aliases.contains_key(var_name)
+                    || self.locals.contains_key(var_name)
                 {
                     return None;
                 }
@@ -955,6 +1093,7 @@ pub(super) fn expand(
             ops,
             params: &builder.scope,
             definitions: defs,
+            locals: HashMap::new(),
             stack: vec![d.name.clone()],
             inlined: false,
             aliases: HashMap::new(),
@@ -1079,6 +1218,164 @@ mod tests {
             facts: vec![],
             result_fact: None,
         }
+    }
+
+    #[test]
+    fn typed_local_collective_binding_preserves_capture_fusion_and_scope() {
+        let map = Name::new("NDArray_map", 1);
+        let a = Name::new("a", 3);
+        let arr = Name::new("arr", 4);
+        let x = Name::new("x", 5);
+        let bias = Name::new("bias", 6);
+        let helper = Name::new("helper", 7);
+        let shadow = Name::new("helper", 8);
+        let local_array = Name::new("tmp", 9);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let array_type = Type::new(
+            TypeNode::Constructor {
+                name: Name::new("NDArray", 0),
+                args: vec![Type::builtin("Int"), Type::builtin("Rank1")],
+                refinements: vec![],
+            },
+            default_location(),
+        );
+        let function_type = Type::new(
+            TypeNode::Abstraction {
+                var_name: arr.clone(),
+                var_type: array_type.clone(),
+                result: array_type,
+                multiplicity: Multiplicity::One,
+            },
+            default_location(),
+        );
+        let ops = HashMap::from([(map.clone(), arrays::ArrayOp::ND(Op::Map))]);
+        let mapped =
+            |source, callback| operation(&map, &["Int", "Int", "Rank1"], vec![source, callback]);
+        let captured = lambda(
+            &arr,
+            mapped(var(&arr), lambda(&x, bin("+", var(&x), var(&bias)))),
+        );
+        let doubled = lambda(
+            &arr,
+            mapped(var(&arr), lambda(&x, bin("*", var(&x), int(2)))),
+        );
+        let rec = |name: &Name, value: Term, body: Term| {
+            term(TermNode::Rec {
+                var_name: name.clone(),
+                var_type: function_type.clone(),
+                var_value: value,
+                body,
+                decreasing_by: vec![],
+                multiplicity: Multiplicity::Omega,
+                mutual_group_id: None,
+                companions: vec![],
+            })
+        };
+        let fused = rec(
+            &helper,
+            captured.clone(),
+            mapped(
+                app(var(&helper), var(&a)),
+                lambda(&x, bin("*", var(&x), int(2))),
+            ),
+        );
+        let unused = rec(
+            &helper,
+            captured.clone(),
+            mapped(var(&a), lambda(&x, bin("*", var(&x), int(2)))),
+        );
+        let shadowed = rec(
+            &helper,
+            captured.clone(),
+            term(TermNode::Let {
+                var_name: local_array.clone(),
+                var_value: app(var(&helper), var(&a)),
+                body: rec(&shadow, doubled, app(var(&shadow), var(&local_array))),
+                multiplicity: Multiplicity::One,
+            }),
+        );
+        let bindings = vec![(a.clone(), ty), (bias.clone(), Scalar::I32)];
+        let defs = [
+            definition("fused", 10, bindings.clone(), ty, fused),
+            definition("unused", 11, bindings.clone(), ty, unused),
+            definition("shadowed", 12, bindings.clone(), ty, shadowed),
+        ];
+        let expanded = expand(&defs, &ops).unwrap();
+        for i in 0..3 {
+            assert_eq!(expanded.schedules[&i].steps.len(), 1);
+        }
+        let program = match CpuProgram::compile(&defs, &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("local collective function: {e}"),
+        };
+        for (i, expected) in [
+            (0, vec![8, 10, 12, 14]),
+            (1, vec![2, 4, 6, 8]),
+            (2, vec![8, 10, 12, 14]),
+        ] {
+            let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                [1, 2, 3, 4].into_iter().map(value).collect(),
+            )));
+            let a_value = NDArray::from_host(host.clone(), vec![4]).unwrap();
+            let calls = program.calls();
+            let result = program.invoke(i, &[a_value.clone(), value(3)]).unwrap();
+            assert!(Rc::ptr_eq(&a_value, &result));
+            assert_eq!(cells(&a_value), expected);
+            assert_eq!(program.calls(), calls + 1);
+            let RuntimeValue::ManagedArray(host) = &*host else {
+                panic!()
+            };
+            assert_eq!(host.version(), 1);
+        }
+
+        // Source treats a nested direct same-helper call as recursive,
+        // unlike a linear let that was normalized first.
+        let nested = rec(
+            &helper,
+            captured.clone(),
+            app(var(&helper), app(var(&helper), var(&a))),
+        );
+        let invalid = definition("nested", 13, bindings.clone(), ty, nested);
+        assert!(
+            expand(std::slice::from_ref(&invalid), &ops)
+                .unwrap()
+                .schedules
+                .is_empty()
+        );
+        assert!(CpuProgram::compile(&[invalid], &ops).is_err());
+        let capture_owned = rec(
+            &helper,
+            lambda(&arr, mapped(var(&a), lambda(&x, var(&x)))),
+            app(var(&helper), var(&a)),
+        );
+        let invalid = definition("capture_owned", 14, bindings.clone(), ty, capture_owned);
+        assert!(expand(&[invalid], &ops).unwrap().schedules.is_empty());
+        let escaped = rec(&helper, captured.clone(), var(&helper));
+        let invalid = definition("escaped", 15, bindings.clone(), ty, escaped);
+        assert!(expand(&[invalid], &ops).unwrap().schedules.is_empty());
+        let wrong_name = rec(
+            &helper,
+            captured,
+            app(var(&Name::new("helper", 999)), var(&a)),
+        );
+        let invalid = definition("wrong_name", 16, bindings.clone(), ty, wrong_name);
+        assert!(expand(&[invalid], &ops).unwrap().schedules.is_empty());
+        let recursive = rec(
+            &helper,
+            lambda(
+                &arr,
+                mapped(app(var(&helper), var(&arr)), lambda(&x, var(&x))),
+            ),
+            app(var(&helper), var(&a)),
+        );
+        let invalid = definition("recursive", 17, bindings, ty, recursive);
+        assert!(expand(&[invalid], &ops).unwrap().schedules.is_empty());
     }
 
     #[test]
