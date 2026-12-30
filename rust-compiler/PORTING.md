@@ -3835,3 +3835,67 @@ Next: scoped local function-value binding/direct collective callee
 normalization, computed scalar actuals, shared scalar lets, scalar-result
 reduction composition/Unit/discard, wider providers/backends, synthesis
 and public LSP/CLI.
+
+## Checkpoint 56 — computed scalar actuals in selected collective helpers
+
+- **Source correspondence:** the source CPU lowerer constructs ordinary
+  LLVMCall arguments as expressions; array_plan.normalize substitutes them
+  into the selected collective callee body before staging/fusion. The
+  native `llvm_cpu/schedule.rs` helper path now recognizes exact typed
+  pure scalar primitive expressions and scalar conditionals. Its bounded
+  logical-type walk accepts only concrete caller scalar variables/literals,
+  same-type supported arithmetic and comparisons, Boolean logical
+  operations and typed branches, with the exact primitive identity.
+  No arbitrary selected scalar calls, array capture, local function
+  bindings or unknown effects are accepted as scalar actuals in this slice.
+- Preserve the expression at its use sites; no ordinary helper-argument
+  width narrowing or premature scalar launch. An Int `bias+1` substituted
+  inside the callback before division preserves the source widened i64 SSA
+  value, while a scalar conditional's result retains its own PHI width.
+  Repeated or unused actuals follow expression substitution rather than
+  shared eager evaluation. The existing typed scheduler places a computed
+  seed or axis operand in its own real scalar machine stage, then validates
+  axis before allocating/launching the destination. Existing exact helper
+  identity, single-use array formal, capture and recursive limits hold;
+  raw binders cannot shadow the substituted primitive names.
+- **Characterization:** 27 extra checked-source examples cover ranks 1–2,
+  empty extents, widened Int arithmetic and wrapping, conditional width,
+  repeated/unused actuals, scan seeds, Bool predicates, Float rounding
+  and nested helper fusion followed by scan. Source and native raw
+  witnesses independently compare the one-launch wide Int callback
+  result, two-launch scalar seed + scan and version/owner deltas; a
+  computed axis actual with invalid resulting axis performs only its scalar
+  launch, leaves the input unchanged, then the valid control uses a fresh
+  rank-preserving destination. Negative native controls reject mismatched
+  scalar type and same-spelling non-primitive. Installed CLI includes the
+  widened computed-helper case.
+- **Boundaries:** arbitrary scalar function applications passed as helper
+  arguments, scalar actuals with local binders, local function-valued
+  binding/direct anonymous collective normalization, shared scalar lets,
+  multiple array-formal occurrences across branches, scalar-result
+  reduction composition and Unit/discard remain future work; wider
+  providers/GPU, synthesis and full public product coverage unclaimed.
+  Python production unchanged.
+
+Prior exact CI: checkpoint 55 Rust workflow 52641453642 and Docs
+52641453661 passed. Python application 52641453650 full-suite job
+162904029301: 32 failed/7,550 passed/303 skipped (31 pre-existing cvc5
+API incompatibilities and one removed scikit-learn classifier).
+Optional RL_MCTS job 162904029784 failed one cvc5 test (42 passed);
+all other observed jobs passed.
+
+Final validation: **66,908 independent requests, zero mismatches**
+(66,881 prior full corpus plus 27 new checked-source computed-helper
+programs). One aggregate execution was interrupted during tool/session
+detachment; the complete unmodified aggregate was rerun from the start
+and passed. 311 PATH-absent checked NDArray machine comparisons passed;
+separate raw source and native computed-helper/seed/axis owner/version/
+launch witnesses passed. 253 Rust tests with LLVM required; 43 focused
+original Python CPU tests (54 deselected, six warnings). Installed CLI
+52 exact source comparisons and 52 native-only successes, one contract,
+three each unsupported/resource/library guards. All-target/all-feature
+build, fmt, Clippy -D warnings, three generator checks and precommit pass.
+Actual LLVM 19.1.7 vs source 22.1.0.
+Next: scoped typed local function-value binding/direct collective callee
+normalization, shared scalar lets, scalar-result reduction composition/
+Unit/discard, wider providers/backends, synthesis and public LSP/CLI.

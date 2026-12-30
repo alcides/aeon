@@ -77,6 +77,7 @@ def corpus():
     yield from normalized_schedule_corpus()
     yield from conditional_schedule_corpus()
     yield from helper_schedule_corpus()
+    yield from computed_helper_corpus()
 
 
 def row_corpus():
@@ -460,3 +461,49 @@ def helper_schedule_corpus():
         + f"@llvm\ndef run(1 a:{one})(bias:Int):{one}:=NDArray.scan (twice a bias) (fun x => fun y => x+y) 0; "
         + "def main(u:Int):(Array Int):=to_array (run (from_array #[1,2,3,4]) 7);"
     )
+
+
+def computed_helper_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for dims in [(4,), (0,), (2, 3)]:
+        rank = len(dims)
+        ty = f"(NDArray Int Rank{rank})"
+        create = f"(full{rank} {' '.join(map(str, dims))} 7)"
+        for hb, actual, bias in [
+            ("NDArray.map a (fun x => x + bias/2)", "bias+1", "2147483647"),
+            ("NDArray.map a (fun x => bias/2 + bias/2 + x)", "bias+1", "2147483647"),
+            ("NDArray.map a (fun x => x+3)", "bias+1", "2147483647"),
+            ("NDArray.map a (fun x => x+bias/2)", "if bias>0 then bias+1 else 0", "2147483647"),
+            ("NDArray.scan a (fun x => fun y => x+y) bias", "bias+1", "4"),
+            ("NDArray.scan a (fun x => fun y => x-y) bias", "(bias*2)-3", "7"),
+        ]:
+            yield request(
+                pre
+                + f"@llvm\ndef helper(1 a:{ty})(bias:Int):{ty}:={hb}; "
+                + f"@llvm\ndef run(1 a:{ty})(bias:Int):{ty}:=helper a ({actual}); "
+                + f"def main(u:Int):(Array Int):=to_array (to_1d (run {create} {bias}));"
+            )
+    one = "(NDArray Int Rank1)"
+    for bias, gate in [(2, "true"), (4, "true"), (4, "false"), (0, "true")]:
+        yield request(
+            pre
+            + f"@llvm\ndef helper(1 a:{one})(gate:Bool):{one}:=NDArray.map a (fun x => if gate then x+10 else x-10); "
+            + f"@llvm\ndef run(1 a:{one})(bias:Int)(gate:Bool):{one}:=helper a ((bias>2)&&!gate); "
+            + f"def main(u:Int):(Array Int):=to_array (run (from_array #[1,2,3,4]) {bias} {gate});"
+        )
+    for size, bias in [(4, "16777216.0"), (0, "16777216.0"), (4, "0.5")]:
+        typ = "(NDArray Float Rank1)"
+        yield request(
+            pre
+            + f"@llvm\ndef helper(1 a:{typ})(bias:Float):{typ}:=NDArray.map a (fun x => x + (bias - 16777216.0)); "
+            + f"@llvm\ndef run(1 a:{typ})(bias:Float):{typ}:=helper a (bias + 1.0); "
+            + f"def main(u:Int):(Array Float):=to_array (run (full1 {size} 1.0) {bias});"
+        )
+    for bias in [1, 2147483647]:
+        yield request(
+            pre
+            + f"@llvm\ndef helper(1 a:{one})(bias:Int):{one}:=NDArray.map a (fun x => x+bias/2); "
+            + f"@llvm\ndef twice(1 a:{one})(bias:Int):{one}:=NDArray.map (helper a (bias+1)) (fun x => x*2); "
+            + f"@llvm\ndef run(1 a:{one})(bias:Int):{one}:=NDArray.scan (twice a (bias*1)) (fun x => fun y => x+y) 0; "
+            + f"def main(u:Int):(Array Int):=to_array (run (from_array #[1,2,3,4]) {bias});"
+        )

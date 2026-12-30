@@ -2788,3 +2788,40 @@ successes (plus one contract and three each unsupported/resource/library
 guards). All-target/all-feature build, fmt, Clippy, generator checks and
 precommit pass. Prior exact Rust/Docs CI passed; Python baseline
 dependency failures remain documented in PORTING.md.
+
+### Checkpoint 56: computed scalar helper actuals
+
+In the source array planner a scalar actual passed into an inlined
+collective helper is an expression substituted into the callee body,
+not an ordinary machine parameter. A bounded type walk allows exact pure
+scalar primitives and conditional expressions over caller variables and
+literals; unmatched builtin identity, mismatched type, arrays and
+uncharacterized calls are rejected. Preserve the expression at its use
+sites. A computed Int actual inside a callback can remain widened
+through arithmetic before the callback result boundary. A scalar
+conditional still narrows its own PHI result; a seed or axis actual
+in operand position is a separately compiled native scalar stage.
+No premature launch, artificial ABI narrowing or hidden AST evaluation.
+
+27 checked source/native programs compare actual machine results and
+call counts, including wide/repeated/unused actuals, Float rounding,
+Boolean conditions, empty extents, nested helper fusion and computed
+scan seeds. Separate actual source and native raw witnesses verify
+owner/version and machine-call counts for both callback and independent
+seed; a computed invalid axis launches only its scalar argument stage
+and leaves the original owner untouched, while a valid axis allocates
+a fresh destination. Negative raw type/primitive-identity controls reject
+unsupported substitutions. Local function binding, arbitrary scalar
+call actuals, shared scalar lets and scalar-result/Unit composition
+remain distinct unfinished work.
+
+Final validation: **66,908 independent requests, zero mismatches**,
+311 PATH-absent actual checked NDArray CPU comparisons including 27 new
+computed helper cases, 253 Rust tests with LLVM required, 43 focused
+original CPU tests, and 52 exact installed CLI source comparisons and
+52 native-only successes (plus one contract and three each unsupported/
+resource/library guards). All-target/all-feature build, fmt, Clippy,
+generator checks and precommit pass. The full aggregate was restarted
+from the beginning after a session interruption; partial run was not
+counted. Prior exact Rust/Docs CI passed; Python baseline dependency
+failures remain documented in PORTING.md.

@@ -406,6 +406,51 @@ def reference_elementwise_owner_witness():
         before, version = calls, a._storage.version
         assert run(a, choose) is a and list(a.data) == expected
         assert calls == before + launches and a._storage.version - version == launches
+    # Substitution of computed scalar actuals takes place at their
+    # use sites, not via a narrowing ordinary helper argument.
+    helper = backend.lowerer.lower(
+        parse_term("fun a => fun bias => NDArray_map a (fun x => x+bias/2)"),
+        expected_type=LLVMFunctionType([one, LLVMInt], one),
+    )
+    helper.name = Name("helper", 0)
+    run, _, plan = compile_plan(backend, "fun a => fun bias => helper a (bias+1)", [one, LLVMInt], one, [helper])
+    assert len(plan.steps) == 1
+    a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+    before, version = calls, a._storage.version
+    assert run(a, 2147483647) is a
+    assert list(a.data) == [1073741825, 1073741826, 1073741827, 1073741828]
+    assert calls == before + 1 and a._storage.version - version == 1
+    helper = backend.lowerer.lower(
+        parse_term("fun a => fun bias => NDArray_scan a (fun x => fun y => x+y) bias"),
+        expected_type=LLVMFunctionType([one, LLVMInt], one),
+    )
+    helper.name = Name("helper", 0)
+    run, _, plan = compile_plan(backend, "fun a => fun bias => helper a (bias+1)", [one, LLVMInt], one, [helper])
+    assert len(plan.steps) == 2  # scalar seed, scan
+    a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+    before, version = calls, a._storage.version
+    assert run(a, 4) is a and list(a.data) == [6, 8, 11, 15]
+    assert calls == before + 2 and a._storage.version - version == 1
+    helper = backend.lowerer.lower(
+        parse_term("fun a => fun dim => NDArray_reduce_axis a dim (fun x => fun y => x+y) 1"),
+        expected_type=LLVMFunctionType([two, LLVMInt], two),
+    )
+    helper.name = Name("helper", 0)
+    run, _, plan = compile_plan(backend, "fun a => fun dim => helper a (dim+1)", [two, LLVMInt], two, [helper])
+    assert len(plan.steps) == 2  # scalar axis, then reduction
+    a = NDArray(ManagedArray([1, 2, 3, 4, 5, 6]), (2, 3))
+    before, version = calls, a._storage.version
+    try:
+        run(a, 1)
+    except IndexError:
+        assert calls == before + 1 and list(a.data) == [1, 2, 3, 4, 5, 6]
+        assert a._storage.version == version
+    else:
+        raise AssertionError("Invalid computed helper axis accepted")
+    before = calls
+    result = run(a, 0)
+    assert result is not a and result.shape == (2, 1) and list(result.data) == [7, 16]
+    assert calls == before + 2 and a._storage.version == version
     backend.executor.execute = execute
     # Inclusive and exclusive scans each reuse the original owner.
     for exclusive in (False, True):

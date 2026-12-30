@@ -144,6 +144,95 @@ fn scalar(t: Scalar) -> bool {
     )
 }
 
+/// Pure scalar operands may be substituted into the callee body.
+/// Carry the source logical type, not a new scalar ABI boundary:
+/// Int arithmetic can leave a widened i64 SSA value until the
+/// eventual callback/operand return. No eager evaluation takes place.
+fn scalar_primitive(name: &Name) -> bool {
+    name.id() == &BigInt::from(0)
+        && matches!(
+            name.pretty(),
+            "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
+        )
+}
+
+fn scalar_actual_type(
+    t: &Term,
+    scope: &HashMap<Name, Ref>,
+    budget: &mut usize,
+    depth: usize,
+) -> Option<Scalar> {
+    *budget = budget.checked_sub(1)?;
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    let t = peel(t).ok()?;
+    match &*t.node {
+        TermNode::Var { name } => {
+            let ty = scope.get(name)?.ty;
+            scalar(ty).then_some(ty)
+        }
+        TermNode::Literal { ty, .. } => {
+            let ty = Scalar::of(ty).ok()?;
+            scalar(ty).then_some(ty)
+        }
+        TermNode::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            if scalar_actual_type(cond, scope, budget, depth + 1)? != Scalar::Bool {
+                return None;
+            }
+            let left = scalar_actual_type(then, scope, budget, depth + 1)?;
+            let right = scalar_actual_type(otherwise, scope, budget, depth + 1)?;
+            (left == right).then_some(left)
+        }
+        TermNode::Application { .. } => {
+            let mut head = t;
+            let mut args = vec![];
+            while let TermNode::Application { fun, arg } = &*head.node {
+                *budget = budget.checked_sub(1)?;
+                if args.len() == 2 {
+                    return None;
+                }
+                args.push(arg);
+                head = peel(fun).ok()?;
+            }
+            let TermNode::Var { name } = &*head.node else {
+                return None;
+            };
+            if !scalar_primitive(name) || scope.contains_key(name) {
+                return None;
+            }
+            // Only already-supported pure builtins with equal concrete
+            // operand types. Ordinary selected scalar function calls,
+            // array captures/borrows and other effects are not guessed.
+            let first = scalar_actual_type(args.pop()?, scope, budget, depth + 1)?;
+            let numeric = first != Scalar::Bool;
+            match (name.pretty(), args.pop()) {
+                ("!", None) if !numeric => Some(Scalar::Bool),
+                ("-", None) if numeric => Some(first),
+                (op, Some(second)) => {
+                    let second = scalar_actual_type(second, scope, budget, depth + 1)?;
+                    if first != second {
+                        return None;
+                    }
+                    match op {
+                        "+" | "-" | "*" | "/" | "%" if numeric => Some(first),
+                        "<" | "<=" | ">" | ">=" if numeric => Some(Scalar::Bool),
+                        "==" | "!=" => Some(Scalar::Bool),
+                        "&&" | "||" if !numeric => Some(Scalar::Bool),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Only runtime free variables are stage arguments. Exact lexical
 /// names distinguish same-spelling binders. Erased annotations and
 /// refinement applications do not create runtime parameters.
@@ -254,7 +343,9 @@ fn instantiate(
     if depth > MAX_DEPTH {
         return None;
     }
-    let binder = |name: &Name| !bindings.contains_key(name) && !caller.contains_key(name);
+    let binder = |name: &Name| {
+        !bindings.contains_key(name) && !caller.contains_key(name) && !scalar_primitive(name)
+    };
     let mut go = |t: &Term| instantiate(t, bindings, counts, caller, budget, depth + 1);
     let node = match &*t.node {
         TermNode::Var { name } => {
@@ -370,10 +461,10 @@ impl Normalizer<'_> {
         {
             return None;
         }
-        // Only concrete, exact arity calls with pure scalar leaves are
-        // supported here. Source substitutes computed scalar arguments
-        // into callbacks rather than preserving an ordinary call ABI;
-        // that separate evaluation-order slice is not guessed.
+        // Exactly typed pure scalar expressions are substituted at
+        // their use sites, neither narrowed by an ordinary call ABI
+        // nor eagerly staged. The scheduler decides if the expression
+        // belongs inside a callback or in a real scalar operand stage.
         args.reverse();
         let mut bindings = HashMap::new();
         for ((param, ty), arg) in d.params.iter().zip(&d.sig.args).zip(args) {
@@ -385,16 +476,10 @@ impl Normalizer<'_> {
                 value.term
             } else if scalar(*ty) {
                 let arg = self.scalar_term(arg)?;
-                let leaf = peel(&arg).ok()?;
-                let actual = match &*leaf.node {
-                    TermNode::Var { name } => self.params.get(name)?.ty,
-                    TermNode::Literal { ty, .. } => Scalar::of(ty).ok()?,
-                    _ => return None,
-                };
-                if actual != *ty {
+                if scalar_actual_type(&arg, self.params, &mut self.budget, 0)? != *ty {
                     return None;
                 }
-                leaf.clone()
+                peel(&arg).ok()?.clone()
             } else {
                 return None;
             };
@@ -994,6 +1079,222 @@ mod tests {
             facts: vec![],
             result_fact: None,
         }
+    }
+
+    #[test]
+    fn computed_axis_helper_actual_validates_after_scalar_launch() {
+        let axis = Name::new("NDArray_reduce_axis", 1);
+        let a = Name::new("a", 3);
+        let b = Name::new("a", 4);
+        let x = Name::new("x", 5);
+        let y = Name::new("y", 6);
+        let dim = Name::new("dim", 7);
+        let actual = Name::new("dim", 8);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 2);
+        let ops = HashMap::from([(axis.clone(), arrays::ArrayOp::ND(Op::ReduceAxis))]);
+        let helper = definition(
+            "axis_helper",
+            9,
+            vec![(b.clone(), ty), (dim.clone(), Scalar::I32)],
+            ty,
+            operation(
+                &axis,
+                &["Int", "Rank2"],
+                vec![
+                    var(&b),
+                    var(&dim),
+                    lambda(&x, lambda(&y, bin("+", var(&x), var(&y)))),
+                    int(1),
+                ],
+            ),
+        );
+        let caller = definition(
+            "axis_caller",
+            10,
+            vec![(a.clone(), ty), (actual.clone(), Scalar::I32)],
+            ty,
+            app(
+                app(var(&helper.name), var(&a)),
+                bin("+", var(&actual), int(1)),
+            ),
+        );
+        let defs = [helper, caller];
+        let expanded = expand(&defs, &ops).unwrap();
+        assert_eq!(expanded.schedules[&1].steps.len(), 2);
+        let program = match CpuProgram::compile(&defs, &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("computed axis helper: {e}"),
+        };
+        let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+            [1, 2, 3, 4, 5, 6].into_iter().map(value).collect(),
+        )));
+        let a_value = NDArray::from_host(host.clone(), vec![2, 3]).unwrap();
+        let calls = program.calls();
+        assert_eq!(
+            program.invoke(1, &[a_value.clone(), value(1)]).unwrap_err(),
+            RuntimeError::Index
+        );
+        assert_eq!(program.calls(), calls + 1);
+        assert_eq!(cells(&a_value), vec![1, 2, 3, 4, 5, 6]);
+        let RuntimeValue::ManagedArray(host) = &*host else {
+            panic!()
+        };
+        assert_eq!(host.version(), 0);
+        let calls = program.calls();
+        let result = program.invoke(1, &[a_value.clone(), value(0)]).unwrap();
+        assert!(!Rc::ptr_eq(&a_value, &result));
+        assert_eq!(cells(&result), vec![7, 16]);
+        assert_eq!(program.calls(), calls + 2);
+        assert_eq!(host.version(), 0);
+        let RuntimeValue::NDArray(result) = &*result else {
+            panic!()
+        };
+        assert_eq!(result.machine_shape().unwrap(), vec![2, 1]);
+    }
+
+    #[test]
+    fn computed_helper_actual_keeps_contextual_width_and_stage_count() {
+        let map = Name::new("NDArray_map", 1);
+        let scan = Name::new("NDArray_scan", 2);
+        let a = Name::new("a", 3);
+        let b = Name::new("a", 4);
+        let x = Name::new("x", 5);
+        let y = Name::new("y", 6);
+        let bias = Name::new("bias", 7);
+        let actual = Name::new("bias", 8);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let ops = HashMap::from([
+            (map.clone(), arrays::ArrayOp::ND(Op::Map)),
+            (scan.clone(), arrays::ArrayOp::ND(Op::Scan(false))),
+        ]);
+        let helper = definition(
+            "helper",
+            9,
+            vec![(b.clone(), ty), (bias.clone(), Scalar::I32)],
+            ty,
+            operation(
+                &map,
+                &["Int", "Int", "Rank1"],
+                vec![
+                    var(&b),
+                    lambda(&x, bin("+", var(&x), bin("/", var(&bias), int(2)))),
+                ],
+            ),
+        );
+        let computed = bin("+", var(&actual), int(1));
+        let caller = definition(
+            "caller",
+            10,
+            vec![(a.clone(), ty), (actual.clone(), Scalar::I32)],
+            ty,
+            app(app(var(&helper.name), var(&a)), computed.clone()),
+        );
+        let seed_helper = definition(
+            "seed_helper",
+            11,
+            vec![(b.clone(), ty), (bias.clone(), Scalar::I32)],
+            ty,
+            operation(
+                &scan,
+                &["Int", "Rank1"],
+                vec![
+                    var(&b),
+                    lambda(&x, lambda(&y, bin("+", var(&x), var(&y)))),
+                    var(&bias),
+                ],
+            ),
+        );
+        let seed_caller = definition(
+            "seed_caller",
+            12,
+            vec![(a.clone(), ty), (actual.clone(), Scalar::I32)],
+            ty,
+            app(app(var(&seed_helper.name), var(&a)), computed.clone()),
+        );
+        let defs = [helper.clone(), caller, seed_helper, seed_caller];
+        let expanded = expand(&defs, &ops).unwrap();
+        assert_eq!(expanded.schedules[&1].steps.len(), 1);
+        assert_eq!(expanded.schedules[&3].steps.len(), 2);
+        let program = match CpuProgram::compile(&defs, &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("computed actual: {e}"),
+        };
+        let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+            [1, 2, 3, 4].into_iter().map(value).collect(),
+        )));
+        let a_value = NDArray::from_host(host.clone(), vec![4]).unwrap();
+        let calls = program.calls();
+        let result = program
+            .invoke(1, &[a_value.clone(), value(i32::MAX.into())])
+            .unwrap();
+        assert!(Rc::ptr_eq(&a_value, &result));
+        assert_eq!(
+            cells(&a_value),
+            vec![1073741825, 1073741826, 1073741827, 1073741828]
+        );
+        assert_eq!(program.calls(), calls + 1);
+        let RuntimeValue::ManagedArray(host) = &*host else {
+            panic!()
+        };
+        assert_eq!(host.version(), 1);
+        let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+            [1, 2, 3, 4].into_iter().map(value).collect(),
+        )));
+        let a_value = NDArray::from_host(host.clone(), vec![4]).unwrap();
+        let calls = program.calls();
+        let result = program.invoke(3, &[a_value.clone(), value(4)]).unwrap();
+        assert!(Rc::ptr_eq(&a_value, &result));
+        assert_eq!(cells(&a_value), vec![6, 8, 11, 15]);
+        assert_eq!(program.calls(), calls + 2);
+        let RuntimeValue::ManagedArray(host) = &*host else {
+            panic!()
+        };
+        assert_eq!(host.version(), 1); // only scan publishes the owner
+
+        let wrong = definition(
+            "wrong",
+            13,
+            vec![(a.clone(), ty), (actual.clone(), Scalar::I32)],
+            ty,
+            app(
+                app(var(&helper.name), var(&a)),
+                bin(">", var(&actual), int(0)),
+            ),
+        );
+        assert!(
+            !expand(&[helper.clone(), wrong], &ops)
+                .unwrap()
+                .schedules
+                .contains_key(&1)
+        );
+        let not_builtin = definition(
+            "not_builtin",
+            14,
+            vec![(a.clone(), ty), (actual.clone(), Scalar::I32)],
+            ty,
+            app(
+                app(var(&helper.name), var(&a)),
+                app(app(var(&Name::new("+", 999)), var(&actual)), int(1)),
+            ),
+        );
+        assert!(
+            !expand(&[helper, not_builtin], &ops)
+                .unwrap()
+                .schedules
+                .contains_key(&1)
+        );
     }
 
     #[test]
