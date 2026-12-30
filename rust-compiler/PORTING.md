@@ -4121,3 +4121,57 @@ synthesis and public LSP/CLI.
   scalar branch characterized), typed anonymous collective callees
   and scalar/Unit helper inlining; broader backend/provider/GPU,
   synthesis and LSP/public CLI.
+
+## Checkpoint 60 — scalar primitive composition across collective stages
+
+- **Source correspondence:** `aeon/llvm/array_plan.py::normalize` and
+  `build_plans::lower` preserve the concrete LLVMCall argument list:
+  with a collective descendant, lower every immediate operand in
+  source order, then stage the rebuilt call; a pure scalar subtree
+  remains one normal machine stage, rather than being split into
+  individual arithmetic nodes. Native normalization flattens the
+  curried core primitive into the same exact ordered arguments,
+  preserves the checked builtin identity and concrete equal operand
+  types, then rebuilds the primitive after lowering its dependencies.
+  Retain ordinary direct scalar evaluation where no collective exists.
+- **Width and selected paths:** the real scalar LLVM entry consumes
+  the stage results, so a widened Int SSA operation within a pure
+  sibling is not prematurely narrowed; a completed scalar stage
+  crosses its normal ABI boundary. The collective condition is
+  evaluated before the host branch. Both arms are compiled but
+  only the selected machine stages run. A literal or existing
+  value in both arms is valid; the terminal literal result remains
+  a host value, including Int values outside i32 and Float bits.
+  No interpreter computation substitutes for a machine stage.
+- **Characterization:** 45 added checked source machine programs
+  exercise arithmetic/predicates, two independent reductions in
+  immediate operand order, retained scalar results, boolean
+  conjunction/negation, nested scalar conditionals and branch
+  literals, signed Int width boundaries and Float/Bool scalar
+  results. Reference raw witnesses and native actual machine tests
+  compare width, launch count, owner/version, and a bad right-hand
+  axis after the left map/reduce; reversing the operands prevents
+  that earlier publication. Division/modulo by an unproven reduction
+  and nested collective scan/reduce seeds failed independent surface
+  checking in exploratory probes; they are not credited as accepted
+  programs. Nested collective seeds/axes, arbitrary scalar calls
+  containing collectives and array captures remain separate scope.
+- **Validation:** 67,084 aggregate differential requests, zero
+  mismatches (+45 actual checked-source machine programs); 487
+  standalone PATH-absent checked NDArray machine comparisons, zero
+  mismatches. 261 Rust tests with LLVM required; 43 original Python
+  CPU tests passed (54 deselected, six warnings). Installed CLI:
+  59 exact source comparisons and 59 native-only successes, one
+  contract and three each unsupported/resource/library guard in
+  each run. Actual LLVM 19.1.7 vs source 22.1.0; all-target/
+  all-feature build, fmt, Clippy -D warnings and all three generator
+  checks passed. The formatting-only Python corpus change was checked
+  against all 45 original characterized source strings, byte-for-byte.
+- Previous checkpoint 59 hosted Docs passed, Rust workflow remains
+  in progress. Python full suite: 32 existing dependency failures
+  (31 cvc5 construction, one removed sklearn classifier), 7,550
+  passed/303 skipped; optional rl_mcts 1 known cvc5 failure/42
+  passed. The Python production baseline is unchanged.
+- **Next:** typed anonymous collective callees, scalar/Unit helper
+  inlining with exact signatures and capture checks; additional
+  CPU provider/array forms, GPU, synthesis and LSP/public CLI.

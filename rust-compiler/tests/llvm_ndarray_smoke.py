@@ -593,6 +593,39 @@ def reference_elementwise_owner_witness():
     else:
         raise AssertionError("Invalid nested reduction axis accepted")
 
+    # Nested scalar LLVMCall arguments are lowered left-to-right. The
+    # pure computed sibling keeps one machine stage, with its own width.
+    reduction = "(NDArray_reduce (NDArray_map a (fun x => x+3)) (fun acc => fun x => acc+x) 0)"
+    for body, offset, expected, launches in [
+        (f"(bias+1)/2 + {reduction}", 2147483647, 1073741846, 4),
+        (f"if {reduction}>bias then 2147483648 else 7", 7, 2147483648, 3),
+        (f"if {reduction}>bias then 2147483648 else 7", 99, 7, 3),
+        (f"(if {reduction}>bias then bias+1 else bias-1)*2", 7, 16, 5),
+        (f"(if {reduction}>bias then bias+1 else bias-1)*2", 99, 196, 5),
+    ]:
+        run, _, _ = compile_plan(backend, "fun a => fun bias => " + body, [one, LLVMInt], LLVMInt)
+        a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+        before, version = calls, a._storage.version
+        assert run(a, offset) == expected
+        assert calls == before + launches and list(a.data) == [4, 5, 6, 7]
+        assert a._storage.version - version == 1
+
+    # Lower both immediate operands in source order. A failure in the
+    # right operand must not undo the already-published left map.
+    left = "(NDArray_reduce (NDArray_map a (fun x => x+3)) (fun acc => fun x => acc+x) 0)"
+    right = "(NDArray_reduce (NDArray_reduce_axis b dim (fun acc => fun x => acc+x) 0) (fun acc => fun x => acc+x) 0)"
+    for body, launches, cells in [(f"{left}+{right}", 2, [4, 5, 6, 7]), (f"{right}+{left}", 0, [1, 2, 3, 4])]:
+        run, _, _ = compile_plan(backend, "fun a => fun b => fun dim => " + body, [one, one, LLVMInt], LLVMInt)
+        a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+        b = NDArray(ManagedArray([5, 6]), (2,))
+        before = calls
+        try:
+            run(a, b, 1)
+        except IndexError:
+            assert calls == before + launches and list(a.data) == cells and list(b.data) == [5, 6]
+        else:
+            raise AssertionError("Invalid nested operand axis accepted")
+
     backend.executor.execute = execute
     # Inclusive and exclusive scans each reuse the original owner.
     for exclusive in (False, True):

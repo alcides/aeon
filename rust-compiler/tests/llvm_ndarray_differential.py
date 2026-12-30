@@ -81,6 +81,7 @@ def corpus():
     yield from local_helper_corpus()
     yield from shared_scalar_corpus()
     yield from scalar_result_corpus()
+    yield from nested_scalar_corpus()
 
 
 def row_corpus():
@@ -695,4 +696,73 @@ def scalar_result_corpus():
             pre
             + f"@llvm\ndef run(1 a:{one})(bias:Int):{ret}:={body}; "
             + f"def main(u:Int):{ret}:=run (from_array #[1,2,3,4]) 2147483647;"
+        )
+
+
+def nested_scalar_corpus():
+    pre = "open Array\nopen NDArray\n"
+    one = "(NDArray Int Rank1)"
+    reduce = "(NDArray.reduce (NDArray.map a (fun x => x+bias)) (fun acc => fun x => acc+x) 0)"
+    cases = []
+    for op in ["+", "-", "*", "/", "%", "<", ">", "=", "!=", "<=", ">="]:
+        ret = "Bool" if op in ["<", ">", "=", "!=", "<=", ">="] else "Int"
+        cases.append((ret, f"{reduce} {op} 3"))
+        # The source checker cannot prove a reduction is nonzero.
+        if op not in ["/", "%"]:
+            cases.append((ret, f"(bias+1) {op} {reduce}"))
+    cases.extend(
+        [
+            ("Int", f"({reduce}+bias)*2"),
+            ("Int", f"let n:={reduce}+bias in n*2"),
+            ("Bool", f"!({reduce}>10)"),
+            ("Bool", f"({reduce}>10)&&gate"),
+            ("Int", f"if {reduce}>10 then bias+1 else bias-1"),
+            ("Int", f"if {reduce}>100 then 2147483648 else 7"),
+            ("Int", f"if {reduce}>10 then 2147483648 else 7"),
+            ("Int", f"if {reduce}>bias then bias else 3"),
+            ("Int", f"if {reduce}>bias then if gate then bias+2 else bias-2 else 3"),
+            ("Int", f"(if {reduce}>10 then bias+1 else bias-1)*3"),
+            ("Int", f"{reduce} + (bias+1)/2"),
+            ("Int", f"(bias+1)/2 + {reduce}"),
+        ]
+    )
+    for ret, body in cases:
+        yield request(
+            pre
+            + f"@llvm\ndef run(1 a:{one})(bias:Int)(gate:Bool):{ret}:={body}; "
+            + f"def main(u:Int):{ret}:=run (from_array #[1,2,3,4]) 7 true;"
+        )
+    second = "(NDArray.reduce (NDArray.map b (fun x => x-bias)) (fun acc => fun x => acc-x) 0)"
+    for ret, body in [("Int", f"{reduce}+{second}"), ("Bool", f"({reduce}>5)&&({second}<99)")]:
+        yield request(
+            pre
+            + f"@llvm\ndef run(1 a:{one})(1 b:{one})(bias:Int):{ret}:={body}; "
+            + f"def main(u:Int):{ret}:=run (from_array #[1,2,3,4]) (from_array #[4,5,6,7]) 7;"
+        )
+    reduce = "(NDArray.reduce (NDArray.map a (fun x => x+3)) (fun acc => fun x => acc+x) 0)"
+    for bias in ["2147483647", "(0-2147483648)"]:
+        for body in [f"(bias+1)/2+{reduce}", f"{reduce}+(bias+1)/2"]:
+            yield request(
+                pre
+                + f"@llvm\ndef run(1 a:{one})(bias:Int):Int:={body}; "
+                + f"def main(u:Int):Int:=run (from_array #[1,2,3,4]) {bias};"
+            )
+    reduce = "(NDArray.reduce (NDArray.map a (fun x => x + 0.125)) (fun acc => fun x => acc+x) 0.5)"
+    for ret, body in [
+        ("Float", f"{reduce} + 0.1"),
+        ("Float", f"(bias + 1.0) - {reduce}"),
+        ("Bool", f"{reduce} > bias"),
+        ("Float", f"if {reduce} > 0.1 then bias + 0.125 else bias - 0.125"),
+    ]:
+        yield request(
+            pre
+            + f"@llvm\ndef run(1 a:(NDArray Float Rank1))(bias:Float):{ret}:={body}; "
+            + f"def main(u:Int):{ret}:=run (full1 4 0.25) 0.5;"
+        )
+    reduce = "(NDArray.reduce (NDArray.map a (fun x => !x)) (fun acc => fun x => acc||x) false)"
+    for ret, body in [("Bool", f"!{reduce}"), ("Bool", f"{reduce}||gate"), ("Int", f"if {reduce} then 1 else 2")]:
+        yield request(
+            pre
+            + f"@llvm\ndef run(1 a:(NDArray Bool Rank1))(gate:Bool):{ret}:={body}; "
+            + f"def main(u:Int):{ret}:=run (full1 4 true) true;"
         )

@@ -374,6 +374,23 @@ def cases():
             "2147483648\n",
         ),
         (
+            "ndarray-scalar-composition",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef run(1 a:(NDArray Int Rank1))(bias:Int):Int:="
+            "(bias+1)/2 + (NDArray.reduce (NDArray.map a (fun x => x+3)) (fun acc => fun x => acc+x) 0); "
+            "def main(u:Int):Unit:=print (run (from_array #[1,2,3,4]) 2147483647);",
+            "1073741846\n",
+        ),
+        (
+            "ndarray-collective-condition",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef run(1 a:(NDArray Int Rank1))(bias:Int):Int:="
+            "if (NDArray.reduce (NDArray.map a (fun x => x+3)) (fun acc => fun x => acc+x) 0)>bias "
+            "then 2147483648 else 7; "
+            "def main(u:Int):Unit:=print (run (from_array #[1,2,3,4]) 7);",
+            "2147483648\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",

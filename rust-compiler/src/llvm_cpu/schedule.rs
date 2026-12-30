@@ -167,6 +167,52 @@ fn scalar_primitive(name: &Name) -> bool {
         )
 }
 
+/// The source LLVMCall stores its arguments in source order. Curried
+/// core applications must be flattened before creating stage boundaries.
+fn primitive_parts<'a>(t: &'a Term, budget: &mut usize) -> Option<(&'a Term, Vec<&'a Term>)> {
+    let mut head = peel(t).ok()?;
+    let mut args = vec![];
+    while let TermNode::Application { fun, arg } = &*head.node {
+        *budget = budget.checked_sub(1)?;
+        if args.len() == 2 {
+            return None;
+        }
+        args.push(arg);
+        head = peel(fun).ok()?;
+    }
+    let TermNode::Var { name } = &*head.node else {
+        return None;
+    };
+    if !scalar_primitive(name) || args.is_empty() {
+        return None;
+    }
+    args.reverse();
+    Some((head, args))
+}
+
+fn primitive_result(op: &str, types: &[Scalar]) -> Option<Scalar> {
+    let first = *types.first()?;
+    if !scalar(first) || types.iter().any(|t| *t != first) {
+        return None;
+    }
+    let numeric = first != Scalar::Bool;
+    match (op, types.len()) {
+        ("!", 1) if !numeric => Some(Scalar::Bool),
+        ("-", 1) if numeric => Some(first),
+        ("+" | "-" | "*" | "/" | "%", 2) if numeric => Some(first),
+        ("<" | "<=" | ">" | ">=", 2) if numeric => Some(Scalar::Bool),
+        ("==" | "!=", 2) => Some(Scalar::Bool),
+        ("&&" | "||", 2) if !numeric => Some(Scalar::Bool),
+        _ => None,
+    }
+}
+
+fn primitive_term(head: &Term, args: Vec<Term>, original: &Term) -> Term {
+    args.into_iter().fold(head.clone(), |fun, arg| {
+        Term::new(TermNode::Application { fun, arg }, original.loc.clone())
+    })
+}
+
 fn scalar_actual_type(
     t: &Term,
     scope: &HashMap<Name, Ref>,
@@ -200,45 +246,18 @@ fn scalar_actual_type(
             (left == right).then_some(left)
         }
         TermNode::Application { .. } => {
-            let mut head = t;
-            let mut args = vec![];
-            while let TermNode::Application { fun, arg } = &*head.node {
-                *budget = budget.checked_sub(1)?;
-                if args.len() == 2 {
-                    return None;
-                }
-                args.push(arg);
-                head = peel(fun).ok()?;
-            }
+            let (head, args) = primitive_parts(t, budget)?;
             let TermNode::Var { name } = &*head.node else {
                 return None;
             };
-            if !scalar_primitive(name) || scope.contains_key(name) {
+            if scope.contains_key(name) {
                 return None;
             }
-            // Only already-supported pure builtins with equal concrete
-            // operand types. Ordinary selected scalar function calls,
-            // array captures/borrows and other effects are not guessed.
-            let first = scalar_actual_type(args.pop()?, scope, budget, depth + 1)?;
-            let numeric = first != Scalar::Bool;
-            match (name.pretty(), args.pop()) {
-                ("!", None) if !numeric => Some(Scalar::Bool),
-                ("-", None) if numeric => Some(first),
-                (op, Some(second)) => {
-                    let second = scalar_actual_type(second, scope, budget, depth + 1)?;
-                    if first != second {
-                        return None;
-                    }
-                    match op {
-                        "+" | "-" | "*" | "/" | "%" if numeric => Some(first),
-                        "<" | "<=" | ">" | ">=" if numeric => Some(Scalar::Bool),
-                        "==" | "!=" => Some(Scalar::Bool),
-                        "&&" | "||" if !numeric => Some(Scalar::Bool),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }
+            let types = args
+                .into_iter()
+                .map(|arg| scalar_actual_type(arg, scope, budget, depth + 1))
+                .collect::<Option<Vec<_>>>()?;
+            primitive_result(name.pretty(), &types)
         }
         _ => None,
     }
@@ -943,7 +962,16 @@ impl Normalizer<'_> {
                 {
                     return None;
                 }
-                let cond = self.scalar_term(cond)?;
+                let cond = if contains_collective(cond, self.ops, &mut self.budget, 0) == Some(true)
+                {
+                    let value = self.normalize(cond, depth + 1)?;
+                    if value.ty != Scalar::Bool {
+                        return None;
+                    }
+                    value.term
+                } else {
+                    self.scalar_term(cond)?
+                };
                 let yes = self.normalize(then, depth + 1)?;
                 let no = self.normalize(otherwise, depth + 1)?;
                 if yes.ty != no.ty {
@@ -1029,6 +1057,23 @@ impl Normalizer<'_> {
             _ => (),
         }
         let Some(a) = application(t, self.ops) else {
+            if let Some((head, args)) = primitive_parts(t, &mut self.budget) {
+                let TermNode::Var { name } = &*head.node else {
+                    return None;
+                };
+                if self.scalar_scope().contains_key(name) || self.local_scope().contains_key(name) {
+                    return None;
+                }
+                let args = args
+                    .into_iter()
+                    .map(|arg| self.normalize(arg, depth + 1))
+                    .collect::<Option<Vec<_>>>()?;
+                let types = args.iter().map(|arg| arg.ty).collect::<Vec<_>>();
+                return Some(ArrayExpr {
+                    ty: primitive_result(name.pretty(), &types)?,
+                    term: primitive_term(head, args.into_iter().map(|arg| arg.term).collect(), t),
+                });
+            }
             return self.inline_helper(t, depth);
         };
         let source = self.normalize(a.args[0], depth + 1)?;
@@ -1060,14 +1105,22 @@ impl Normalizer<'_> {
             args.push(other.term);
             remaining += 1;
         }
-        for arg in &a.args[remaining..] {
-            args.push(self.scalar_term(arg)?);
-        }
         let callback = if matches!(a.op, Op::ReduceAxis | Op::ZipWith) {
             2
         } else {
             1
         };
+        for (index, arg) in a.args.iter().enumerate().skip(remaining) {
+            // Callback bodies are not stage operands. Collective axis/seed
+            // expressions have not reached a checked source entry point;
+            // keep their support separate instead of guessing that ABI.
+            if index != callback
+                && contains_collective(arg, self.ops, &mut self.budget, 0) == Some(true)
+            {
+                return None;
+            }
+            args.push(self.scalar_term(arg)?);
+        }
         if a.op != Op::Discard
             && !matches!(
                 &*peel(args.get(callback)?).ok()?.node,
@@ -1194,7 +1247,7 @@ impl Builder<'_> {
         Some(reference)
     }
 
-    fn scalar_operand(&mut self, t: &Term, expected: Scalar) -> Option<Term> {
+    fn scalar_operand(&mut self, t: &Term, expected: Scalar, depth: usize) -> Option<Term> {
         if !scalar(expected) {
             return None;
         }
@@ -1208,8 +1261,12 @@ impl Builder<'_> {
                 // Source scalar expressions in operand position are
                 // distinct machine launches. The stage must not capture
                 // an array or invoke an unrecognized collective.
-                let v = self.allocate(t.clone(), expected, None)?;
-                Some(v.term(t))
+                let v = if contains_collective(t, self.ops, &mut self.budget, 0) == Some(true) {
+                    self.lower(t, depth + 1)?
+                } else {
+                    self.allocate(t.clone(), expected, None)?
+                };
+                (v.ty == expected).then(|| v.term(t))
             }
         }
     }
@@ -1275,7 +1332,7 @@ impl Builder<'_> {
                 let value = if let Some(ty) =
                     scalar_actual_type(var_value, &self.scope, &mut self.budget, 0)
                 {
-                    self.scalar_operand(var_value, ty)?
+                    self.scalar_operand(var_value, ty, depth + 1)?
                 } else {
                     self.lower(var_value, depth + 1)?.term(var_value)
                 };
@@ -1298,6 +1355,31 @@ impl Builder<'_> {
             }
             _ => (),
         }
+        if let Some((head, args)) = primitive_parts(t, &mut self.budget) {
+            let TermNode::Var { name } = &*head.node else {
+                return None;
+            };
+            if self.scope.contains_key(name) {
+                return None;
+            }
+            let mut terms = vec![];
+            let mut types = vec![];
+            for arg in args {
+                match &*peel(arg).ok()?.node {
+                    TermNode::Literal { ty, .. } => {
+                        types.push(Scalar::of(ty).ok()?);
+                        terms.push(arg.clone());
+                    }
+                    _ => {
+                        let value = self.lower(arg, depth + 1)?;
+                        types.push(value.ty);
+                        terms.push(value.term(arg));
+                    }
+                }
+            }
+            let ty = primitive_result(name.pretty(), &types)?;
+            return self.allocate(primitive_term(head, terms, t), ty, None);
+        }
         let (body, result, op) = self.stage_body(t, depth + 1)?;
         self.allocate(body, result, Some(op))
     }
@@ -1310,7 +1392,9 @@ impl Builder<'_> {
             return None;
         }
         self.branches += 1;
-        let operand = self.scalar_operand(cond, Scalar::Bool)?;
+        let condition_collective =
+            contains_collective(cond, self.ops, &mut self.budget, 0) == Some(true);
+        let operand = self.scalar_operand(cond, Scalar::Bool, depth + 1)?;
         let condition = match &*peel(&operand).ok()?.node {
             TermNode::Literal {
                 literal: CoreValue::Bool(b),
@@ -1329,8 +1413,9 @@ impl Builder<'_> {
         let no = std::mem::replace(&mut self.steps, parent_steps);
         self.scope = parent_scope;
         // A noncollective array-valued conditional follows a different
-        // source machine path. Require a collective in at least one arm.
-        if self.stages.len() == before
+        // source machine path. A collective condition also justifies
+        // a host branch even when both arms resolve to existing values.
+        if (!condition_collective && self.stages.len() == before)
             || yes_result.ty != no_result.ty
             || !(matches!(yes_result.ty, Scalar::NDArray(..)) || value_scalar(yes_result.ty))
         {
@@ -1404,7 +1489,7 @@ impl Builder<'_> {
             args.push(rhs.term(t));
             2
         } else if matches!(a.op, Op::ReduceAxis) {
-            args.push(self.scalar_operand(a.args[1], Scalar::I32)?);
+            args.push(self.scalar_operand(a.args[1], Scalar::I32, depth + 1)?);
             2
         } else {
             1
@@ -1431,7 +1516,11 @@ impl Builder<'_> {
             args.push(callback.clone());
         }
         if matches!(a.op, Op::Scan(_) | Op::ReduceAxis | Op::Reduce) {
-            args.push(self.scalar_operand(a.args[a.args.len() - 1], element.scalar())?);
+            args.push(self.scalar_operand(
+                a.args[a.args.len() - 1],
+                element.scalar(),
+                depth + 1,
+            )?);
         }
         result = match a.op {
             Op::Reduce => element.scalar(),
@@ -1810,6 +1899,195 @@ mod tests {
             ),
         );
         assert!(expand(&[invalid], &ops).unwrap().schedules.is_empty());
+    }
+
+    #[test]
+    fn nested_collective_scalar_stages_keep_width_and_selected_branch() {
+        let map = Name::new("NDArray_map", 1);
+        let reduce = Name::new("NDArray_reduce", 2);
+        let a = Name::new("a", 3);
+        let bias = Name::new("bias", 4);
+        let x = Name::new("x", 5);
+        let acc = Name::new("acc", 6);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let ops = HashMap::from([
+            (map.clone(), arrays::ArrayOp::ND(Op::Map)),
+            (reduce.clone(), arrays::ArrayOp::ND(Op::Reduce)),
+        ]);
+        let reduction = operation(
+            &reduce,
+            &["Int", "Rank1"],
+            vec![
+                operation(
+                    &map,
+                    &["Int", "Int", "Rank1"],
+                    vec![var(&a), lambda(&x, bin("+", var(&x), int(3)))],
+                ),
+                lambda(&acc, lambda(&x, bin("+", var(&acc), var(&x)))),
+                int(0),
+            ],
+        );
+        let args = vec![(a.clone(), ty), (bias.clone(), Scalar::I32)];
+        let defs = [
+            definition(
+                "mixed_width",
+                7,
+                args.clone(),
+                Scalar::I32,
+                bin(
+                    "+",
+                    bin("/", bin("+", var(&bias), int(1)), int(2)),
+                    reduction.clone(),
+                ),
+            ),
+            definition(
+                "conditional",
+                8,
+                args.clone(),
+                Scalar::I32,
+                term(TermNode::If {
+                    cond: bin(">", reduction.clone(), var(&bias)),
+                    then: int(2147483648),
+                    otherwise: int(7),
+                }),
+            ),
+            definition(
+                "nested_branch",
+                9,
+                args,
+                Scalar::I32,
+                bin(
+                    "*",
+                    term(TermNode::If {
+                        cond: bin(">", reduction, var(&bias)),
+                        then: bin("+", var(&bias), int(1)),
+                        otherwise: bin("-", var(&bias), int(1)),
+                    }),
+                    int(2),
+                ),
+            ),
+        ];
+        let expanded = expand(&defs, &ops).unwrap();
+        assert_eq!(expanded.schedules[&0].steps.len(), 4);
+        assert!(matches!(
+            &expanded.schedules[&1].steps[..],
+            [
+                Step::Launch { .. },
+                Step::Launch { .. },
+                Step::Launch { .. },
+                Step::Branch { .. }
+            ]
+        ));
+        let program = match CpuProgram::compile(&defs, &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("actual scalar composition schedule: {e}"),
+        };
+        for (i, offset, expected, launches) in [
+            (0, 2147483647, 1073741846, 4),
+            (1, 7, 2147483648i64, 3),
+            (1, 99, 7, 3),
+            (2, 7, 16, 5),
+            (2, 99, 196, 5),
+        ] {
+            let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                [1, 2, 3, 4].into_iter().map(value).collect(),
+            )));
+            let arr = NDArray::from_host(host.clone(), vec![4]).unwrap();
+            let calls = program.calls();
+            let result = program.invoke(i, &[arr.clone(), value(offset)]).unwrap();
+            assert!(matches!(&*result, RuntimeValue::Int(n) if *n == BigInt::from(expected)));
+            assert_eq!(calls + launches, program.calls());
+            assert_eq!(cells(&arr), vec![4, 5, 6, 7]);
+            let RuntimeValue::ManagedArray(h) = &*host else {
+                panic!()
+            };
+            assert_eq!(h.version(), 1);
+        }
+    }
+
+    #[test]
+    fn scalar_collective_operands_preserve_order_on_machine_failure() {
+        let map = Name::new("NDArray_map", 1);
+        let reduce = Name::new("NDArray_reduce", 2);
+        let axis = Name::new("NDArray_reduce_axis", 3);
+        let a = Name::new("a", 4);
+        let b = Name::new("b", 5);
+        let dim = Name::new("dim", 6);
+        let x = Name::new("x", 7);
+        let acc = Name::new("acc", 8);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let ops = HashMap::from([
+            (map.clone(), arrays::ArrayOp::ND(Op::Map)),
+            (reduce.clone(), arrays::ArrayOp::ND(Op::Reduce)),
+            (axis.clone(), arrays::ArrayOp::ND(Op::ReduceAxis)),
+        ]);
+        let callback = lambda(&acc, lambda(&x, bin("+", var(&acc), var(&x))));
+        let reduction = |src| {
+            operation(
+                &reduce,
+                &["Int", "Rank1"],
+                vec![src, callback.clone(), int(0)],
+            )
+        };
+        let left = reduction(operation(
+            &map,
+            &["Int", "Int", "Rank1"],
+            vec![var(&a), lambda(&x, bin("+", var(&x), int(3)))],
+        ));
+        let right = reduction(operation(
+            &axis,
+            &["Int", "Rank1"],
+            vec![var(&b), var(&dim), callback.clone(), int(0)],
+        ));
+        let args = vec![(a.clone(), ty), (b.clone(), ty), (dim, Scalar::I32)];
+        let defs = [
+            definition(
+                "left_first",
+                9,
+                args.clone(),
+                Scalar::I32,
+                bin("+", left.clone(), right.clone()),
+            ),
+            definition("right_first", 10, args, Scalar::I32, bin("+", right, left)),
+        ];
+        let program = match CpuProgram::compile(&defs, &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("actual scalar composition schedule: {e}"),
+        };
+        for (i, launches, expected) in [(0, 2, vec![4, 5, 6, 7]), (1, 0, vec![1, 2, 3, 4])] {
+            let array = |values: &[i64]| {
+                NDArray::from_host(
+                    Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                        values.iter().copied().map(value).collect(),
+                    ))),
+                    vec![values.len() as u64],
+                )
+                .unwrap()
+            };
+            let a = array(&[1, 2, 3, 4]);
+            let b = array(&[5, 6]);
+            let before = program.calls();
+            assert!(
+                program
+                    .invoke(i, &[a.clone(), b.clone(), value(1)])
+                    .is_err()
+            );
+            assert_eq!(program.calls(), before + launches);
+            assert_eq!(cells(&a), expected);
+            assert_eq!(cells(&b), vec![5, 6]);
+        }
     }
 
     #[test]
