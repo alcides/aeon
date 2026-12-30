@@ -4918,3 +4918,121 @@ synthesis and public LSP/CLI.
   equality-conflict pruning, typed partial expansion and ADT/native
   grammar generation; then full archive/optimization, other backends,
   remaining public CLI/LSP/GPU. Python authoritative; no cutover.
+
+## Checkpoint 70 — actual typed search worklist and closed scalar fallback
+
+- `aeon/synthesis/grammar/constant_constraints.py` →
+  `search_worklist.rs::conflicting_integer_equalities` performs
+  source necessary-condition pruning: exact integer constants,
+  arbitrary-size integers, opaque symbolic application keys,
+  union-find propagation through conjunction with exact function and
+  binder identities. No flattening disjunction, implication, malformed
+  arity or nonzero-identity spelling; no arithmetic or SMT assumption.
+  Reuse canonical immutable keys ignoring locations and normalizing
+  signed floating zero; source legacy application prefix comparator
+  is not a valid Rust equality/hash key. Unknown theory is not a
+  rejection. Native work/depth exhaustion stays explicit.
+- Source `tdsyn/worklist.py::locate_holes/substitute_at/
+  substitute_holes_map/scoped_children/expand_at_hole` and
+  `tdsyn/constraints.py::obligations/candidate_feasible` →
+  actual native typed `Partial` / `TypedHole`. Carry exact hole
+  names and zipper paths through supported core term shapes,
+  preserving untouched subtrees and source locations. Replacement
+  is path-local; child path relocation and sibling constraints are
+  copied, never mutated across branches. Conditional branch contracts
+  are guarded (including negated otherwise), and logical expression
+  holes do not add runtime witness obligations. Collect actual
+  inferred or supplied result contract and symbolic expression
+  equality, except runtime-only polymorphic applications as in
+  source. Retain ordered bindings, deduplicate predicates and apply
+  necessary cheap consistency before optional actual existential SMT
+  feasibility. Check complete partial annotation with real native
+  linearity; this is the common lexical-context worklist subset, not
+  the yet-unported linked sketch callback or context-changing lambda
+  grammar. Reject malformed zipper paths and bound traversal.
+- Source `tdsyn/actions.py::backward_lit_candidates`,
+  `native_search.py::expansions_for_hole/sample_one` → actual
+  ordered scalar terminal productions, deferred candidate-feasibility
+  (no unnecessary SMT on unchosen terminal alternatives), placed
+  partial and QTT check. Scalar property preparation now tries these
+  actual closed alternatives when minimal-context SMT cannot decode
+  a model, using the original singleton-hole and terminal RNG choices.
+  Actual whole source-shaped input checking and runtime validator
+  remain mandatory before corpus use, including resampling failed
+  proposals. Nonterminal search and ADT/backend rotation remain
+  explicit unsupported rather than partial-success claims.
+- Cache evidence for the same fixed typed hole only: native solver
+  now exposes actual first status and actual exhaustion (UNSAT after
+  blocking all returned model values), distinct from cap, timeout,
+  unsupported and extraction failure. Reuse an actual zero/single
+  witness only when proved, and reuse a rejected closed literal only
+  for an actual falsified ordinary checker obligation in that exact
+  specialized type/context. Each rejected draw still consumes the
+  source choice RNG; never cache incomplete or nonunique model lists
+  as a unique answer. Initial empty-domain attempts hit the existing
+  native one-second guard before this optimization; an exploratory
+  concurrent chained-singleton runtime run also timed out. Proof
+  evidence reuse resolves these without altering attempt counts,
+  fixture inputs or budgets. Restarted full validation from final
+  binary; stopped earlier partial exploratory run, not counted.
+- PATH-absent direct worklist smoke: **116 source comparisons**,
+  70 equality requests/39 conflicts, 13 source terminal lists/92
+  actual closed alternatives, 33 typed expansion requests/26 feasible.
+  Exact source `conflicting_integer_equalities`,
+  `expansions_for_hole`, `obligations`, `candidate_feasible` and
+  `expand_at_hole` invoked independently. Compare ordered terms,
+  actual typed siblings, relocated paths, bindings and guarded
+  predicates, qtt status; test nested conjunction, opaque application
+  and exact-name controls, guarded condition and unselected branch,
+  eager-vs-deferred check, logical domain, runtime polymorphism.
+  Four additional Rust tests cover conflict controls, malformed
+  path/sibling identity, resource bound and actual blocking-UNSAT
+  exhaustion versus one-model cap/zero timeout.
+- Native scalar property smoke: **111 comparisons / 2,231 independently
+  checked values**. Three seeds, 27 additional exact source fallback
+  values with a reflected predicate available only in the full
+  validation context; source actual `literal_completions` is empty,
+  and ordinary source validator rejects nonpositive grammar proposals.
+  Native matches the entire source accepted sequence. Actual empty
+  domain source fails generation, native rejects exhausted attempts;
+  no false empty corpus. Prior two nonunique direct ranges still
+  differ from independent source selections; validate all 24 native
+  values. Actual fixed runtime 96 candidate checks +13 searches/26
+  models, 206 property trials and actual specialised types rechecked;
+  prior 2/3 nonunique corpora differ, check all 40 native values and
+  independent source fitness on identical native corpus. Prior
+  sampling/solver-choice contracts unchanged.
+- Separate standalone PATH-absent NDArray: **588 actual checked-source
+  machine comparisons, zero mismatches**, LLVM 19.1.7, including
+  existing independent reference descriptor/owner/version witnesses.
+  Installed CLI 65 exact and 65 native-only, each one contract and
+  three each unsupported/resource/library guard. Existing 35+73 joint
+  SMT/witness and 185 bounded-CNF focused comparisons passed.
+  Original source targeted PBT failure/empty-domain/ordinary checking
+  four passed; joint Z3 subset 15 passed/15 deselected; property
+  fitness nine passed (six warnings per suite). Broader exploratory
+  ADT validation started seven tests successfully, but was stopped
+  at a slow unrelated ADT fixture; no full run claimed.
+- **282 Rust tests** with actual LLVM required; all-target/all-feature
+  build, strict Clippy, fmt and generated table checks passed. Exact
+  prior checkpoint 69 hosted Rust and Docs passed; independent Python
+  full suite 7,551 passed/302 skipped/30 subtests, 32 established
+  dependency failures (31 cvc5 construction API, one removed sklearn
+  classifier); optional RL-MCTS one established cvc5 failure/42 passed.
+  No Python production or original source-test edits.
+- Final complete aggregate: **67,876 requests, zero mismatches under
+  the stated comparison contracts** (+116 actual worklist and +3
+  exact reflected-domain scalar sample requests). The five prior
+  expressly nonunique solver-choice requests retain independent
+  validation/identical-corpus runtime comparison, not exact sequence
+  identity. Full run about 30 minutes, three isolated LLVM workers
+  with 16-request transport batches; unchanged per-case limits and
+  180-second transport guard, default 64. Final focused smokes
+  passed after AST-equivalent test formatting and proof-evidence
+  caching (no altered input or per-case budget); separate LLVM
+  NDArray run about 17 minutes. Final precommit passed.
+- **Next:** actual ordered component library, typed constructor and
+  close/application productions, dependent child propagation and
+  source lazy ADT generation. Then archive/optimization, backend
+  orchestration, remaining public CLI/LSP/GPU. Explicitly defer
+  unsupported grammar; Python remains authoritative.

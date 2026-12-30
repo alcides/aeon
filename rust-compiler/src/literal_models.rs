@@ -12,13 +12,13 @@ use crate::{
     subtyping::implication_constraint,
     vcs::{Constraint, ConstraintNode},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 type Result<T> = std::result::Result<T, String>;
 
 /// Ordered constraints shared by pending value holes. Logical expression
 /// holes cannot be completed by materialising runtime literals.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LiteralHole {
     pub name: Name,
     pub expected: Type,
@@ -233,13 +233,23 @@ pub fn feasible(
     };
     !matches!(
         crate::smt_solver::model_witnesses(&groups, selectors, &[], registry, 1, timeout_ms),
-        Ok((_, Some(z3::SatResult::Unsat)))
+        Ok(crate::smt_solver::ModelWitnesses {
+            first: Some(z3::SatResult::Unsat),
+            ..
+        })
     )
 }
 
 /// Return source-ordered concrete model tuples as native Literal terms.
 /// The first context is the lexical context of the whole existential query,
 /// matching the source solve_literals API. All previous bindings survive.
+pub(crate) struct LiteralCompletion {
+    pub rows: Vec<Vec<(Name, Term)>>,
+    // Only the solver's actual initial UNSAT, never an empty decoder
+    // result, UNKNOWN or unsupported translation, is reusable evidence.
+    pub proved_unsat: bool,
+    pub proved_exhausted: bool,
+}
 pub fn solve_literals(
     ctx: &TypingContext,
     holes: &[LiteralHole],
@@ -248,8 +258,23 @@ pub fn solve_literals(
     registry: &ConstructorRegistry,
     timeout_ms: u32,
 ) -> Result<Vec<Vec<(Name, Term)>>> {
+    Ok(solve_literals_with_status(ctx, holes, max_models, fresh, registry, timeout_ms)?.rows)
+}
+
+pub(crate) fn solve_literals_with_status(
+    ctx: &TypingContext,
+    holes: &[LiteralHole],
+    max_models: usize,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> Result<LiteralCompletion> {
     if timeout_ms == 0 || holes.is_empty() || holes.iter().any(|h| h.refinement_domain) {
-        return Ok(vec![]);
+        return Ok(LiteralCompletion {
+            rows: vec![],
+            proved_unsat: false,
+            proved_exhausted: false,
+        });
     }
     if holes.len() > 1024 {
         return Err("literal query resource limit".into());
@@ -276,7 +301,11 @@ pub fn solve_literals(
         }
     }
     if predicates.is_empty() && !bindings.iter().any(|(_, t)| has_refinement(t)) {
-        return Ok(vec![]);
+        return Ok(LiteralCompletion {
+            rows: vec![],
+            proved_unsat: false,
+            proved_exhausted: false,
+        });
     }
     let (groups, selectors) =
         prepare_query(ctx, &bindings, &predicates, fresh, registry, timeout_ms)?;
@@ -284,19 +313,28 @@ pub fn solve_literals(
     for h in holes {
         let base = base_name(&h.expected).ok_or("not a scalar type")?;
         if !matches!(base.as_str(), "Int" | "Bool" | "Float" | "String") {
-            return Ok(vec![]);
+            return Ok(LiteralCompletion {
+                rows: vec![],
+                proved_unsat: false,
+                proved_exhausted: false,
+            });
         }
         if let Some((_, prev)) = witnesses.iter().find(|(n, _)| n == &h.name)
             && base_name(prev).as_deref() != Some(&base)
         {
-            return Ok(vec![]);
+            return Ok(LiteralCompletion {
+                rows: vec![],
+                proved_unsat: false,
+                proved_exhausted: false,
+            });
         }
         update(&mut witnesses, h.name.clone(), h.expected.base());
     }
-    let (models, _) = crate::smt_solver::model_witnesses(
+    let models = crate::smt_solver::model_witnesses(
         &groups, selectors, &witnesses, registry, max_models, timeout_ms,
     )?;
-    Ok(models
+    let rows = models
+        .rows
         .into_iter()
         .map(|row| {
             row.into_iter()
@@ -324,7 +362,12 @@ pub fn solve_literals(
                 })
                 .collect()
         })
-        .collect())
+        .collect();
+    Ok(LiteralCompletion {
+        rows,
+        proved_unsat: models.first == Some(z3::SatResult::Unsat),
+        proved_exhausted: models.exhausted,
+    })
 }
 
 /// Validate a scalar literal by the closed substituted predicate. This is
@@ -415,6 +458,43 @@ mod tests {
             assert_eq!(extract(&rows[1][0].1), Literal::Int(DecimalInt(1.into())));
             assert_ne!(extract(&rows[0][1].1), extract(&rows[1][1].1));
         }
+    }
+    #[test]
+    fn only_actual_blocking_unsat_certifies_exhaustion() {
+        let v = Name::new("v", 53);
+        let ty = refined(
+            v.clone(),
+            Type::builtin("Int"),
+            call("==", Liquid::variable(v.clone()), val(7)),
+        );
+        let hs = [LiteralHole::new(Name::new("h", 54), ty)];
+        let ctx = TypingContext::new(vec![]);
+        let reg = ConstructorRegistry::default();
+        let one = solve_literals_with_status(&ctx, &hs, 1, &mut FreshCounter::default(), &reg, 500)
+            .unwrap();
+        assert_eq!(one.rows.len(), 1);
+        assert!(!one.proved_exhausted && !one.proved_unsat);
+        let complete =
+            solve_literals_with_status(&ctx, &hs, 5, &mut FreshCounter::default(), &reg, 500)
+                .unwrap();
+        assert_eq!(complete.rows.len(), 1);
+        assert!(complete.proved_exhausted && !complete.proved_unsat);
+        let empty = [LiteralHole::new(
+            Name::new("h", 54),
+            refined(
+                v,
+                Type::builtin("Int"),
+                Liquid::literal(Literal::Bool(false)),
+            ),
+        )];
+        let none =
+            solve_literals_with_status(&ctx, &empty, 5, &mut FreshCounter::default(), &reg, 500)
+                .unwrap();
+        assert!(none.rows.is_empty() && none.proved_unsat && none.proved_exhausted);
+        let timeout =
+            solve_literals_with_status(&ctx, &hs, 5, &mut FreshCounter::default(), &reg, 0)
+                .unwrap();
+        assert!(timeout.rows.is_empty() && !timeout.proved_unsat && !timeout.proved_exhausted);
     }
     #[test]
     fn narrow_real_model_has_independent_typed_literal_check() {

@@ -2,13 +2,14 @@
 //! scalar grammar and SMT leaf completion. Do not silently substitute
 //! arbitrary samples for unimplemented grammar expansions.
 use crate::{
-    ast::{CoreValue, DecimalInt, Literal, Term, TermNode, Type, TypeNode, default_location},
+    ast::{CoreValue, Literal, Term, TermNode, Type, TypeNode, default_location},
     core_typing::{TypingContext, TypingError},
     core_value_substitute::substitution_in_type,
     decorators::Metadata,
     inductives::ConstructorRegistry,
-    literal_models::{LiteralHole, has_refinement, solve_literals},
+    literal_models::{LiteralHole, has_refinement, solve_literals_with_status},
     name::{FreshCounter, Name},
+    search_worklist::{Partial, closed_scalar_expansions},
     theorem_completion::get_holes,
     verification_driver::{CheckOptions, CheckedCore},
 };
@@ -125,23 +126,12 @@ impl PythonRandom {
         Err(PreparationError::ResourceLimit)
     }
 }
-fn domain(ty: &Type) -> Result<Vec<CoreValue>> {
-    if ty.source_eq(&Type::builtin("Int")) {
-        Ok((-2..=10)
-            .map(|v| CoreValue::Int(DecimalInt(v.into())))
-            .collect())
-    } else if ty.source_eq(&Type::builtin("Bool")) {
-        Ok(vec![CoreValue::Bool(true), CoreValue::Bool(false)])
-    } else if ty.source_eq(&Type::builtin("Float")) {
-        Ok([-1.0f64, -0.5, 0.0, 0.5, 1.0, 2.0]
-            .into_iter()
-            .map(|v| CoreValue::Float(v.to_bits()))
-            .collect())
-    } else if ty.source_eq(&Type::builtin("String")) {
-        Ok(["", "a", "b", "hello", " "]
-            .into_iter()
-            .map(|v| CoreValue::String(v.into()))
-            .collect())
+fn scalar_domain(ty: &Type) -> Result<()> {
+    if ["Int", "Bool", "Float", "String"]
+        .iter()
+        .any(|name| ty.source_eq(&Type::builtin(name)))
+    {
+        Ok(())
     } else {
         Err(unsupported(
             "non-scalar property input grammar is not ported",
@@ -164,10 +154,12 @@ fn term(value: CoreValue, ty: &Type) -> Term {
 struct ScalarSampler {
     random: PythonRandom,
     ty: Type,
-    base: Type,
-    hole: LiteralHole,
-    candidates: Vec<CoreValue>,
+    initial: Partial,
+    terminals: Option<Vec<Term>>,
+    no_models_proved: bool,
+    singleton_model: Option<Term>,
     verified: HashSet<CoreValue>,
+    rejected: HashSet<CoreValue>,
 }
 fn remaining_ms(deadline: Instant) -> Result<u32> {
     check_time(deadline)?;
@@ -179,7 +171,7 @@ fn remaining_ms(deadline: Instant) -> Result<u32> {
 impl ScalarSampler {
     fn new(ty: &Type, seed: &BigInt, fresh: &mut FreshCounter) -> Result<Self> {
         let base = ty.base();
-        let candidates = domain(&base)?;
+        scalar_domain(&base)?;
         if !matches!(
             &*ty.node,
             TypeNode::Constructor { .. } | TypeNode::Refined { .. }
@@ -191,10 +183,15 @@ impl ScalarSampler {
         Ok(Self {
             random: PythonRandom::new(seed)?,
             ty: ty.clone(),
-            base,
-            candidates,
-            hole: LiteralHole::new(Name::new("tdsyn_hole", fresh.fresh()), ty.clone()),
+            initial: Partial::leaf(LiteralHole::new(
+                Name::new("tdsyn_hole", fresh.fresh()),
+                ty.clone(),
+            )),
+            terminals: None,
+            no_models_proved: false,
+            singleton_model: None,
             verified: HashSet::new(),
+            rejected: HashSet::new(),
         })
     }
 
@@ -209,46 +206,99 @@ impl ScalarSampler {
         for _ in 0..64 {
             let available = remaining_ms(deadline)?;
             // sample_one first tries literal_completions. Repeat the query
-            // under the same typed hole, as the source does; a nonempty
-            // result consumes exactly one choice, not a singleton-hole draw.
-            let input = if has_refinement(&self.ty) {
-                let rows = solve_literals(
+            // under the same typed hole except when actual exhaustion proves
+            // zero or one possible witness in the fixed context. A nonempty result consumes
+            // exactly one choice, not a singleton-hole draw.
+            let rows = if let Some(value) = &self.singleton_model {
+                vec![vec![(
+                    self.initial.holes[0].hole.name.clone(),
+                    value.clone(),
+                )]]
+            } else if has_refinement(&self.ty) && !self.no_models_proved {
+                match solve_literals_with_status(
                     generation_ctx,
-                    std::slice::from_ref(&self.hole),
+                    std::slice::from_ref(&self.initial.holes[0].hole),
                     5,
                     fresh,
                     registry,
                     available,
-                )
-                .map_err(|e| {
-                    if e.contains("resource limit") {
-                        PreparationError::ResourceLimit
-                    } else {
-                        unsupported(format!("property literal completion unavailable: {e}"))
+                ) {
+                    Ok(completion) => {
+                        self.no_models_proved = completion.proved_unsat;
+                        // Actual blocking UNSAT establishes that the one
+                        // returned witness is the only solver choice in
+                        // this fixed typed hole. No cache for nonunique/
+                        // bounded/unknown/failed extraction results.
+                        if completion.proved_exhausted
+                            && completion.rows.len() == 1
+                            && completion.rows[0].len() == 1
+                        {
+                            self.singleton_model = Some(completion.rows[0][0].1.clone());
+                        }
+                        completion.rows
                     }
-                })?;
-                check_time(deadline)?;
-                if rows.is_empty() {
-                    // The source can proceed to ordinary grammar expansion.
-                    // Until that nonterminal fallback has been ported, do
-                    // not report a completed sample or an empty corpus.
-                    return Err(unsupported(
-                        "refined property has no decoded literal models; grammar fallback is not ported",
-                    ));
+                    Err(e) if e.contains("resource limit") || e.contains("ResourceLimit") => {
+                        return Err(PreparationError::ResourceLimit);
+                    }
+                    // Source solve_literals handles unsupported translation
+                    // by letting the actual grammar try ordinary productions.
+                    Err(_) => vec![],
                 }
+            } else {
+                vec![]
+            };
+            check_time(deadline)?;
+            let input = if !rows.is_empty() {
                 let row = &rows[self.random.randbelow(rows.len() as u32)?];
                 row.first()
                     .ok_or_else(|| unsupported("empty literal model"))?
                     .1
                     .clone()
             } else {
+                // Source sample_one chooses the singleton hole even if it
+                // gets stuck, then prefers complete terminal expansions.
                 self.random.randbelow(1)?;
-                let index = self.random.randbelow(self.candidates.len() as u32)?;
-                term(self.candidates[index].clone(), &self.base)
+                if self.terminals.is_none() {
+                    let alternatives = closed_scalar_expansions(
+                        generation_ctx,
+                        &self.initial,
+                        &self.initial.holes[0],
+                        fresh,
+                        registry,
+                    )
+                    .map_err(|e| {
+                        if e.contains("resource limit") || e.contains("ResourceLimit") {
+                            PreparationError::ResourceLimit
+                        } else {
+                            unsupported(format!("scalar grammar expansion unavailable: {e}"))
+                        }
+                    })?;
+                    self.terminals = Some(
+                        alternatives
+                            .into_iter()
+                            .filter(|p| p.holes.is_empty())
+                            .map(|p| p.term)
+                            .collect(),
+                    );
+                }
+                check_time(deadline)?;
+                let choices = self
+                    .terminals
+                    .as_ref()
+                    .expect("prepared terminal expansions");
+                if choices.is_empty() {
+                    return Err(unsupported(
+                        "no closed scalar grammar expansion; nonterminal fallback is not ported",
+                    ));
+                }
+                choices[self.random.randbelow(choices.len() as u32)?].clone()
             };
             let TermNode::Literal { literal, .. } = &*input.node else {
                 return Err(unsupported("non-literal scalar input proposal"));
             };
+            if self.rejected.contains(literal) {
+                continue;
+            }
             if !self.verified.contains(literal) {
                 let available = remaining_ms(deadline)?;
                 let check = CheckedCore::check(
@@ -265,6 +315,21 @@ impl ScalarSampler {
                 );
                 check_time(deadline)?;
                 if !check.accepted() {
+                    // A fixed closed literal with a genuinely falsified
+                    // obligation remains invalid in this exact type and
+                    // context. UNKNOWN/resource/unsupported are never
+                    // reused as a rejection. RNG still draws each attempt.
+                    if check.diagnostics.iter().any(|d| {
+                        matches!(
+                            d,
+                            crate::verification_driver::Diagnostic::Refinement {
+                                verdict: crate::smt_solver::Verdict::Invalid { .. },
+                                ..
+                            }
+                        )
+                    }) {
+                        self.rejected.insert(literal.clone());
+                    }
                     continue;
                 }
                 let validated = Term::new(

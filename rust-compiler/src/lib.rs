@@ -124,6 +124,7 @@ pub mod bounded_cnf;
 pub mod property_sampling;
 pub mod refinement_exec;
 pub mod refinement_warnings;
+pub mod search_worklist;
 pub mod synthesis_problem;
 pub mod theorem_completion;
 pub mod verification_driver;

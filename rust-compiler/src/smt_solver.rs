@@ -1183,6 +1183,13 @@ pub(crate) fn prepare_model_clauses(
 /// Enumerate *typed* witness tuples in one native solver. Each atom is
 /// an existential formula made from actual prepared counterexample leaves.
 /// An empty group is false, not the identity true. No proof model is parsed.
+pub(crate) struct ModelWitnesses {
+    pub rows: Vec<Vec<Literal>>,
+    pub first: Option<SatResult>,
+    /// Actual UNSAT after all previously returned witnesses are blocked.
+    /// No claim of exhaustion when the bound, UNKNOWN or decoding stops.
+    pub exhausted: bool,
+}
 pub(crate) fn model_witnesses(
     groups: &[Vec<Clause>],
     selectors: bool,
@@ -1190,7 +1197,7 @@ pub(crate) fn model_witnesses(
     registry: &ConstructorRegistry,
     max_models: usize,
     timeout_ms: u32,
-) -> Result<(Vec<Vec<Literal>>, Option<SatResult>)> {
+) -> Result<ModelWitnesses> {
     if max_models > 1024
         || witnesses.len() > 1024
         || groups.len() > 1024
@@ -1245,12 +1252,14 @@ pub(crate) fn model_witnesses(
             .collect::<Result<Vec<_>>>()?;
         let mut results = Vec::new();
         let mut first = None;
+        let mut exhausted = false;
         for _ in 0..max_models {
             let status = solver.check_assumptions(&assumptions);
             if first.is_none() {
                 first = Some(status);
             }
             if status != SatResult::Sat {
+                exhausted = status == SatResult::Unsat;
                 break;
             }
             let model = solver.get_model().ok_or("SAT without model")?;
@@ -1261,7 +1270,11 @@ pub(crate) fn model_witnesses(
                     .eval(var, true)
                     .ok_or("missing completed model value")?;
                 let Ok(lit) = crate::smt_model_values::extract(&model, &val) else {
-                    return Ok((results, first));
+                    return Ok(ModelWitnesses {
+                        rows: results,
+                        first,
+                        exhausted: false,
+                    });
                 };
                 row.push(lit);
                 blocking.push(var.ne(&val));
@@ -1272,7 +1285,11 @@ pub(crate) fn model_witnesses(
             }
             solver.assert(Bool::or(&blocking.iter().collect::<Vec<_>>()));
         }
-        Ok((results, first))
+        Ok(ModelWitnesses {
+            rows: results,
+            first,
+            exhausted,
+        })
     })
 }
 pub fn verify(

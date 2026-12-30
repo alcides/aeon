@@ -110,6 +110,33 @@ def scalar_corpus():
             },
         }
 
+    # Genuine no-model fallback: a reflected predicate belongs to the
+    # validation context but not the source's minimal generation context.
+    # The source first returns no completions, then rejects invalid
+    # closed literals through its ordinary checker; exact RNG stream.
+    formal, function = n("arg", 95), n("accept", 96)
+    declaration = {
+        "name": encode("name", function),
+        "data": {
+            "category": "reflected",
+            "ty": encode("type", ab(Y.t_int, Y.t_bool, formal)),
+            "params": encode("names", [formal]),
+            "body": encode("liquid", app(">", vr("arg", 95), lit(0))),
+        },
+    }
+    validation = [declaration, var_entry(n(">"), ab(Y.t_int, ab(Y.t_int, Y.t_bool, n("b", 222)), n("a", 221)))]
+    for seed in (0, 7919, -42):
+        yield {
+            "op": "verification_driver",
+            "expect_fallback": True,
+            "request": {
+                "kind": "property_samples",
+                "ty": encode("type", ref(Y.t_int, app("accept", vr("v", 133), ident=96))),
+                "seed": str(seed),
+                "count": 9,
+                "entries": validation,
+            },
+        }
     # Unsatisfiable domain: actual source attempts fail; no empty
     # corpus can be interpreted as a complete property check.
     yield {
@@ -137,6 +164,10 @@ def scalar_oracle(query):
     sampler = TypeSampler(
         build_base_context(), ty, Name("p", 0), {}, seed=int(r["seed"]), validation_ctx=validation_ctx
     )
+    if query.get("expect_fallback"):
+        from aeon.synthesis.modules.native_search import literal_completions
+
+        assert literal_completions(sampler.initial) == []
     try:
         samples = [remove_loc(encode("term", sampler.sample())) for _ in range(r["count"])]
     except RuntimeError:

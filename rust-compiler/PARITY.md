@@ -3079,10 +3079,29 @@ report observed sequence differences, compare actual case counts and
 specialised types, independently check each native input with the
 source checker/runtime validator and compare source fitness on that
 exact corpus. This is not exact corpus identity or statistical parity.
-A refined domain without decoded models, a non-scalar domain or an
-unimplemented generator is an explicit preparation blocker until the
-actual source grammar fallback is ported; native resource/timeout
-guards do not mean an empty property corpus passed.
+When a refined domain has no decoded literal model, try the actual
+ordered backward scalar literal grammar and its source necessary
+conditions. The random walk's deferred mode still rejects conflicts
+from exact integer equalities under conjunction; never flatten a
+disjunction or a conditional guard. Build real typed partial state,
+preserve exact sibling/child hole identities, zipper paths, shared
+bindings and guarded deferred constraints, then check whole partial
+QTT. Independent complete input type/runtime validation remains
+mandatory; a closed grammar production is not an accepted sample.
+A generation context lacking a reflected predicate can fall back to
+closed scalar proposals, validated against the actual fuller context.
+The fixed sampler may reuse only genuine zero/single-witness solver
+exhaustion evidence (actual UNSAT, including after blocking the first
+model), and reuse rejected literals only on an actual falsified
+ordinary checker obligation for the exact type/context. Empty decoder
+results, unknown, errors, resource limits or solver bounds are not
+exhaustion proofs. Every rejection still consumes the original RNG
+draw; nonunique solver model sequences still execute per proposal.
+A non-scalar domain or a scalar without closed terminal productions
+remains an explicit preparation blocker until the remaining
+nonterminal grammar, lexical-context expansion and ADT generation
+are ported. Resource/timeout guards do not mean that an empty property
+corpus passed.
 
 After logical/type/structural and required runtime gates, run each
 actual source-shaped property application on the completed program.

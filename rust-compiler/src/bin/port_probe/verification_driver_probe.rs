@@ -40,6 +40,25 @@ pub enum Request {
         #[serde(default)]
         joint_models: Option<usize>,
     },
+    SearchEqualities {
+        predicates: Vec<Liquid>,
+    },
+    SearchExpand {
+        entries: Vec<Entry>,
+        partial: aeon_compiler::search_worklist::Partial,
+        index: usize,
+        replacement: Term,
+        children: Vec<aeon_compiler::search_worklist::TypedHole>,
+        #[serde(default)]
+        actual_type: Option<Type>,
+        #[serde(default)]
+        eager: bool,
+    },
+    SearchTerminals {
+        entries: Vec<Entry>,
+        partial: aeon_compiler::search_worklist::Partial,
+        index: usize,
+    },
     PropertySamples {
         ty: Type,
         seed: aeon_compiler::ast::DecimalInt,
@@ -272,6 +291,81 @@ pub fn run(req: Request) -> Value {
                 Err(ProblemError::Unsupported(reason)) => {
                     json!({"error":"SynthesisNotSuccessful","reason":reason})
                 }
+            }
+        }
+        Request::SearchEqualities { predicates } => {
+            match aeon_compiler::search_worklist::conflicting_integer_equalities(&predicates) {
+                Ok(conflict) => json!({"conflict":conflict}),
+                Err(error) => json!({"error":error}),
+            }
+        }
+        Request::SearchExpand {
+            entries,
+            partial,
+            index,
+            replacement,
+            children,
+            actual_type,
+            eager,
+        } => {
+            use aeon_compiler::search_worklist::{candidate_feasible, expand, obligations};
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let registry = ConstructorRegistry::default();
+            let result = (|| -> Result<serde_json::Value, String> {
+                let hole = partial.holes.get(index).ok_or("bad hole index")?;
+                let mut fresh = FreshCounter::default();
+                let o = obligations(
+                    &ctx,
+                    hole,
+                    &replacement,
+                    &children,
+                    actual_type.as_ref(),
+                    &mut fresh,
+                    &registry,
+                )?;
+                let feasible = candidate_feasible(&ctx, &o, eager, &mut fresh, &registry, 1000)?;
+                let mut value = json!({"obligations":o,"feasible":feasible});
+                if feasible {
+                    let nxt = expand(
+                        &ctx,
+                        &partial,
+                        hole,
+                        &replacement,
+                        &children,
+                        partial.depth + usize::from(!children.is_empty()),
+                        &mut fresh,
+                        &registry,
+                    )?;
+                    value["qtt_feasible"] = json!(nxt.qtt_feasible(&ctx)?);
+                    value["partial"] = json!(nxt);
+                }
+                Ok(value)
+            })();
+            result.unwrap_or_else(|error| json!({"error":error}))
+        }
+        Request::SearchTerminals {
+            entries,
+            partial,
+            index,
+        } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let registry = ConstructorRegistry::default();
+            let result = partial
+                .holes
+                .get(index)
+                .ok_or("bad hole index".to_string())
+                .and_then(|hole| {
+                    aeon_compiler::search_worklist::closed_scalar_expansions(
+                        &ctx,
+                        &partial,
+                        hole,
+                        &mut FreshCounter::default(),
+                        &registry,
+                    )
+                });
+            match result {
+                Ok(partials) => json!({"partials":partials}),
+                Err(error) => json!({"error":error}),
             }
         }
         Request::PropertySamples {
