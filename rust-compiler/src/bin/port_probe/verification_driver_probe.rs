@@ -65,6 +65,32 @@ pub enum Request {
         #[serde(default)]
         registry: ConstructorRegistry,
     },
+    SearchSourceJointRandom {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+        seed: aeon_compiler::ast::DecimalInt,
+        max_depth: usize,
+        max_attempts: usize,
+        limit: usize,
+    },
+    SearchCandidateStream {
+        entries: Vec<Entry>,
+        goal: Type,
+        policy: aeon_compiler::search_components::SkipPolicy,
+        seed: aeon_compiler::ast::DecimalInt,
+        mode: String,
+        max_depth: usize,
+        limit: usize,
+        max_expansions: Option<usize>,
+        max_worklist: Option<usize>,
+        max_attempts: Option<usize>,
+        zero_budget: bool,
+        sketch: Option<Term>,
+        site: Option<aeon_compiler::name::Name>,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
     SearchRecursiveFold {
         entries: Vec<Entry>,
         hole: aeon_compiler::search_worklist::TypedHole,
@@ -193,6 +219,8 @@ pub enum Request {
         package: std::path::PathBuf,
         path: std::path::PathBuf,
         timeout_ms: u32,
+        #[serde(default)]
+        backends: Option<Vec<aeon_compiler::property_sampling::InputBackend>>,
     },
     PropertySamples {
         ty: Type,
@@ -542,6 +570,175 @@ pub fn run(req: Request) -> Value {
                 Ok(json!({"walk":selected,"random_witness":walker.random_witness().to_string()}))
             })();
             result.unwrap_or_else(|e| json!({"error":e}))
+        }
+        Request::SearchSourceJointRandom {
+            cwd,
+            package,
+            path,
+            seed,
+            max_depth,
+            max_attempts,
+            limit,
+        } => {
+            use aeon_compiler::{
+                compilation::{CompilationSession, CompileOptions},
+                module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+                search_walk::WalkOptions,
+            };
+            let mut session = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = session.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(false),
+                    ..CompileOptions::default()
+                },
+            );
+            if !outcome.accepted() {
+                return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
+            }
+            match session.synthesis_joint_random_proposals(
+                &outcome.unit.expect("accepted unit"),
+                &seed.0,
+                WalkOptions {
+                    max_depth,
+                    timeout_ms: 10_000,
+                    ..Default::default()
+                },
+                max_attempts,
+                limit,
+            ) {
+                Ok(report) => json!(report),
+                Err(error) => json!({"error":error}),
+            }
+        }
+        Request::SearchCandidateStream {
+            entries,
+            goal,
+            policy,
+            seed,
+            mode,
+            max_depth,
+            limit,
+            max_expansions,
+            max_worklist,
+            max_attempts,
+            zero_budget,
+            sketch,
+            site,
+            registry,
+        } => {
+            use aeon_compiler::search_walk::{
+                self, EnumerationOptions, EnumerativeStream, LazyWalker, RandomStream, SketchCheck,
+                WalkError, WalkOptions,
+            };
+            use std::{collections::HashMap, time::Duration};
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let mut fresh = FreshCounter::default();
+            let result = (|| -> Result<_, WalkError> {
+                let mut walker = LazyWalker::new(&seed.0)?;
+                let initial =
+                    search_walk::initial_partial(&ctx, &goal, false, &mut fresh, &registry)?;
+                let check = |term: &Term| {
+                    search_walk::linked_feasible(
+                        sketch.as_ref().expect("checked sketch present"),
+                        &ctx,
+                        &HashMap::from([(
+                            site.as_ref().expect("checked site present").clone(),
+                            term.clone(),
+                        )]),
+                    )
+                };
+                let gate: Option<&SketchCheck<'_>> = match (&sketch, &site) {
+                    (Some(_), Some(_)) => Some(&check),
+                    (None, None) => None,
+                    _ => {
+                        return Err(WalkError::Unsupported {
+                            reason: "sketch requires exact site".into(),
+                        });
+                    }
+                };
+                if limit > 4096 {
+                    return Err(WalkError::ResourceLimit);
+                }
+                let mut terms = vec![];
+                let end;
+                let mut stats = None;
+                match mode.as_str() {
+                    "enumerative" => {
+                        let mut stream = EnumerativeStream::new(
+                            &ctx,
+                            initial,
+                            EnumerationOptions {
+                                max_depth,
+                                max_expansions,
+                                max_worklist,
+                                budget: zero_budget.then_some(Duration::ZERO),
+                                timeout_ms: 10_000,
+                            },
+                            gate,
+                        )?;
+                        for _ in 0..limit {
+                            let Some(term) = stream.next_candidate(
+                                &mut walker,
+                                &ctx,
+                                &policy,
+                                &mut fresh,
+                                &registry,
+                                gate,
+                            )?
+                            else {
+                                break;
+                            };
+                            terms.push(term);
+                        }
+                        end = stream.end;
+                        stats = Some(
+                            json!({"expanded":stream.expanded(),"leaf_queries":stream.leaf_queries(),"model_rows":stream.model_rows()}),
+                        );
+                    }
+                    "random" => {
+                        let mut stream = RandomStream::new(
+                            initial,
+                            WalkOptions {
+                                max_depth,
+                                timeout_ms: 10_000,
+                                ..Default::default()
+                            },
+                            max_attempts,
+                        );
+                        for _ in 0..limit {
+                            let Some(term) = stream.next_candidate(
+                                &mut walker,
+                                &ctx,
+                                &policy,
+                                &mut fresh,
+                                &registry,
+                                gate,
+                            )?
+                            else {
+                                break;
+                            };
+                            terms.push(term);
+                        }
+                        end = stream.end;
+                    }
+                    _ => {
+                        return Err(WalkError::Unsupported {
+                            reason: "unknown candidate stream".into(),
+                        });
+                    }
+                }
+                Ok(
+                    json!({"terms":terms, "stopped": end.is_some(), "random_witness": walker.random_witness().to_string(), "stats":stats}),
+                )
+            })();
+            result.unwrap_or_else(|error| json!({"error":error}))
         }
         Request::SearchRecursiveFold {
             entries,
@@ -1009,6 +1206,7 @@ pub fn run(req: Request) -> Value {
             package,
             path,
             timeout_ms,
+            backends,
         } => {
             use aeon_compiler::{
                 compilation::{CompilationSession, CompileOptions},
@@ -1031,8 +1229,13 @@ pub fn run(req: Request) -> Value {
             if !outcome.accepted() {
                 return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
             }
-            match session.synthesis_property_plan(&outcome.unit.expect("accepted unit"), timeout_ms)
-            {
+            match session.synthesis_property_plan_with_backends(
+                &outcome.unit.expect("accepted unit"),
+                timeout_ms,
+                backends
+                    .as_deref()
+                    .unwrap_or(&[aeon_compiler::property_sampling::InputBackend::RandomSearch]),
+            ) {
                 Ok(plan) => json!({"property_plan":plan}),
                 Err(error) => json!({"error":error}),
             }

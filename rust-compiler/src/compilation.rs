@@ -695,12 +695,111 @@ impl CompilationSession {
         Ok(result)
     }
 
+    /// Native random product proposals over the actual linked source
+    /// program. All sites share the surrounding ownership gate and one
+    /// RNG; this does not evaluate fitness or assert full type validity.
+    pub fn synthesis_joint_random_proposals(
+        &mut self,
+        unit: &CompiledUnit,
+        seed: &num_bigint::BigInt,
+        options: crate::search_walk::WalkOptions,
+        max_attempts: usize,
+        limit: usize,
+    ) -> Result<crate::search_walk::JointWalkReport, crate::search_walk::WalkError> {
+        use crate::search_components::SkipPolicy;
+        use crate::search_walk::{JointRandomStream, JointSite, LazyWalker, WalkError};
+        if !unit.is_main || unit.remaining_holes.is_empty() || !unit.deferred.is_empty() {
+            return Err(
+                "joint random requires a main unit with ordinary holes and no deferred work"
+                    .to_string()
+                    .into(),
+            );
+        }
+        if limit > 4096 || max_attempts > 4096 {
+            return Err(WalkError::ResourceLimit);
+        }
+        let linked = self.link_unit(unit).map_err(|e| format!("{e:?}"))?;
+        let program = crate::synthesis_problem::without_main_placeholder(&linked.core)
+            .map_err(|e| format!("{e:?}"))?;
+        let top = crate::ast::Type::new(crate::ast::TypeNode::Top, crate::ast::default_location());
+        let holes = crate::synthesis_problem::hole_specs(
+            &linked.context,
+            &program,
+            &top,
+            &mut self.fresh,
+            &unit.registry,
+            options.timeout_ms,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let mut sites = vec![];
+        for spec in holes {
+            let policy = SkipPolicy {
+                target: spec.function.clone(),
+                recursion: linked
+                    .metadata
+                    .get(&spec.function)
+                    .and_then(|m| m.recursion)
+                    .unwrap_or(false),
+                unavailable: vec![],
+            };
+            let (context, policy) = crate::search_recursive::prepare_context(
+                &spec.ctx,
+                &program,
+                &policy,
+                &mut self.fresh,
+                &unit.registry,
+            )?;
+            sites.push(JointSite {
+                name: spec.name,
+                goal: spec.ty,
+                context,
+                policy,
+            });
+        }
+        let mut stream = JointRandomStream::new(
+            &sites,
+            &program,
+            &linked.context,
+            &mut self.fresh,
+            &unit.registry,
+            options,
+            max_attempts,
+        )?;
+        let mut walker = LazyWalker::new(seed)?;
+        let mut result = vec![];
+        for _ in 0..limit {
+            let Some(terms) =
+                stream.next_candidate(&mut walker, &mut self.fresh, &unit.registry)?
+            else {
+                break;
+            };
+            result.push(terms);
+        }
+        Ok(crate::search_walk::JointWalkReport {
+            products: result,
+            attempts: stream.attempted(),
+        })
+    }
+
     /// Prepare the fixed property corpus from the real linked sketch
     /// without requiring that a different joint SMT backend encode it.
     pub fn synthesis_property_plan(
         &mut self,
         unit: &CompiledUnit,
         timeout_ms: u32,
+    ) -> Result<crate::property_sampling::PropertyPlan, String> {
+        self.synthesis_property_plan_with_backends(
+            unit,
+            timeout_ms,
+            &[crate::property_sampling::InputBackend::RandomSearch],
+        )
+    }
+
+    pub fn synthesis_property_plan_with_backends(
+        &mut self,
+        unit: &CompiledUnit,
+        timeout_ms: u32,
+        backends: &[crate::property_sampling::InputBackend],
     ) -> Result<crate::property_sampling::PropertyPlan, String> {
         if !unit.is_main || unit.remaining_holes.is_empty() || !unit.deferred.is_empty() {
             return Err(
@@ -709,13 +808,14 @@ impl CompilationSession {
             );
         }
         let linked = self.link_unit(unit).map_err(|e| format!("{e:?}"))?;
-        Ok(crate::property_sampling::prepare(
+        Ok(crate::property_sampling::prepare_with_backends(
             &linked.context,
             &linked.core,
             &linked.metadata,
             &unit.registry,
             &self.fresh,
             timeout_ms,
+            backends,
         ))
     }
 

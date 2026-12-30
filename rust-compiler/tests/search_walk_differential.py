@@ -2,6 +2,7 @@
 
 import random
 import struct
+from collections import Counter
 from unittest.mock import patch
 
 from aeon.compilation.session import CompilationSession
@@ -18,6 +19,8 @@ from core_typing_differential import ctx, n, var_entry, ref, lit, vr, ab, ctor_e
 from literal_models_differential import eq
 from search_components_differential import normalize as normalize_grammar, policy, request
 from search_worklist_differential import typed, decode_hole, encode_partial, partial
+
+STREAM_MODELS: Counter[str] = Counter()
 
 I, B, F, SType = Y.t_int, Y.t_bool, Y.t_float, Y.t_string
 H, J, K = n("h", 701), n("j", 702), n("k", 703)
@@ -282,6 +285,208 @@ def eager_corpus():
         yield fold
 
 
+def stream(
+    entries,
+    goal,
+    mode="enumerative",
+    *,
+    depth=1,
+    limit=30,
+    expansions=8,
+    worklist=128,
+    attempts=8,
+    seed=3,
+    registry=None,
+    sketch=None,
+    site=None,
+    zero_budget=False,
+    skip=None,
+):
+    return request(
+        "search_candidate_stream",
+        entries,
+        goal=encode("type", goal),
+        mode=mode,
+        seed=str(seed),
+        max_depth=depth,
+        limit=limit,
+        max_expansions=expansions,
+        max_worklist=worklist,
+        max_attempts=attempts,
+        zero_budget=zero_budget,
+        registry=registry or EMPTY,
+        policy=skip or policy(),
+        sketch=encode("term", sketch) if sketch is not None else None,
+        site=encode("name", site) if site is not None else None,
+    )
+
+
+def stream_corpus():
+    from aeon.core.multiplicity import M0, M1
+
+    # Actual iter_candidates emits literal models before terminals and
+    # continues from the same incomplete pop. Bounds apply after yields.
+    for ty in (I, B, F, SType, ref(I, eq(V, lit(37))), ref(I, lit(False))):
+        for expansions, worklist in ((0, 128), (2, 128), (4, 1)):
+            q = stream([], ty, expansions=expansions, worklist=worklist, limit=15)
+            # At depth one the ordinary conditional admits arbitrary
+            # dead-arm values. Different actual SMT model orders can
+            # change duplicate elimination, not the pop/expansion order.
+            if ty == ref(I, eq(V, lit(37))) and expansions > 0:
+                q["stream_model_choice"] = True
+            yield q
+    for ty in (I, B, F, SType, ref(I, eq(V, lit(37)))):
+        yield stream([], ty, zero_budget=True, limit=15)
+        for seed in (0, 7):
+            yield stream([], ty, mode="random", seed=seed, attempts=5)
+    # Source initial_partial opens the full arrow spine without charging
+    # depth. Repeated iterator pulls keep the original binder and scopes.
+    x = n("x", 810)
+    for goal in (
+        ab(I, B, x),
+        ab(I, I, x),
+        Y.AbstractionType(x, I, I, multiplicity=M1),
+        Y.AbstractionType(x, I, I, multiplicity=M0),
+        ab(I, ref(I, eq(V, vr("x", 810))), x),
+    ):
+        yield stream([], goal, depth=0, expansions=5, limit=20)
+        yield stream([], goal, mode="random", depth=2, attempts=5, limit=8)
+    box = t("Box", ident=820)
+    make, empty, scalar = n("Box_make", 821), n("Box_empty", 822), n("scalar", 823)
+    box_entries = [
+        ctor_entry(n("Box", 820)),
+        var_entry(make, ab(I, box, n("payload", 824))),
+        var_entry(empty, box),
+        var_entry(scalar, I),
+    ]
+    reg = {
+        **EMPTY,
+        "groups": {"Box": ["Box_make", "Box_empty"]},
+        "parameter_counts": {"Box": 0},
+        "fields": {"Box_make": ["Int"]},
+    }
+    for depth in (0, 1, 2):
+        yield stream(box_entries, box, depth=depth, registry=reg, limit=15)
+        yield stream(box_entries, box, mode="random", depth=depth, registry=reg, attempts=8, limit=10)
+    # An arrow argument opens a fresh lexical scope separately for each
+    # queued branch; the siblings must never see that branch's binder.
+    factory = n("factory", 825)
+    e = box_entries + [var_entry(factory, ab(ab(I, I, n("arg", 826)), box))]
+    yield stream(e, box, depth=2, registry=reg, expansions=12, limit=25)
+    yield stream(e, box, depth=2, registry=reg, expansions=8, limit=5)
+    # Actual source QTTValidator in enclosing sketch. The candidate must
+    # not duplicate an already-used linear parameter, and a completed
+    # candidate cannot erase required usage. A shared hole is replaced
+    # at both exact occurrences, not only the first.
+    pair = n("pair", 831)
+    pair_ty = ab(I, ab(I, I, n("b", 832)), n("a", 833))
+    e = [var_entry(x, I), var_entry(pair, pair_ty)]
+
+    def wrap(body, mult):
+        return T.Annotation(T.Abstraction(x, body), Y.AbstractionType(x, I, I, multiplicity=mult))
+
+    single = wrap(T.Hole(H), M1)
+    duplicate = wrap(T.Application(T.Application(T.Var(pair), T.Var(x)), T.Hole(H)), M1)
+    repeated = wrap(T.Application(T.Application(T.Var(pair), T.Hole(H)), T.Hole(H)), M1)
+    erased = wrap(T.Hole(H), M0)
+    for sketch in (single, duplicate, repeated, erased):
+        yield stream(e, I, depth=1, sketch=sketch, site=H, expansions=5, limit=12)
+        yield stream(e, I, mode="random", depth=2, sketch=sketch, site=H, attempts=6, limit=8)
+    # Joint scalar completion rejected by linked ownership despite a
+    # satisfiable refined result. Random must not yield an invalid term.
+    yield stream(e, ref(I, eq(V, lit(37))), sketch=single, site=H, depth=1, expansions=1, limit=6)
+
+
+def joint_stream_corpus():
+    from llvm_cpu_differential import request as source_request
+
+    for source, seed, limit in (
+        ("def f:{v:Int|v=7} := ?a; def g:{v:Bool|v=true} := ?b;", 0, 3),
+        ("def f:{v:Int|v=7} := ?a; def g:{v:Bool|v=true} := ?b;", 7, 3),
+        ("inductive Choice | a : Choice | b : Choice\ndef f:Choice := ?left; def g:Choice := ?right;", 7, 4),
+        ("inductive Choice | a : Choice | b : Choice\ndef f:Choice := ?left; def g:Choice := ?right;", 3, 4),
+        ("def consume(1 x:Int)(1 y:Int):Int := x+y; def pair(1 n:Int):Int := consume ?a ?b;", 1, 3),
+        ("def consume(1 x:Int)(1 y:Int):Int := x+y; def pair(1 n:Int):Int := consume ?a ?b;", 7, 3),
+        ("def f(0 x:Int):Int := ?a; def g:{v:Int|v=8} := ?b;", 1, 3),
+        (
+            'linear type Res\ndef use_res (1 r:Res):Int := native "0"; '
+            "def f (1 r:Res):Int := (?a : Int) + use_res (?b : Res);",
+            7,
+            15,
+        ),
+    ):
+        q = source_request(source)
+        q["op"] = "verification_driver"
+        q["request"].update(
+            kind="search_source_joint_random", seed=str(seed), max_depth=5, max_attempts=128, limit=limit
+        )
+        yield q
+
+
+def stream_oracle(r, context, skip, name, raw=False):
+    from itertools import islice
+    from aeon.synthesis.modules.enumerative import iter_candidates
+    from aeon.synthesis.modules.random_search import iter_random_candidates
+    from aeon.synthesis.qtt import QTTValidator
+
+    goal = decode("type", r["goal"])
+    metadata = {name: {"recursion": r["policy"]["recursion"]}}
+    check = None
+    if r.get("sketch") is not None:
+        sketch, site = decode("term", r["sketch"]), decode("name", r["site"])
+        check = QTTValidator(
+            lambda _: True, lambda candidate: W.substitute_holes_map(sketch, {site: candidate}), context
+        ).feasible
+    rng = random.Random(int(r["seed"]))
+    stats = None
+    if r["mode"] == "enumerative":
+        from aeon.synthesis.modules import enumerative
+
+        stats = {"expanded": 0, "leaf_queries": 0, "model_rows": 0}
+        original_expansions = enumerative.expansions_for_hole
+        original_literals = enumerative.literal_completions
+
+        def expansions(*args, **kwargs):
+            stats["expanded"] += 1
+            return original_expansions(*args, **kwargs)
+
+        def completions(partial):
+            stats["leaf_queries"] += 1
+            result = original_literals(partial)
+            stats["model_rows"] += len(result)
+            return result
+
+        it = iter_candidates(
+            context,
+            goal,
+            name,
+            metadata,
+            max_depth=r["max_depth"],
+            budget=0 if r["zero_budget"] else None,
+            skip=skip,
+            max_expansions=r["max_expansions"],
+            max_worklist=r["max_worklist"],
+            check_sketch=check,
+        )
+        with (
+            patch.object(enumerative, "expansions_for_hole", expansions),
+            patch.object(enumerative, "literal_completions", completions),
+        ):
+            terms = list(islice(it, r["limit"]))
+    else:
+        it = iter_random_candidates(
+            context, goal, name, metadata, rng, r["max_depth"], max_attempts=r["max_attempts"], check_sketch=check
+        )
+        terms = list(islice(it, r["limit"]))
+    result = {
+        "terms": [encode("term", term) for term in terms],
+        "stopped": len(terms) < r["limit"],
+        "random_witness": rng_witness(rng),
+        "stats": stats,
+    }
+    return result if raw else normalize(result)
+
+
 def decode_partial(raw, context):
     return W.PartialAST(
         decode("term", raw["term"]),
@@ -383,6 +588,61 @@ def source_oracle(r):
             context = driver.typing_ctx
             targets = incomplete_functions_and_holes(context, program)
             info = get_holes_info(context, program, Y.Top(), targets, refined_types=True)
+            if r["kind"] == "search_source_joint_random":
+                from itertools import islice
+                from aeon.synthesis.joint import HoleSpec
+                from aeon.synthesis.modules.random_search import RandomSearchSynthesizer
+                from aeon.synthesis.qtt import QTTValidator
+                from aeon.synthesis.modules import random_search
+
+                specs = []
+                for fun, names in targets:
+                    for name in names:
+                        goal, local = info[name]
+                        local = TDSynSynthesizer().prepare_context(local, program, fun, driver.metadata)
+                        specs.append(HoleSpec(name, fun, goal, local))
+
+                def replace(candidate):
+                    return W.substitute_holes_map(
+                        program, dict(zip((spec.name for spec in specs), candidate.terms, strict=True))
+                    )
+
+                products = []
+                attempts = 0
+                position = 0
+                original = random_search.iter_random_candidates
+
+                def observe_site(*args, **kwargs):
+                    nonlocal attempts, position
+                    if position == 0:
+                        attempts += 1
+                    candidate = next(original(*args, **kwargs), None)
+                    if candidate is None:
+                        position = 0
+                    else:
+                        position = (position + 1) % len(specs)
+                        yield candidate
+
+                def observe(candidates, *_args, **_kwargs):
+                    for candidate in islice(candidates, r["limit"]):
+                        products.append([encode("term", term) for term in candidate.terms])
+                    return None
+
+                # Observe the actual candidate iterator inside the real
+                # source joint driver, not a reconstruction of its walk.
+                with (
+                    patch.object(random_search, "drive_candidates", observe),
+                    patch.object(random_search, "iter_random_candidates", observe_site),
+                ):
+                    RandomSearchSynthesizer(int(r["seed"])).synthesize_joint(
+                        tuple(specs),
+                        QTTValidator(lambda _: True, replace, context),
+                        lambda _: [],
+                        specs[0].function,
+                        driver.metadata,
+                        budget=10,
+                    )
+                return normalize({"products": products, "attempts": attempts})
             sites = []
             for fun, names in targets:
                 for name in names:
@@ -410,9 +670,9 @@ def source_oracle(r):
         fresh_counter.counter = old
 
 
-def oracle(query):
+def oracle(query, raw_stream=False):
     r = query["request"]
-    if r["kind"] == "search_source_walk":
+    if r["kind"] in ("search_source_walk", "search_source_joint_random"):
         return source_oracle(r)
     old = fresh_counter.counter
     fresh_counter.counter = 0
@@ -425,12 +685,8 @@ def oracle(query):
             for name, ms in reg.get("measures", {}).items():
                 register_measures(name, ms, structural=reg.get("structural_measures", {}).get(name, []))
             context = ctx(r["entries"])
-            p = (
-                S.initial_partial(context, decode("type", r["initial_type"]))
-                if r.get("initial_type") is not None
-                else decode_partial(r["partial"], context)
-            )
             if r["kind"] == "search_literal_completions":
+                p = decode_partial(r["partial"], context)
                 return normalize({"terms": [encode("term", term) for term in S.literal_completions(p)]})
             pol = r["policy"]
             name = decode("name", pol["target"])
@@ -440,6 +696,13 @@ def oracle(query):
             def skip(name):
                 return name in excluded or base(name)
 
+            if r["kind"] == "search_candidate_stream":
+                return stream_oracle(r, context, skip, name, raw_stream)
+            p = (
+                S.initial_partial(context, decode("type", r["initial_type"]))
+                if r.get("initial_type") is not None
+                else decode_partial(r["partial"], context)
+            )
             if r.get("attempts") is not None:
                 rng = random.Random(int(r["seed"]))
                 reports = [
@@ -462,6 +725,48 @@ def oracle(query):
             )
     finally:
         fresh_counter.counter = old
+
+
+def compare(query, native):
+    model_choice = bool(query.get("stream_model_choice"))
+    raw_expected = oracle(query, raw_stream=model_choice)
+    observed, expected = normalize(native), normalize(raw_expected) if model_choice else raw_expected
+    if not query.get("stream_model_choice") or "terms" not in observed or "terms" not in expected:
+        return observed, expected
+    # The source explores a refined conditional whose unused arm admits
+    # nonunique models. Retain the actual stream difference explicitly.
+    # Require identical FIFO/expansion/solver-row counts, the unique first
+    # result, bounded distinct source terms, and independent verification
+    # and evaluation of every actual native and source proposal.
+    from aeon.backend.evaluator import eval
+    from aeon.typechecking.typeinfer import check_type
+    from tactic_state_differential import prelude_entries
+
+    r = query["request"]
+    goal = decode("type", r["goal"])
+    source_terms = [decode("term", t) for t in raw_expected["terms"]]
+    native_terms = [decode("term", t) for t in native["terms"]]
+    with CompilationSession().activate():
+        context = ctx(prelude_entries() + r["entries"])
+
+        def valid(terms):
+            return (
+                bool(terms)
+                and len(terms) <= r["limit"]
+                and len(set(terms)) == len(terms)
+                and all(not W.locate_holes(t) and check_type(context, t, goal) and eval(t) == 37 for t in terms)
+            )
+
+        a, b = valid(native_terms), valid(source_terms)
+        assert b, source_terms
+    STREAM_MODELS["sequences"] += 1
+    STREAM_MODELS["different"] += observed["terms"] != expected["terms"]
+    STREAM_MODELS["native_values"] += len(native_terms)
+    STREAM_MODELS["source_values"] += len(source_terms)
+    return (
+        {**observed, "terms": observed["terms"][:1], "all_valid": a},
+        {**expected, "terms": expected["terms"][:1], "all_valid": b},
+    )
 
 
 def normalize(value):

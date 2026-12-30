@@ -11,7 +11,10 @@ use crate::{
     literal_models::{LiteralHole, has_refinement, solve_literals_with_status},
     name::{FreshCounter, Name},
     search_components::SkipPolicy,
-    search_walk::{self, LazyWalker, WalkError, WalkInitial, WalkOptions, WalkOutcome},
+    search_walk::{
+        self, EnumerationOptions, EnumerativeStream, LazyWalker, WalkError, WalkInitial,
+        WalkOptions, WalkOutcome,
+    },
     search_worklist::{Partial, closed_scalar_expansions},
     theorem_completion::get_holes,
     verification_driver::{CheckOptions, CheckedCore},
@@ -480,6 +483,115 @@ enum InputSampler {
     Adt(Box<AdtSampler>),
 }
 
+/// Each configured enumeration backend owns a persistent FIFO stream
+/// for this exact specialised type. The default random backend retains
+/// its independent initialized partial and RNG. Selecting another
+/// backend for one property trial never restarts either stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputBackend {
+    RandomSearch,
+    Enumerative,
+}
+struct EnumSampler {
+    engine: LazyWalker,
+    stream: EnumerativeStream,
+    context: TypingContext,
+    ty: Type,
+    policy: SkipPolicy,
+    attempts: usize,
+}
+impl EnumSampler {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        ctx: &TypingContext,
+        ty: &Type,
+        seed: &BigInt,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        deadline: Instant,
+    ) -> Result<Self> {
+        let context = ctx.property_context(&HashSet::new(), &[]);
+        let initial = search_walk::initial_partial(&context, ty, false, fresh, registry)?;
+        let stream = EnumerativeStream::new(
+            &context,
+            initial,
+            EnumerationOptions {
+                max_depth: 5,
+                max_expansions: Some(4096),
+                max_worklist: Some(4096),
+                budget: None,
+                timeout_ms: remaining_ms(deadline)?,
+            },
+            None,
+        )?;
+        Ok(Self {
+            engine: LazyWalker::new(seed)?,
+            stream,
+            context,
+            ty: ty.clone(),
+            policy: policy.clone(),
+            attempts: if scalar_domain(&ty.base()).is_ok() {
+                64
+            } else {
+                128
+            },
+        })
+    }
+
+    fn sample(
+        &mut self,
+        validation_ctx: &TypingContext,
+        validator: &mut InputValidator,
+        registry: &ConstructorRegistry,
+        fresh: &mut FreshCounter,
+        deadline: Instant,
+    ) -> Result<Term> {
+        for _ in 0..self.attempts {
+            check_time(deadline)?;
+            let Some(term) = self.stream.next_candidate(
+                &mut self.engine,
+                &self.context,
+                &self.policy,
+                fresh,
+                registry,
+                None,
+            )?
+            else {
+                return Err(unsupported(
+                    "PBT enumerative exhausted its bounded candidate stream",
+                ));
+            };
+            if !get_holes(&term)
+                .map_err(|_| PreparationError::ResourceLimit)?
+                .is_empty()
+            {
+                continue;
+            }
+            let check = CheckedCore::check(
+                validation_ctx,
+                &term,
+                &self.ty,
+                fresh,
+                registry,
+                CheckOptions {
+                    timeout_ms: remaining_ms(deadline)?,
+                    source_path: None,
+                    strict_decidable: false,
+                },
+            );
+            check_time(deadline)?;
+            if check.accepted() && validator.valid(&term, registry, deadline)? {
+                return Ok(term);
+            }
+        }
+        Err(unsupported(
+            "PBT enumerative failed to produce a checked input within its bounded attempts",
+        ))
+    }
+}
+
 /// Source _input_validator includes only runtime bindings needed by the
 /// proposed input. Preserve the actual recursive declaration (including
 /// mutual-group information) when replacing its body.
@@ -751,6 +863,29 @@ pub fn prepare(
     fresh: &FreshCounter,
     timeout_ms: u32,
 ) -> PropertyPlan {
+    prepare_with_backends(
+        ctx,
+        program,
+        metadata,
+        registry,
+        fresh,
+        timeout_ms,
+        &[InputBackend::RandomSearch],
+    )
+}
+
+pub fn prepare_with_backends(
+    ctx: &TypingContext,
+    program: &Term,
+    metadata: &Metadata,
+    registry: &ConstructorRegistry,
+    fresh: &FreshCounter,
+    timeout_ms: u32,
+    backends: &[InputBackend],
+) -> PropertyPlan {
+    if backends.is_empty() {
+        return PropertyPlan::from_error(unsupported("PBT input backend list is empty"));
+    }
     if !metadata.functions.iter().any(|(_, m)| m.property.is_some()) {
         return PropertyPlan::empty();
     }
@@ -874,7 +1009,8 @@ pub fn prepare(
                 return Err(PreparationError::ResourceLimit);
             }
             let types = args.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
-            let all_scalar = types.iter().all(|ty| scalar_domain(&ty.base()).is_ok());
+            let all_scalar = backends == [InputBackend::RandomSearch]
+                && types.iter().all(|ty| scalar_domain(&ty.base()).is_ok());
             let policy = SkipPolicy {
                 target: name.clone(),
                 recursion: metadata
@@ -894,9 +1030,11 @@ pub fn prepare(
                 // position and exact specialised type. Generate left-to-right
                 // so later constraints refer to actual earlier literals.
                 let mut samplers: HashMap<(usize, Type), InputSampler> = HashMap::new();
+                let mut enum_samplers: HashMap<(usize, Type), EnumSampler> = HashMap::new();
                 let mut cases = Vec::with_capacity(count);
                 let mut case_types = Vec::with_capacity(count);
-                for _ in 0..count {
+                for trial in 0..count {
+                    let backend = backends[trial % backends.len()];
                     let mut case = Vec::with_capacity(args.len());
                     let mut specialised = Vec::with_capacity(args.len());
                     for (idx, (_, original)) in args.iter().enumerate() {
@@ -913,7 +1051,7 @@ pub fn prepare(
                         }
                         let key = (idx, ty.clone());
                         let sampler =
-                            match samplers.entry(key) {
+                            match samplers.entry(key.clone()) {
                                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                                 std::collections::hash_map::Entry::Vacant(e) => {
                                     let seed = BigInt::from(idx * 7919);
@@ -933,22 +1071,53 @@ pub fn prepare(
                                     }
                                 }
                             };
-                        case.push(match sampler {
-                            InputSampler::Scalar(sampler) => sampler.sample(
-                                &adt_ctx,
-                                &generation_ctx,
-                                registry,
-                                &mut local_fresh,
-                                deadline,
-                            )?,
-                            InputSampler::Adt(sampler) => sampler.sample(
-                                &adt_ctx,
-                                &mut validator,
-                                registry,
-                                &mut local_fresh,
-                                deadline,
-                            )?,
-                        });
+                        let term = match backend {
+                            InputBackend::RandomSearch => match sampler {
+                                InputSampler::Scalar(sampler) => sampler.sample(
+                                    &adt_ctx,
+                                    &generation_ctx,
+                                    registry,
+                                    &mut local_fresh,
+                                    deadline,
+                                )?,
+                                InputSampler::Adt(sampler) => sampler.sample(
+                                    &adt_ctx,
+                                    &mut validator,
+                                    registry,
+                                    &mut local_fresh,
+                                    deadline,
+                                )?,
+                            },
+                            InputBackend::Enumerative => {
+                                let sampler = match enum_samplers.entry(key) {
+                                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                                    std::collections::hash_map::Entry::Vacant(e) => {
+                                        let ctx = if scalar_domain(&ty.base()).is_ok() {
+                                            &generation_ctx
+                                        } else {
+                                            &adt_ctx
+                                        };
+                                        e.insert(EnumSampler::new(
+                                            ctx,
+                                            &ty,
+                                            &BigInt::from(idx * 7919),
+                                            &policy,
+                                            &mut local_fresh,
+                                            registry,
+                                            deadline,
+                                        )?)
+                                    }
+                                };
+                                sampler.sample(
+                                    &adt_ctx,
+                                    &mut validator,
+                                    registry,
+                                    &mut local_fresh,
+                                    deadline,
+                                )?
+                            }
+                        };
+                        case.push(term);
                         specialised.push(ty);
                     }
                     cases.push(case);

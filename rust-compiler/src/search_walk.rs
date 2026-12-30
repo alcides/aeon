@@ -25,7 +25,7 @@ use crate::{
 use num_bigint::BigInt;
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -95,7 +95,37 @@ pub fn literal_completions(
     registry: &ConstructorRegistry,
     timeout_ms: u32,
 ) -> Result<Vec<Term>> {
-    scoped_literal_completions(ctx, ctx, partial, fresh, registry, timeout_ms)
+    scoped_literal_completions(ctx, ctx, partial, fresh, registry, timeout_ms, None)
+}
+
+/// A linked ownership gate supersedes the fragment annotation, as in
+/// PartialAST.qtt_feasible. Implementations and other uses in the
+/// enclosing program can change ownership facts in either direction.
+pub type SketchCheck<'a> = dyn Fn(&Term) -> Result<bool> + 'a;
+
+fn feasible(
+    partial: &Partial,
+    ctx: &TypingContext,
+    check: Option<&SketchCheck<'_>>,
+) -> Result<bool> {
+    match check {
+        Some(check) => check(&partial.term),
+        None => Ok(partial.qtt_feasible(ctx)?),
+    }
+}
+
+/// Check the actual enclosing program, not a reconstruction of its
+/// signature-level context. The exact site identity may occur more
+/// than once; substitution must replace all occurrences.
+pub fn linked_feasible(
+    program: &Term,
+    context: &TypingContext,
+    replacements: &HashMap<Name, Term>,
+) -> Result<bool> {
+    let program = substitute_holes_map(program, replacements)?;
+    Ok(crate::linearity::check_linearity(&program, Some(context))
+        .map_err(|e| format!("{e:?}"))?
+        .is_empty())
 }
 
 fn scoped_literal_completions(
@@ -105,6 +135,7 @@ fn scoped_literal_completions(
     fresh: &mut FreshCounter,
     registry: &ConstructorRegistry,
     timeout_ms: u32,
+    check: Option<&SketchCheck<'_>>,
 ) -> Result<Vec<Term>> {
     if timeout_ms == 0 {
         return Err(WalkError::Timeout);
@@ -136,7 +167,7 @@ fn scoped_literal_completions(
             holes: vec![],
             ..partial.clone()
         };
-        if next.qtt_feasible(root_ctx)? {
+        if feasible(&next, root_ctx, check)? {
             completed.push(next.term);
         }
         remaining_ms(deadline)?;
@@ -257,6 +288,59 @@ pub struct WalkInitial {
     scopes: HashMap<Name, TypingContext>,
 }
 
+impl WalkInitial {
+    pub fn from_partial(partial: Partial) -> Self {
+        Self {
+            partial,
+            scopes: HashMap::new(),
+        }
+    }
+
+    pub fn snapshot(&self) -> Self {
+        Self {
+            partial: self.partial.clone(),
+            scopes: self
+                .scopes
+                .iter()
+                .map(|(name, context)| (name.clone(), context.snapshot()))
+                .collect(),
+        }
+    }
+
+    fn context_for<'a>(&'a self, root: &'a TypingContext, index: usize) -> &'a TypingContext {
+        self.scopes
+            .get(&self.partial.holes[index].hole.name)
+            .unwrap_or(root)
+    }
+
+    fn accept_scoped(
+        &mut self,
+        index: usize,
+        next: Partial,
+        child_scope: Option<(Name, TypingContext)>,
+        root: &TypingContext,
+    ) {
+        let inherited = self.context_for(root, index).snapshot();
+        self.scopes.remove(&self.partial.holes[index].hole.name);
+        for child in &next.holes {
+            if !self
+                .partial
+                .holes
+                .iter()
+                .any(|old| old.hole.name == child.hole.name)
+            {
+                let scope = child_scope
+                    .as_ref()
+                    .filter(|(name, _)| name == &child.hole.name)
+                    .map(|(_, c)| c.snapshot())
+                    .unwrap_or_else(|| inherited.snapshot());
+                self.scopes.insert(child.hole.name.clone(), scope);
+            }
+        }
+        self.partial = next;
+    }
+}
+
 pub fn initial_partial(
     ctx: &TypingContext,
     target: &Type,
@@ -342,6 +426,7 @@ impl LazyWalker {
             ctx,
             root_ctx: ctx,
             child_scope: None,
+            check: None,
             policy,
             fresh,
             registry,
@@ -366,7 +451,9 @@ impl LazyWalker {
         registry: &ConstructorRegistry,
         options: WalkOptions,
     ) -> Result<WalkReport> {
-        self.sample_mode(ctx, initial, policy, fresh, registry, options, None, None)
+        self.sample_mode(
+            ctx, initial, policy, fresh, registry, options, None, None, None,
+        )
     }
 
     /// The source eager random walk enumerates all backward and forward
@@ -390,6 +477,7 @@ impl LazyWalker {
             registry,
             options,
             Some(prefer_closed),
+            None,
             None,
         )
     }
@@ -416,6 +504,32 @@ impl LazyWalker {
             options,
             prefer_closed,
             Some(&initial.scopes),
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_checked(
+        &mut self,
+        ctx: &TypingContext,
+        initial: &WalkInitial,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        options: WalkOptions,
+        prefer_closed: Option<bool>,
+        check: &SketchCheck<'_>,
+    ) -> Result<WalkReport> {
+        self.sample_mode(
+            ctx,
+            &initial.partial,
+            policy,
+            fresh,
+            registry,
+            options,
+            prefer_closed,
+            Some(&initial.scopes),
+            Some(check),
         )
     }
 
@@ -441,6 +555,7 @@ impl LazyWalker {
             ctx,
             root_ctx: ctx,
             child_scope: None,
+            check: None,
             policy,
             fresh,
             registry,
@@ -465,6 +580,7 @@ impl LazyWalker {
         mut options: WalkOptions,
         prefer_closed: Option<bool>,
         initial_scopes: Option<&HashMap<Name, TypingContext>>,
+        check: Option<&SketchCheck<'_>>,
     ) -> Result<WalkReport> {
         if prefer_closed.is_some() {
             options.eager = false;
@@ -473,31 +589,37 @@ impl LazyWalker {
             return Err(WalkError::ResourceLimit);
         }
         let deadline = Instant::now() + Duration::from_millis(options.timeout_ms.into());
-        let mut partial = initial.clone();
         let mut steps = vec![];
-        let mut scopes: HashMap<Name, TypingContext> = initial_scopes
+        let scopes = initial_scopes
             .into_iter()
             .flat_map(|m| m.iter())
             .map(|(name, ctx)| (name.clone(), ctx.snapshot()))
             .collect();
+        let mut state = WalkInitial {
+            partial: initial.clone(),
+            scopes,
+        };
         remaining_ms(deadline)?;
-        if partial.qtt_feasible(ctx)? {
+        if feasible(&state.partial, ctx, check)? {
             for _ in 0..options.max_depth * 2 {
                 remaining_ms(deadline)?;
-                if partial.holes.is_empty() {
+                if state.partial.holes.is_empty() {
                     return Ok(WalkReport {
-                        outcome: WalkOutcome::Complete { term: partial.term },
+                        outcome: WalkOutcome::Complete {
+                            term: state.partial.term,
+                        },
                         steps,
                     });
                 }
-                let model_ctx = scopes.get(&partial.holes[0].hole.name).unwrap_or(ctx);
+                let model_ctx = state.context_for(ctx, 0);
                 let solved = scoped_literal_completions(
                     model_ctx,
                     ctx,
-                    &partial,
+                    &state.partial,
                     fresh,
                     registry,
                     remaining_ms(deadline)?,
+                    check,
                 )?;
                 if !solved.is_empty() {
                     let i = self.random.randbelow(
@@ -511,15 +633,17 @@ impl LazyWalker {
                     });
                 }
                 let index = self.random.randbelow(
-                    u32::try_from(partial.holes.len()).map_err(|_| WalkError::ResourceLimit)?,
+                    u32::try_from(state.partial.holes.len())
+                        .map_err(|_| WalkError::ResourceLimit)?,
                 )?;
-                let hole = &partial.holes[index];
-                let selected_ctx = scopes.get(&hole.hole.name).unwrap_or(ctx);
+                let hole = &state.partial.holes[index];
+                let selected_ctx = state.context_for(ctx, index);
                 let mut walk = WalkStep {
                     engine: self,
                     ctx: selected_ctx,
                     root_ctx: ctx,
                     child_scope: None,
+                    check,
                     policy,
                     fresh,
                     registry,
@@ -527,13 +651,15 @@ impl LazyWalker {
                     deadline,
                 };
                 let chosen = if let Some(prefer_closed) = prefer_closed {
-                    let mut choices = walk.all(&partial, hole)?;
+                    let mut choices = walk.all(&state.partial, hole)?;
                     if prefer_closed
                         && choices
                             .iter()
-                            .any(|c| c.selection.partial.holes.len() < partial.holes.len())
+                            .any(|c| c.selection.partial.holes.len() < state.partial.holes.len())
                     {
-                        choices.retain(|c| c.selection.partial.holes.len() < partial.holes.len());
+                        choices.retain(|c| {
+                            c.selection.partial.holes.len() < state.partial.holes.len()
+                        });
                     }
                     if choices.is_empty() {
                         None
@@ -546,7 +672,7 @@ impl LazyWalker {
                         Some(chosen.selection)
                     }
                 } else {
-                    walk.first(&partial, hole)?
+                    walk.first(&state.partial, hole)?
                 };
                 let Some(selection) = chosen else {
                     return Ok(WalkReport {
@@ -554,32 +680,15 @@ impl LazyWalker {
                         steps,
                     });
                 };
-                // Every new child normally inherits its selected lexical
-                // context. Abstraction is the one context-changing
-                // production and supplies the actual opened scope.
-                let inherited = selected_ctx.snapshot();
                 let new_scope = walk.child_scope.take();
-                scopes.remove(&hole.hole.name);
-                for child in &selection.partial.holes {
-                    if !partial
-                        .holes
-                        .iter()
-                        .any(|old| old.hole.name == child.hole.name)
-                    {
-                        let scope = new_scope
-                            .as_ref()
-                            .filter(|(name, _)| name == &child.hole.name)
-                            .map(|(_, c)| c.snapshot())
-                            .unwrap_or_else(|| inherited.snapshot());
-                        scopes.insert(child.hole.name.clone(), scope);
-                    }
-                }
-                partial = selection.partial.clone();
+                state.accept_scoped(index, selection.partial.clone(), new_scope, ctx);
                 steps.push(Step { index, selection });
             }
-            if partial.holes.is_empty() && partial.qtt_feasible(ctx)? {
+            if state.partial.holes.is_empty() && feasible(&state.partial, ctx, check)? {
                 return Ok(WalkReport {
-                    outcome: WalkOutcome::Complete { term: partial.term },
+                    outcome: WalkOutcome::Complete {
+                        term: state.partial.term,
+                    },
                     steps,
                 });
             }
@@ -591,6 +700,389 @@ impl LazyWalker {
     }
 }
 
+/// Bounded source FIFO enumeration. A yield pauses at the actual
+/// source yield point: literal models are emitted before expansion,
+/// but never suppress the later expansion of that same partial.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchEnd {
+    Exhausted,
+    ExpansionLimit,
+    WorklistLimit,
+    AttemptLimit,
+    Budget,
+}
+
+#[derive(Clone, Copy)]
+pub struct EnumerationOptions {
+    pub max_depth: usize,
+    pub max_expansions: Option<usize>,
+    pub max_worklist: Option<usize>,
+    pub budget: Option<Duration>,
+    /// Native cancellation/resource guard, independent of source budget.
+    pub timeout_ms: u32,
+}
+
+pub struct EnumerativeStream {
+    worklist: VecDeque<WalkInitial>,
+    pending: VecDeque<Term>,
+    deferred: Option<WalkInitial>,
+    yielded: Vec<Term>,
+    expanded: usize,
+    leaf_queries: usize,
+    model_rows: usize,
+    options: EnumerationOptions,
+    deadline: Instant,
+    budget_deadline: Option<Instant>,
+    pub end: Option<SearchEnd>,
+}
+
+impl EnumerativeStream {
+    pub fn new(
+        ctx: &TypingContext,
+        initial: WalkInitial,
+        options: EnumerationOptions,
+        check: Option<&SketchCheck<'_>>,
+    ) -> Result<Self> {
+        if options.max_depth > 128 {
+            return Err(WalkError::ResourceLimit);
+        }
+        let allowed = feasible(&initial.partial, ctx, check)?;
+        let now = Instant::now();
+        let budget_deadline = options.budget.and_then(|budget| now.checked_add(budget));
+        Ok(Self {
+            worklist: if allowed {
+                VecDeque::from([initial])
+            } else {
+                VecDeque::new()
+            },
+            pending: VecDeque::new(),
+            deferred: None,
+            yielded: vec![],
+            expanded: 0,
+            leaf_queries: 0,
+            model_rows: 0,
+            options,
+            deadline: now + Duration::from_millis(options.timeout_ms.into()),
+            budget_deadline,
+            end: (!allowed).then_some(SearchEnd::Exhausted),
+        })
+    }
+
+    pub fn expanded(&self) -> usize {
+        self.expanded
+    }
+    pub fn leaf_queries(&self) -> usize {
+        self.leaf_queries
+    }
+    pub fn model_rows(&self) -> usize {
+        self.model_rows
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn next_candidate(
+        &mut self,
+        engine: &mut LazyWalker,
+        ctx: &TypingContext,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        check: Option<&SketchCheck<'_>>,
+    ) -> Result<Option<Term>> {
+        while self.end.is_none() {
+            remaining_ms(self.deadline)?;
+            // A well-formed grammar term's source equality ignores source
+            // locations (and annotation types). Never use Rust structural Eq.
+            // Malformed constructor arities are not valid typed grammar goals.
+            if let Some(term) = self.pending.pop_front() {
+                if !self
+                    .yielded
+                    .iter()
+                    .any(|previous| previous.source_eq(&term))
+                {
+                    self.yielded.push(term.clone());
+                    return Ok(Some(term));
+                }
+                continue;
+            }
+            if let Some(state) = self.deferred.take() {
+                if self
+                    .options
+                    .max_expansions
+                    .is_some_and(|max| self.expanded >= max)
+                {
+                    self.end = Some(SearchEnd::ExpansionLimit);
+                    break;
+                }
+                self.expanded += 1;
+                let local = state.context_for(ctx, 0);
+                let mut step = WalkStep {
+                    engine,
+                    ctx: local,
+                    root_ctx: ctx,
+                    child_scope: None,
+                    policy,
+                    fresh,
+                    registry,
+                    options: WalkOptions {
+                        max_depth: self.options.max_depth,
+                        eager: true,
+                        both: true,
+                        timeout_ms: remaining_ms(self.deadline)?,
+                    },
+                    deadline: self.deadline,
+                    check,
+                };
+                let choices = step.all(&state.partial, &state.partial.holes[0])?;
+                let mut incomplete = vec![];
+                for choice in choices {
+                    let mut next = state.snapshot();
+                    next.accept_scoped(0, choice.selection.partial, choice.child_scope, ctx);
+                    if next.partial.holes.is_empty() {
+                        self.worklist.push_back(next);
+                    } else {
+                        incomplete.push(next);
+                    }
+                }
+                self.worklist.extend(incomplete);
+                if self
+                    .options
+                    .max_worklist
+                    .is_some_and(|max| self.worklist.len() > max)
+                {
+                    self.end = Some(SearchEnd::WorklistLimit);
+                }
+                continue;
+            }
+            // Source checks the budget before popping, and intentionally
+            // permits the first candidate when budget is exactly zero.
+            if self
+                .budget_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+                && (!self.yielded.is_empty() || self.options.budget.is_some_and(|b| !b.is_zero()))
+            {
+                self.end = Some(SearchEnd::Budget);
+                break;
+            }
+            let Some(state) = self.worklist.pop_front() else {
+                self.end = Some(SearchEnd::Exhausted);
+                break;
+            };
+            if state.partial.holes.is_empty() {
+                self.pending.push_back(state.partial.term);
+                continue;
+            }
+            let local = state.context_for(ctx, 0);
+            let solved = scoped_literal_completions(
+                local,
+                ctx,
+                &state.partial,
+                fresh,
+                registry,
+                remaining_ms(self.deadline)?,
+                check,
+            )?;
+            self.leaf_queries += 1;
+            self.model_rows += solved.len();
+            self.pending.extend(solved);
+            self.deferred = Some(state);
+        }
+        Ok(None)
+    }
+}
+
+/// Source random_search.iter_random_candidates: each attempt reuses the
+/// unchanged initialized state and advances the same Python RNG stream.
+pub struct RandomStream {
+    initial: WalkInitial,
+    options: WalkOptions,
+    max_attempts: Option<usize>,
+    attempted: usize,
+    deadline: Instant,
+    pub end: Option<SearchEnd>,
+}
+impl RandomStream {
+    pub fn new(initial: WalkInitial, options: WalkOptions, max_attempts: Option<usize>) -> Self {
+        Self {
+            initial,
+            options,
+            max_attempts,
+            attempted: 0,
+            deadline: Instant::now() + Duration::from_millis(options.timeout_ms.into()),
+            end: None,
+        }
+    }
+
+    pub fn attempted(&self) -> usize {
+        self.attempted
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn next_candidate(
+        &mut self,
+        engine: &mut LazyWalker,
+        ctx: &TypingContext,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        check: Option<&SketchCheck<'_>>,
+    ) -> Result<Option<Term>> {
+        if self.attempted == 0 && !feasible(&self.initial.partial, ctx, check)? {
+            self.end = Some(SearchEnd::Exhausted);
+        }
+        while self.end.is_none() {
+            if self.max_attempts.is_some_and(|max| self.attempted >= max) {
+                self.end = Some(SearchEnd::AttemptLimit);
+                break;
+            }
+            let options = WalkOptions {
+                timeout_ms: remaining_ms(self.deadline)?,
+                ..self.options
+            };
+            self.attempted += 1;
+            let report = engine.sample_mode(
+                ctx,
+                &self.initial.partial,
+                policy,
+                fresh,
+                registry,
+                options,
+                Some(true),
+                Some(&self.initial.scopes),
+                check,
+            )?;
+            if let WalkOutcome::Complete { term } = report.outcome {
+                return Ok(Some(term));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// A fully linked product uses exact site identities and one RNG for
+/// all sites. A failed walk discards all previously chosen siblings;
+/// the next attempt starts from the original sketch, not the failed
+/// ownership allocation.
+#[derive(Debug, Serialize)]
+pub struct JointWalkReport {
+    pub products: Vec<Vec<Term>>,
+    pub attempts: usize,
+}
+
+pub struct JointSite {
+    pub name: Name,
+    pub goal: Type,
+    pub context: TypingContext,
+    pub policy: SkipPolicy,
+}
+
+pub struct JointRandomStream<'a> {
+    sites: &'a [JointSite],
+    program: &'a Term,
+    root_context: &'a TypingContext,
+    original: Vec<Term>,
+    options: WalkOptions,
+    max_attempts: usize,
+    attempted: usize,
+    deadline: Instant,
+    pub end: Option<SearchEnd>,
+}
+impl<'a> JointRandomStream<'a> {
+    pub fn new(
+        sites: &'a [JointSite],
+        program: &'a Term,
+        root_context: &'a TypingContext,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        options: WalkOptions,
+        max_attempts: usize,
+    ) -> Result<Self> {
+        if sites.is_empty() || sites.len() > 64 {
+            return Err(unsupported("joint product requires 1–64 ordinary sites"));
+        }
+        let deadline = Instant::now() + Duration::from_millis(options.timeout_ms.into());
+        let original = sites
+            .iter()
+            .map(|site| {
+                initial_partial(&site.context, &site.goal, false, fresh, registry)
+                    .map(|p| p.partial.term)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            sites,
+            program,
+            root_context,
+            original,
+            options,
+            max_attempts,
+            attempted: 0,
+            deadline,
+            end: None,
+        })
+    }
+
+    pub fn attempted(&self) -> usize {
+        self.attempted
+    }
+
+    fn replacements(&self, terms: &[Term]) -> HashMap<Name, Term> {
+        self.sites
+            .iter()
+            .zip(terms)
+            .map(|(site, term)| (site.name.clone(), term.clone()))
+            .collect()
+    }
+
+    pub fn next_candidate(
+        &mut self,
+        walker: &mut LazyWalker,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+    ) -> Result<Option<Vec<Term>>> {
+        while self.end.is_none() {
+            if self.attempted >= self.max_attempts {
+                self.end = Some(SearchEnd::AttemptLimit);
+                return Ok(None);
+            }
+            self.attempted += 1;
+            let mut terms = self.original.clone();
+            let mut failed = false;
+            for (i, site) in self.sites.iter().enumerate() {
+                let initial = initial_partial(&site.context, &site.goal, false, fresh, registry)?;
+                let check = |term: &Term| {
+                    let mut mapping = self.replacements(&terms);
+                    mapping.insert(site.name.clone(), term.clone());
+                    linked_feasible(self.program, self.root_context, &mapping)
+                };
+                let report = walker.sample_checked(
+                    &site.context,
+                    &initial,
+                    &site.policy,
+                    fresh,
+                    registry,
+                    WalkOptions {
+                        timeout_ms: remaining_ms(self.deadline)?,
+                        ..self.options
+                    },
+                    Some(true),
+                    &check,
+                )?;
+                let WalkOutcome::Complete { term } = report.outcome else {
+                    failed = true;
+                    break;
+                };
+                terms[i] = term;
+            }
+            if !failed
+                && linked_feasible(self.program, self.root_context, &self.replacements(&terms))?
+            {
+                return Ok(Some(terms));
+            }
+        }
+        Ok(None)
+    }
+}
+
 /// A selected partial is only a proposal. Generator descriptions are
 /// consumed one at a time: later siblings do not allocate holes, ask the
 /// solver, or consume random numbers.
@@ -598,6 +1090,7 @@ struct WalkStep<'a> {
     engine: &'a mut LazyWalker,
     ctx: &'a TypingContext,
     root_ctx: &'a TypingContext,
+    check: Option<&'a SketchCheck<'a>>,
     child_scope: Option<(Name, TypingContext)>,
     policy: &'a SkipPolicy,
     fresh: &'a mut FreshCounter,
@@ -712,7 +1205,7 @@ impl WalkStep<'_> {
             self.fresh,
             self.registry,
         )?;
-        let valid = next.qtt_feasible(self.root_ctx)?;
+        let valid = feasible(&next, self.root_ctx, self.check)?;
         remaining_ms(self.deadline)?;
         Ok(valid.then_some(Selection {
             family,
@@ -1228,6 +1721,181 @@ mod tests {
     }
     fn root(ty: Type) -> Partial {
         Partial::leaf(LiteralHole::new(Name::new("h", 701), ty))
+    }
+
+    #[test]
+    fn enumeration_resumes_after_literal_yield_before_expansion() {
+        let ctx = TypingContext::new(vec![]);
+        let reg = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut walker = LazyWalker::new(&0.into()).unwrap();
+        let goal = Type::builtin("Bool");
+        let initial = initial_partial(&ctx, &goal, false, &mut fresh, &reg).unwrap();
+        let mut stream = EnumerativeStream::new(
+            &ctx,
+            initial,
+            EnumerationOptions {
+                max_depth: 0,
+                max_expansions: Some(1),
+                max_worklist: Some(32),
+                timeout_ms: 5000,
+                budget: None,
+            },
+            None,
+        )
+        .unwrap();
+        let witness = walker.random_witness();
+        let mut terms = vec![];
+        while let Some(t) = stream
+            .next_candidate(&mut walker, &ctx, &policy(), &mut fresh, &reg, None)
+            .unwrap()
+        {
+            terms.push(t);
+        }
+        assert_eq!(stream.expanded(), 1);
+        assert_eq!(stream.end, Some(SearchEnd::Exhausted));
+        assert_eq!(terms.len(), 2);
+        assert!(!terms[0].source_eq(&terms[1]));
+        assert_eq!(walker.random_witness(), witness);
+    }
+
+    #[test]
+    fn completed_leaf_is_gated_before_yield_and_does_not_consume_expansion() {
+        let ctx = TypingContext::new(vec![]);
+        let reg = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut walker = LazyWalker::new(&0.into()).unwrap();
+        let value = Name::new("v", 772);
+        let ty = Type::new(
+            TypeNode::Refined {
+                name: value.clone(),
+                base: Type::builtin("Int"),
+                refinement: crate::core_typing::app(
+                    Name::new("==", 0),
+                    vec![
+                        Liquid::variable(value),
+                        Liquid::literal(Literal::Int(crate::ast::DecimalInt(37.into()))),
+                    ],
+                ),
+            },
+            crate::ast::default_location(),
+        );
+        let initial = initial_partial(&ctx, &ty, false, &mut fresh, &reg).unwrap();
+        let options = EnumerationOptions {
+            max_depth: 1,
+            max_expansions: Some(0),
+            max_worklist: Some(32),
+            timeout_ms: 5000,
+            budget: None,
+        };
+        let mut stream = EnumerativeStream::new(&ctx, initial.snapshot(), options, None).unwrap();
+        let t = stream
+            .next_candidate(&mut walker, &ctx, &policy(), &mut fresh, &reg, None)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&*t.node, TermNode::Literal { .. }));
+        assert_eq!(stream.expanded(), 0);
+        assert!(
+            stream
+                .next_candidate(&mut walker, &ctx, &policy(), &mut fresh, &reg, None)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(stream.end, Some(SearchEnd::ExpansionLimit));
+        let check = |t: &Term| Ok(!matches!(&*t.node, TermNode::Literal { .. }));
+        let mut rejected = EnumerativeStream::new(&ctx, initial, options, Some(&check)).unwrap();
+        assert!(
+            rejected
+                .next_candidate(&mut walker, &ctx, &policy(), &mut fresh, &reg, Some(&check))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(rejected.expanded(), 0);
+        assert_eq!(rejected.end, Some(SearchEnd::ExpansionLimit));
+    }
+
+    #[test]
+    fn linked_gate_replaces_all_exact_sites_and_checks_surrounding_abstraction() {
+        use crate::multiplicity::Multiplicity;
+        let x = Name::new("linear", 780);
+        let site = Name::new("site", 781);
+        let ty = Type::builtin("Int");
+        let pair = Name::new("pair", 783);
+        let arrow = |name, result| {
+            Type::new(
+                TypeNode::Abstraction {
+                    var_name: name,
+                    var_type: ty.clone(),
+                    result,
+                    multiplicity: Multiplicity::One,
+                },
+                crate::ast::default_location(),
+            )
+        };
+        let context = TypingContext::new(vec![]).with_var(
+            pair.clone(),
+            arrow(Name::new("a", 784), arrow(Name::new("b", 785), ty.clone())),
+        );
+        let variable = term(TermNode::Var { name: x.clone() });
+        let value = term(TermNode::Literal {
+            literal: crate::ast::CoreValue::Int(crate::ast::DecimalInt(1.into())),
+            ty: ty.clone(),
+        });
+        let hole = term(TermNode::Hole { name: site.clone() });
+        let wrap = |body: Term| {
+            term(TermNode::Annotation {
+                expr: term(TermNode::Abstraction {
+                    var_name: x.clone(),
+                    body,
+                }),
+                ty: Type::new(
+                    TypeNode::Abstraction {
+                        var_name: x.clone(),
+                        var_type: ty.clone(),
+                        result: ty.clone(),
+                        multiplicity: Multiplicity::One,
+                    },
+                    crate::ast::default_location(),
+                ),
+            })
+        };
+        let program = wrap(hole.clone());
+        assert!(
+            linked_feasible(
+                &program,
+                &context,
+                &HashMap::from([(site.clone(), variable.clone())])
+            )
+            .unwrap()
+        );
+        assert!(
+            !linked_feasible(
+                &program,
+                &context,
+                &HashMap::from([(site.clone(), value.clone())])
+            )
+            .unwrap()
+        );
+        let applied = |left, right| {
+            term(TermNode::Application {
+                fun: term(TermNode::Application {
+                    fun: term(TermNode::Var { name: pair.clone() }),
+                    arg: left,
+                }),
+                arg: right,
+            })
+        };
+        let single = wrap(applied(hole.clone(), value));
+        assert!(
+            linked_feasible(
+                &single,
+                &context,
+                &HashMap::from([(site.clone(), variable.clone())])
+            )
+            .unwrap()
+        );
+        let repeated = wrap(applied(hole.clone(), hole));
+        assert!(!linked_feasible(&repeated, &context, &HashMap::from([(site, variable)])).unwrap());
     }
 
     #[test]

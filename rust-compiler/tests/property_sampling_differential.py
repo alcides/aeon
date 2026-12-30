@@ -217,7 +217,7 @@ def specialised_types(corpus):
     return types
 
 
-def property_plan_expected(driver, ctx, program, native_plan=None, solver_choice=False):
+def property_plan_expected(driver, ctx, program, native_plan=None, solver_choice=False, backends=("random_search",)):
     """Use source relevance helpers to distinguish stage restrictions from
     actual source corpus generation for the implemented scalar domain."""
     targets = incomplete_functions_and_holes(ctx, program)
@@ -253,6 +253,7 @@ def property_plan_expected(driver, ctx, program, native_plan=None, solver_choice
             names,
             names,
             constructor_names=driver.constructor_names,
+            input_synthesizers=backends,
             evaluation_ctx=driver.evaluation_ctx,
         )
     except UnsupportedSynthesisGoal:
@@ -436,6 +437,41 @@ def adt_corpus():
     yield q
 
 
+def backend_corpus():
+    from llvm_cpu_differential import request
+
+    for source, backends in (
+        ("def f:Int:=?h; @property(6) def law(x:Int):Bool:=f=1;", ("enumerative",)),
+        ("def f:Int:=?h; @property(8) def law(x:Int):Bool:=f=1;", ("random_search", "enumerative")),
+        ("def f:Int:=?h; @property(8) def law(x:Int):Bool:=f=1;", ("enumerative", "random_search")),
+        ("def f:Int:=?h; @property(6) def law(x:Int)(y:{v:Int|v=x}):Bool:=f=1;", ("enumerative", "random_search")),
+        (
+            "inductive Choice | a : Choice | b : Choice\ndef f:Int:=?h; @property(2) def law(x:Choice):Bool:=f=1;",
+            ("enumerative",),
+        ),
+        (
+            "inductive Choice | a : Choice | b : Choice\ndef f:Int:=?h; @property(4) def law(x:Choice):Bool:=f=1;",
+            ("random_search", "enumerative"),
+        ),
+        (
+            "inductive Choice | a : Choice | b : Choice\ndef f:Int:=?h; def hidden:Choice:=if f=0 then Choice.a else Choice.b; @property(4) def law(x:Choice)(b:Bool):Bool:=(f=1)||b;",
+            ("enumerative", "random_search"),
+        ),
+    ):
+        q = request(source)
+        q["op"] = "verification_driver"
+        q["request"].update(kind="property_source_plan", timeout_ms=15000, backends=list(backends))
+        yield q
+
+    # Distinct bounded stream: an uninhabited domain must report
+    # exhaustion rather than passing an empty corpus.
+    q = request("type Empty; def f:Int:=?h; @property(1) def law(x:Empty):Bool:=f=1;")
+    q["op"] = "verification_driver"
+    q["request"].update(kind="property_source_plan", timeout_ms=15000, backends=["enumerative"])
+    q["enum_exhausted"] = True
+    yield q
+
+
 def compare_adt(q, native):
     """Actual source-linked corpus generation independent of the joint solver."""
     import os
@@ -457,13 +493,23 @@ def compare_adt(q, native):
             program = without_main_placeholder(driver.core)
             try:
                 expected, _, _ = property_plan_expected(
-                    driver, driver.typing_ctx, program, native.get("property_plan"), q.get("solver_choice", False)
+                    driver,
+                    driver.typing_ctx,
+                    program,
+                    native.get("property_plan"),
+                    q.get("solver_choice", False),
+                    tuple(r.get("backends", ("random_search",))),
                 )
             except RuntimeError as error:
-                if not q.get("empty_adt_domain") or "within 128 attempts" not in str(error):
+                if q.get("enum_exhausted"):
+                    assert "exhausted its bounded candidate stream" in str(error)
+                    assert "enumerative exhausted" in native.get("property_plan", {}).get("reason", "")
+                elif q.get("empty_adt_domain"):
+                    assert "within 128 attempts" in str(error)
+                    assert "128 checked ADT attempts" in native.get("property_plan", {}).get("reason", "")
+                else:
                     raise
                 expected = {"status": "unsupported"}
-                assert "128 checked ADT attempts" in native.get("property_plan", {}).get("reason", "")
 
             if "property_plan" not in native:
                 return native, expected

@@ -3322,3 +3322,69 @@ corpus. The scalar-only optimization remains restricted to literal
 inputs. Other PBT backend streams/rotation, whole surrounding-sketch QTT
 callback and full BFS/optimization/public backend scheduling remain
 separate unported stages.
+
+### Native resumable candidate streams and linked ownership
+
+The ordinary enumerative backend and random backend consume the same
+source-shaped scoped grammar as the earlier single-walk seam, but are
+different streams. A scoped partial retains exact binder identity and
+each child's lexical context. Forking a FIFO branch snapshots the scopes;
+an abstraction's child receives its opened context, not a sibling's.
+Ordinary FIFO enumerates the first hole, calls the actual joint leaf
+solver before expansion, resumes that same partial after yielding its
+models, and appends complete expansions before incomplete expansions.
+Only incomplete expansions count toward the expansion limit; the
+worklist limit applies after append. The source consumer's budget is
+checked before popping, including the zero-budget first-candidate rule.
+A separate native resource/deadline guard reports timeout, not a
+successful empty result. Deduplication uses source term comparison
+rather than structural Rust equality, retaining literal float bit
+identity and ignoring term locations/annotation types where the source
+does. This covers well-formed grammar terms; equality/hash anomalies
+in arbitrary malformed core type arities are not an unrestricted
+Python set implementation. Random streams reuse the initialized state
+and PRNG, consume failed attempts, and do not deduplicate.
+
+A supplied enclosing-sketch validator **replaces**, rather than
+supplements, root-fragment annotation checking, matching
+`PartialAST.qtt_feasible`. It substitutes all exact site occurrences
+in the real linked core program and runs native ownership checking in
+the original root typing context. This includes already-used linear
+values, erased use, and linked implementation ownership facts. The
+callback is used on the initial partial, accepted productions, literal
+completions and completed walks; infeasible partials cannot enter the
+stream. Linked random products share a single seeded RNG and restore
+every site's original sketch after a failed sibling. Subsequent-site
+callbacks see earlier completed choices and later original partials.
+A proposal is not final type/specification/fitness validation. The
+typeclass component-expansion boundary, public backend driver, complete
+optimization and TDSyn's different input/constructor-lane schedulers
+remain to be migrated.
+
+The property preparation seam accepts `random_search` and
+`enumerative` input backends. The latter uses a persistent bounded FIFO
+per exact specialised argument type (4096 incomplete expansions and
+4096 queued partials); the source trial index selects the backend,
+even when dependent specialization introduces a fresh sampler. The
+default random initial state/RNG is not reset when a different backend
+is selected. Scalar generation uses the source's minimal context;
+ADT generation excludes unavailable executable declarations but keeps
+logical facts. The common whole-type and dependency-sliced executable
+input gates remain necessary; a bounded exhausted enumeration is an
+explicit unavailable input search, never an accepted empty corpus.
+The earlier literal-only corpus acceleration is restricted to the
+default random backend. TDSyn and single-action PBT streams are not
+silently substituted for enumeration.
+
+Exact deterministic stream comparisons include source FIFO counts,
+independent seeded random draws, bounds, lexical abstractions and
+linked linear/erased/repeated-site cases. Two refined-condition stream
+cases intentionally have nonunique inactive-branch SMT models. Source
+and native independently enumerate those models, which may change the
+number of distinct yielded terms due to source deduplication. Retain
+that difference explicitly; require identical expansion, leaf-query,
+and returned-model-row counts, the same uniquely constrained initial
+result, distinct bounded proposals, no residual holes, and source
+typechecking and actual runtime result on every term of both streams.
+This is not exact ordered model-stream equivalence, nor an assertion
+that arbitrary synthesized programs satisfy a runtime contract.

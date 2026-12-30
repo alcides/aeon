@@ -17,7 +17,7 @@ def main():
     args = parser.parse_args()
     logger.disable("aeon")
     requests = list(fixture.scalar_corpus())
-    adt_requests = list(fixture.adt_corpus())
+    adt_requests = list(fixture.adt_corpus()) + list(fixture.backend_corpus())
     proc = subprocess.run(
         [str(args.probe.resolve())],
         input="".join(json.dumps(q) + "\n" for q in requests + adt_requests),
@@ -45,7 +45,9 @@ def main():
         adt_counts[actual.get("status", "error")] += 1
         for corpus in native.get("property_plan", {}).get("corpora", []):
             adt_counts["values"] += sum(len(case) for case in corpus["cases"])
-    print(f"Native source ADT property corpus: {len(adt_requests)} comparisons, {dict(adt_counts)}; zero mismatches")
+    print(
+        f"Native source ADT and selectable-backend property corpora: {len(adt_requests)} comparisons, {dict(adt_counts)}; zero mismatches"
+    )
     print(f"Nonunique solver-choice evidence: {dict(fixture.MODEL_CHOICES)}")
     print(
         f"Native property scalar sampling: {len(requests)} comparisons, {values} checked samples, {dict(statuses)}; zero mismatches"

@@ -97,7 +97,13 @@ def oracle(r):
             return literal_models_differential.oracle(r)
         if r["request"]["kind"] in ("search_library", "search_productions", "search_source_constructors"):
             return search_components_differential.oracle(r)
-        if r["request"]["kind"] in ("search_lazy_walk", "search_literal_completions", "search_source_walk"):
+        if r["request"]["kind"] in (
+            "search_lazy_walk",
+            "search_literal_completions",
+            "search_source_walk",
+            "search_candidate_stream",
+            "search_source_joint_random",
+        ):
             return search_walk_differential.oracle(r)
         if r["request"]["kind"] in ("search_recursive_fold", "search_recursive_context", "search_recursive_source"):
             return search_recursive_differential.oracle(r)
@@ -301,9 +307,10 @@ def compare_batch(probe, batch):
             "search_lazy_walk",
             "search_literal_completions",
             "search_source_walk",
+            "search_candidate_stream",
+            "search_source_joint_random",
         ):
-            result = search_walk_differential.normalize(result)
-            expected = search_walk_differential.oracle(request)
+            result, expected = search_walk_differential.compare(request, result)
         elif request["op"] == "verification_driver" and request["request"]["kind"] in (
             "search_recursive_fold",
             "search_recursive_context",
@@ -417,6 +424,9 @@ def compare_batches(probe, requests, llvm_jobs, llvm_batch_size=64):
                     report(compare_batch(probe, batch))
             while pending:
                 drain_one()
+    print(
+        f"Native stream model choices (independent source validation): {dict(search_walk_differential.STREAM_MODELS)}"
+    )
     print(f"Native differential: {count} requests, {mismatches} mismatches")
     return bool(mismatches)
 
@@ -521,10 +531,13 @@ def main():
         bounded_cnf_differential.corpus(),
         property_sampling_differential.scalar_corpus(),
         property_sampling_differential.adt_corpus(),
+        property_sampling_differential.backend_corpus(),
         search_worklist_differential.corpus(),
         search_components_differential.corpus(),
         search_walk_differential.corpus(),
         search_walk_differential.eager_corpus(),
+        search_walk_differential.stream_corpus(),
+        search_walk_differential.joint_stream_corpus(),
         search_recursive_differential.corpus(),
         search_guards_differential.corpus(),
         search_weakest_differential.corpus(),

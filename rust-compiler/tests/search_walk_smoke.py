@@ -16,7 +16,12 @@ def main():
     parser.add_argument("--probe", required=True, type=Path)
     args = parser.parse_args()
     logger.disable("aeon")
-    requests = list(fixture.corpus()) + list(fixture.eager_corpus())
+    requests = (
+        list(fixture.corpus())
+        + list(fixture.eager_corpus())
+        + list(fixture.stream_corpus())
+        + list(fixture.joint_stream_corpus())
+    )
     proc = subprocess.run(
         [str(args.probe.resolve())],
         input="".join(json.dumps(q) + "\n" for q in requests),
@@ -31,8 +36,19 @@ def main():
     counts, families = Counter(), Counter()
     for q, line in zip(requests, lines, strict=True):
         actual = json.loads(line)
-        expected = fixture.oracle(q)
-        assert fixture.normalize(actual) == expected, (q, actual, expected)
+        observed, expected = fixture.compare(q, actual)
+        assert observed == expected, (q, observed, expected)
+        kind = q["request"]["kind"]
+        if kind == "search_candidate_stream":
+            counts[q["request"]["mode"] + "_streams"] += 1
+            counts["candidate_stream_terms"] += len(actual["terms"])
+            counts["stream_stopped"] += actual["stopped"]
+            continue
+        if kind == "search_source_joint_random":
+            counts["joint_streams"] += 1
+            counts["joint_products"] += len(actual["products"])
+            counts["joint_attempts"] += actual["attempts"]
+            continue
         if "terms" in actual:
             counts["leaf_queries"] += 1
             counts["leaf_completions"] += len(actual["terms"])
@@ -58,8 +74,9 @@ def main():
             counts["walk_steps"] += len(report["steps"])
             families.update(step["selection"]["family"] for step in report["steps"])
     print(
-        f"Native source lazy/eager walks: {len(requests)} comparisons, {dict(counts)}, {dict(families)}; zero mismatches"
+        f"Native source lazy/eager walks and candidate streams: {len(requests)} comparisons, {dict(counts)}, {dict(families)}; zero mismatches"
     )
+    print(f"Nonunique stream model choices: {dict(fixture.STREAM_MODELS)}")
 
 
 if __name__ == "__main__":

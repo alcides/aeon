@@ -5470,3 +5470,88 @@ synthesis and public LSP/CLI.
   ADT property-plan and candidate runtime requests. No corpus
   thinning, no source production or default compiler change. This
   is staged behavioral evidence, not full backend parity or cutover.
+
+## Checkpoint 75 — resumable native BFS, random products, and PBT rotation
+
+- Factor resumable accepted partials into `search_walk::WalkInitial`
+  with explicit per-hole lexical context snapshots. Share the actual
+  expansion and simultaneous SMT leaf paths across random and
+  enumerative streams. `EnumerativeStream` ports
+  `enumerative.iter_candidates`: preserve FIFO order, terminal-first
+  append, pause/resume at each yield, then expand the original partial
+  even if models were found. Count incomplete expansions and check
+  worklist limits after append; distinguish normal bounded stopping
+  from native timeout/resource failure. `RandomStream` ports
+  `random_search.iter_random_candidates`, retaining one initial and
+  one CPython RNG across attempts, including failed walks, without
+  deduplication. Source comparison ignores term location and annotation
+  type where appropriate; no claim about malformed unequal-arity
+  constructor hash quirks outside the typed grammar.
+- Port the source whole-sketch QTT callback. `linked_feasible` uses
+  actual native exact-ID simultaneous hole replacement and original
+  program root ownership context. The callback replaces the fragment
+  annotation check (the source does not additionally reject a fragment
+  based only on signatures). Linked random product uses checked
+  lexical scopes prepared from the actual source unit, one shared RNG,
+  and restarts **all** siblings after failed walks. It returns grammar
+  proposals, not validated fitness or a final selected program.
+  The actual Python source product generator was observed through its
+  real `synthesize_joint` stream, including a two-hole annotated
+  linear-resource fixture with a failed first allocation and restart.
+- Connect the persistent native FIFO to selectable PBT input generation
+  via `prepare_with_backends` and the real linked property-plan seam.
+  The `random_search` and `enumerative` backends advance independently
+  per exact specialised argument type; backend choice is by trial, not
+  sampler lifetime. The enumerative stream uses the actual source
+  4096/4096 limits, whole-type validation, and dependency-sliced runtime
+  input execution. Nondefault stream selection does not use the
+  previous literal-only property corpus cache. Unsupported backend
+  modes are not accepted as aliases; TDSyn modes, named one-step
+  actions and full synthesis fitness/optimization/public CLI remain.
+- Focused validation: 294 actual lazy/eager/stream/product requests
+  (226 earlier + 60 standalone streams + 8 real linked products).
+  Of those, two deliberately nonunique refined inactive-branch solver
+  streams differ (17 distinct native terms versus 12 source terms).
+  Both preserve actual FIFO/expansion/leaf/model-row counts and unique
+  first result; every term on both sides passes independent source
+  typechecking and evaluates to the expected 37. These two are
+  solver-choice comparisons, not exact equality. All other stream
+  cases compare exact candidate sequence, ending, counters and RNG
+  continuation. The real annotated linear-resource product observes
+  16 attempts for 15 products, including one failed allocation,
+  followed by whole-product restart. 15 actual linked property
+  plans pass, including seven new ready backend-selection/rotation
+  plans with 38 cases/48 argument values and one uninhabited
+  enumerative domain reporting bounded exhaustion. Same source
+  backend configuration and real source type/runtime gate are used.
+- PATH-absent smoke: 38 FIFO and 22 random candidate streams,
+  272 native terms, 55 stopped streams, 8 actual linked product
+  streams/38 products/39 attempts. 15 actual source property plans
+  (13 ready, 86 inputs; two bounded exhaustion results); 111 scalar
+  sampling queries/2,231 independently checked values and the
+  previous separate nonunique scalar/property evidence retained.
+  Both updated smoke scripts pass. All-target/all-feature build,
+  **298 required-LLVM Rust tests**, strict Clippy/fmt, three generated
+  table checks and pre-commit pass. 182 focused original source
+  enumerative/random, native QTT, PBT and TDSyn direction tests pass.
+  Independent PATH-absent checked-source LLVM NDArray smoke: 588 actual
+  machine comparisons, zero mismatches (LLVM 19.1.7). Both installed
+  CLI modes: 65 exact results each, one contract guard, three
+  unsupported, three resource guards, three library guards, zero
+  mismatches in the stated contracts.
+- Hosted checkpoint 73 Rust and Docs workflows passed. Checkpoint 74
+  Docs passed; its exact Python full-suite run reported 33 failed,
+  7,549 passed, 303 skipped, 30 subtests: the known 31 cvc5 construction
+  failures and one sklearn removed `PassiveAggressiveClassifier`
+  import, plus one source TDSyn imported-class identity search that
+  found no candidate inside its budget. The latter passes when run
+  locally on the frozen reference (1/1); do not infer its precise
+  cause from that one rerun. Optional RL-MCTS repeats the cvc5 error
+  (42 passed, one failed). The migration changes no Python production
+  code and does not fix those separate issues.
+- Final full native differential regression: **68,404 requests,
+  zero mismatches under the declared comparison contracts** (+76
+  actual requests). The two separately reported nonunique stream
+  cases retain their distinct sequences; neither is counted as
+  exact model equality. All original corpus entries and unchanged
+  solver bounds are retained. The draft stays nondefault and unmerged.
