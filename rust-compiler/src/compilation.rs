@@ -526,6 +526,80 @@ impl CompilationSession {
         )
     }
 
+    /// Expose real source-compiled constructor productions for the
+    /// synthesis worklist. Linking and ordinary hole judgments are the
+    /// same ones used by solver synthesis; no source fixture declarations
+    /// or Python execution occur on the native side.
+    pub fn synthesis_constructor_sites(
+        &mut self,
+        unit: &CompiledUnit,
+        eager: bool,
+        timeout_ms: u32,
+    ) -> Result<Vec<crate::search_components::ConstructorSite>, String> {
+        use crate::search_components::{
+            ConstructorSite, LibraryCache, SkipPolicy, constructor_expansions,
+        };
+        use crate::search_worklist::Partial;
+        if !unit.is_main || unit.remaining_holes.is_empty() || !unit.deferred.is_empty() {
+            return Err(
+                "synthesis requires a main unit with ordinary holes and no deferred work".into(),
+            );
+        }
+        let linked = self.link_unit(unit).map_err(|e| format!("{e:?}"))?;
+        let top = crate::ast::Type::new(crate::ast::TypeNode::Top, crate::ast::default_location());
+        let holes = crate::synthesis_problem::hole_specs(
+            &linked.context,
+            &linked.core,
+            &top,
+            &mut self.fresh,
+            &unit.registry,
+            timeout_ms,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let mut cache = LibraryCache::default();
+        let mut result = vec![];
+        for spec in holes {
+            let policy = SkipPolicy {
+                target: spec.function.clone(),
+                recursion: linked
+                    .metadata
+                    .get(&spec.function)
+                    .and_then(|m| m.recursion)
+                    .unwrap_or(false),
+                unavailable: vec![],
+            };
+            let root = Partial::leaf(crate::literal_models::LiteralHole::new(
+                spec.name.clone(),
+                spec.ty.clone(),
+            ));
+            let lib = cache.get(
+                &spec.ctx,
+                &spec.ty,
+                false,
+                &policy,
+                &mut self.fresh,
+                &unit.registry,
+            )?;
+            let expansions = constructor_expansions(
+                &spec.ctx,
+                &lib,
+                &root,
+                &root.holes[0],
+                eager,
+                &mut self.fresh,
+                &unit.registry,
+                timeout_ms,
+            )?;
+            result.push(ConstructorSite {
+                name: spec.name,
+                function: spec.function,
+                goal: spec.ty,
+                expansions,
+            });
+        }
+        Ok(result)
+    }
+
     /// Search actual shared models and independently check each decoded
     /// program. Neither a model nor a successful refinement/ownership check
     /// is a runtime specification or fitness result.

@@ -170,6 +170,33 @@ fn fresh_proofs<'a>(
         component_cache: vec![],
     }
 }
+/// Shared source grammar preparation. The authored proof tactics keep
+/// their separate selection policy, while native synthesis supplies its
+/// own exact skip and expression domain.
+pub(crate) fn search_components(
+    ctx: &TypingContext,
+    goal: Option<&Type>,
+    logical: bool,
+    skip: &dyn Fn(&Name) -> bool,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Result<Vec<(Term, Type)>> {
+    fresh_proofs(fresh, registry, 1000).build_components(ctx, goal, logical, skip)
+}
+pub(crate) fn search_goal_key(goal: &Type) -> Result<Option<Type>> {
+    let mut work = WORK;
+    tactic_components::base(goal)
+        .filter(|t| matches!(&*t.node,TypeNode::Constructor{args,refinements,..} if !args.is_empty() || !refinements.is_empty()))
+        .map(|t| tactic_components::canonical_goal(t,&mut work))
+        .transpose()
+}
+pub(crate) fn search_bindings(ctx: &TypingContext, logical: bool) -> Vec<(Name, Type)> {
+    tactic_components::grammar_bindings(ctx, logical)
+}
+pub(crate) fn search_shapes_match(a: &Type, b: &Type) -> bool {
+    tactic_components::shapes_match(a, b)
+}
+
 pub fn collect_tactic_judgments(
     ctx: &TypingContext,
     term: &Term,

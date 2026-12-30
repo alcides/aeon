@@ -16,7 +16,7 @@ use crate::{
     typeclasses::Registry,
 };
 
-fn base(t: &Type) -> Option<&Type> {
+pub(super) fn base(t: &Type) -> Option<&Type> {
     let t = if let TypeNode::Refined { base, .. } = &*t.node {
         base
     } else {
@@ -80,7 +80,7 @@ fn logical_signature(mut ty: &Type) -> bool {
 /// Actual GrammarScope differs from concrete_vars: any logical declaration
 /// shadows an outer runtime name, and reversing after selection preserves
 /// the order of the nearest binding, not first insertion.
-fn grammar_bindings(ctx: &TypingContext, logical: bool) -> Vec<(Name, Type)> {
+pub(super) fn grammar_bindings(ctx: &TypingContext, logical: bool) -> Vec<(Name, Type)> {
     let mut seen = HashSet::new();
     let mut result = vec![];
     for binder in ctx.scope.entries().iter().rev() {
@@ -234,7 +234,7 @@ fn type_eq(a: &Type, b: &Type, map: &HashMap<Name, Name>, shape: bool, depth: us
         _ => false,
     }
 }
-fn shapes_match(a: &Type, b: &Type) -> bool {
+pub(super) fn shapes_match(a: &Type, b: &Type) -> bool {
     type_eq(a, b, &HashMap::new(), true, 0)
 }
 fn goal_instantiations(
@@ -294,7 +294,7 @@ pub(in crate::theorem_completion) struct ComponentCache {
     goal: Option<Type>,
     functions: Vec<(Term, Type)>,
 }
-fn canonical_goal(t: &Type, work: &mut usize) -> Result<Type> {
+pub(super) fn canonical_goal(t: &Type, work: &mut usize) -> Result<Type> {
     fn fresh(counter: &mut usize) -> Name {
         let n = Name::new(&format!("__c{}__", *counter), 0);
         *counter += 1;
@@ -618,11 +618,7 @@ impl Proofs<'_> {
                 });
                 self.monomorphize(&applied, &substituted, ctx, types, goal, out, depth + 1)?;
             }
-            _ => {
-                if matches!(*ty.node, TypeNode::Abstraction { .. }) {
-                    out.push((term.clone(), ty.clone()));
-                }
-            }
+            _ => out.push((term.clone(), ty.clone())),
         }
         Ok(())
     }
@@ -649,6 +645,25 @@ impl Proofs<'_> {
         if self.component_cache.len() >= 256 {
             return Err(ProofError::ResourceLimit);
         }
+        let mut components =
+            self.build_components(hole_ctx, mono_goal, false, &|n| excluded(n.pretty()))?;
+        // Authored constructor tactic searches only functions. General
+        // synthesis also needs monomorphic and instantiated nullary values.
+        components.retain(|(_, t)| matches!(*t.node, TypeNode::Abstraction { .. }));
+        self.component_cache.push(ComponentCache {
+            context: identity,
+            goal: key,
+            functions: components.clone(),
+        });
+        Ok(components)
+    }
+    pub(super) fn build_components(
+        &mut self,
+        hole_ctx: &TypingContext,
+        mono_goal: Option<&Type>,
+        logical: bool,
+        skip: &dyn Fn(&Name) -> bool,
+    ) -> Result<Vec<(Term, Type)>> {
         let classes: HashSet<_> = hole_ctx
             .scope
             .entries()
@@ -674,9 +689,9 @@ impl Proofs<'_> {
             .chain(concrete_types(hole_ctx))
             .collect::<Vec<_>>();
         let mut components = vec![];
-        for (n, ty) in grammar_bindings(hole_ctx, false) {
+        for (n, ty) in grammar_bindings(hole_ctx, logical) {
             tick(&mut self.work)?;
-            if excluded(n.pretty()) {
+            if skip(&n) {
                 continue;
             }
             let mut sig = &ty;
@@ -690,23 +705,41 @@ impl Proofs<'_> {
             {
                 continue;
             }
+            let numeric = matches!(
+                n.pretty(),
+                "+" | "-" | "*" | "/" | "%" | "<" | ">" | "<=" | ">="
+            );
+            let equality = matches!(n.pretty(), "==" | "!=");
+            let sets = matches!(
+                n.pretty(),
+                "Set_empty" | "Set_sng" | "Set_cup" | "Set_cap" | "Set_dif" | "Set_mem" | "Set_sub"
+            );
+            let choices = if numeric {
+                Some(vec![Type::builtin("Int"), Type::builtin("Float")])
+            } else if equality {
+                Some(vec![
+                    Type::builtin("Int"),
+                    Type::builtin("Float"),
+                    Type::builtin("Bool"),
+                    Type::builtin("String"),
+                ])
+            } else if sets {
+                Some(vec![Type::builtin("Int"), Type::builtin("Bool")])
+            } else {
+                None
+            };
             let term = component(TermNode::Var { name: n });
             self.monomorphize(
                 &term,
                 &ty,
                 hole_ctx,
-                &parameter_types,
-                mono_goal,
+                choices.as_deref().unwrap_or(&parameter_types),
+                if numeric || equality { None } else { mono_goal },
                 &mut components,
                 0,
             )?;
         }
 
-        self.component_cache.push(ComponentCache {
-            context: identity,
-            goal: key,
-            functions: components.clone(),
-        });
         Ok(components)
     }
     pub(super) fn constructor_application(

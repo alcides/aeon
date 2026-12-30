@@ -5036,3 +5036,96 @@ synthesis and public LSP/CLI.
   source lazy ADT generation. Then archive/optimization, backend
   orchestration, remaining public CLI/LSP/GPU. Explicitly defer
   unsupported grammar; Python remains authoritative.
+
+## Checkpoint 71 — native ordered grammar components and constructor productions
+
+- Source `tdsyn/library.py::get_component_library/_build_library`,
+  `grammar/nonterminals.py::GrammarScope` and
+  `tdsyn/helpers.py::monomorphize/goal_instantiations/result_predicate`
+  → `search_components.rs::ComponentLibrary/LibraryCache`,
+  factoring the already native `tactic_components.rs` specialization
+  implementation instead of duplicating it. Preserve nearest lexical
+  declaration order across runtime and logical domains (a logical
+  declaration can shadow an earlier runtime declaration), source
+  self-recursion and excluded-name policy, exact unavailable names,
+  typeclass dictionary exclusions, numerical/equality/set operator
+  sort restrictions, exact datatype and retained relation
+  specialization, and actual nullary instantiated values. The authored
+  proof tactic keeps its original exclusions and function-only
+  selection; prior source tactic comparisons remain intact. Weak live
+  context, canonical instantiated goal and expression-domain key,
+  explicit skip policy and constructor registry prevent stale reuse.
+  Ordered return/first-argument/value buckets retain primary then
+  non-base order, non-base lookup returns all in source order.
+- Source `tdsyn/actions.py::_build_application`,
+  `iter_forward_close_candidates/iter_backward_app_candidates/
+  iter_forward_candidates` → actual native individual typed
+  productions, retaining ordered source library inputs before
+  feasibility. Freshen every dependent parameter to an exact child
+  hole, substitute into remaining parameter/result types, propagate
+  the actual guarded deferred result contract and symbolic expression
+  to every child via the preceding worklist. Forward close supplies
+  the actual value signature, forward application checks the source
+  base and deferred shape or eager ordinary subtype, then substitutes
+  the actual in-scope first variable before adding further children.
+  Source subtype cache is not claimed (actual eager checks are
+  recomputed); no shape or existential check is an accepted proof.
+  Constructor-only selection recognises registered names through
+  application, annotation and type/refinement instantiation; no
+  stringly fabricated constructor by type name.
+- Actual connected native `CompilationSession::synthesis_constructor_sites`
+  compiles and links the file, retrieves the ordinary native lexical
+  hole goals/owner contexts, builds the actual components using
+  compiled metadata and registry, and returns real constructor-only
+  worklist expansions with QTT checks. No Python execution on the
+  native side. Actual source oracle independently compiles the
+  same files and invokes source `get_holes_info`, component library,
+  forward-close/backward-application iterator and `expand_at_hole`
+  plus actual source partial QTT. Source examples include constructor
+  argument Box (deferred and eager), recursive PosList with refined
+  head, measured Nat at an exact size, and a type with no constructors.
+  The empty production list is not a successful synthesis result.
+- Direct PATH-absent grammar smoke: **54 comparisons**: 29 actual
+  ordered libraries, 480 function and 192 value entries, 200
+  indexed query triples, 20 actual production queries (19
+  backward applications, 27 closes, 18 forward applications), five
+  source-compiled constructor sites (four applications and one
+  close). Compare actual ordered terms/types, slot/guard/binding
+  state, children and exact lexical identifiers, normalising only
+  synthetic internal grammar hole/predicate/guard IDs by first
+  occurrence. Includes context shadows, exact skip policies,
+  numeric/equality/set restrictions, class exclusion, refined
+  datatype argument and retained direct/eta abstract predicate
+  instances (including nullary), actual source forward
+  supplied-argument type feasibility and dependent contract
+  propagation. All actual source comparisons match.
+- Three additional Rust tests check cache lifetime, context/domain/
+  policy/registry isolation and scalar key reuse, registered head
+  classification through wrappers, and exact dependent child
+  identity/contract propagation and polymorphic nullary values.
+  Existing native property scalar worklist and actual runtime
+  contracts unchanged. This stage supplies the real constructor
+  production family for the next source lazy ADT walk; it does not
+  pretend to generate full ADT samples or select a finished backend
+  result. Random ordering/lazy scheduler, lexical context-changing
+  productions and linked sketch QTT validator remain explicit next
+  work.
+- Final local build, all-target/all-feature tests (285 Rust tests,
+  LLVM required), formatter, all-target/all-feature Clippy with
+  warnings denied, generated table checks and focused source regressions
+  passed. The independent installed native LLVM CLI checks repeated
+  both modes: each 65 exact results, one contract guard, three unsupported,
+  three resource guards and three library guards; zero mismatches.
+  Independent native LLVM NDArray CPU smoke: 588 actual checked-source
+  machine comparisons, zero mismatches (LLVM 19.1.7).
+- Preceding checkpoint hosted Python full-suite: 7,551 passed, 302
+  skipped, 30 subtests passed and the same 32 dependency failures
+  (31 cvc5 construction API failures and one scikit-learn
+  PassiveAggressiveClassifier import failure); optional RL-MCTS job
+  repeats that cvc5 failure (42 passed, one failed). Docs built;
+  these are preceding-checkpoint results, not current-head CI evidence.
+- Full native differential run: **67,930 actual requests, zero
+  mismatches**, including all 54 new indexed-library/production and
+  compiled-site comparisons. Original focused Python suites passed
+  (13 library/constructor/existential, 15 joint synthesis and nine
+  property-fitness tests). No cutover: Python remains the reference.

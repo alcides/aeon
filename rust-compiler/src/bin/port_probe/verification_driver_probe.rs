@@ -40,6 +40,36 @@ pub enum Request {
         #[serde(default)]
         joint_models: Option<usize>,
     },
+    SearchSourceConstructors {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+        #[serde(default)]
+        eager: bool,
+    },
+    SearchLibrary {
+        entries: Vec<Entry>,
+        goal: Type,
+        #[serde(default)]
+        logical: bool,
+        policy: aeon_compiler::search_components::SkipPolicy,
+        queries: Vec<Type>,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    SearchProductions {
+        entries: Vec<Entry>,
+        hole: aeon_compiler::search_worklist::TypedHole,
+        policy: aeon_compiler::search_components::SkipPolicy,
+        #[serde(default)]
+        constructors_only: bool,
+        #[serde(default)]
+        eager: bool,
+        #[serde(default)]
+        forward: bool,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
     SearchEqualities {
         predicates: Vec<Liquid>,
     },
@@ -292,6 +322,136 @@ pub fn run(req: Request) -> Value {
                     json!({"error":"SynthesisNotSuccessful","reason":reason})
                 }
             }
+        }
+        Request::SearchSourceConstructors {
+            cwd,
+            package,
+            path,
+            eager,
+        } => {
+            use aeon_compiler::{
+                compilation::{CompilationSession, CompileOptions},
+                module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+            };
+            let mut session = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = session.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(false),
+                    ..CompileOptions::default()
+                },
+            );
+            if !outcome.accepted() {
+                return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
+            }
+            match session.synthesis_constructor_sites(
+                &outcome.unit.expect("accepted unit"),
+                eager,
+                1000,
+            ) {
+                Ok(sites) => json!({"sites":sites}),
+                Err(error) => json!({"error":error}),
+            }
+        }
+        Request::SearchLibrary {
+            entries,
+            goal,
+            logical,
+            policy,
+            queries,
+            registry,
+        } => {
+            use aeon_compiler::search_components::{LibraryCache, concrete_vars};
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let mut fresh = FreshCounter::default();
+            let mut cache = LibraryCache::default();
+            let result = (|| -> Result<serde_json::Value, String> {
+                let lib = cache.get(&ctx, &goal, logical, &policy, &mut fresh, &registry)?;
+                let again = cache.get(&ctx, &goal, logical, &policy, &mut fresh, &registry)?;
+                Ok(
+                    json!({"library":&*lib,"reused":std::rc::Rc::ptr_eq(&lib,&again),"concrete":concrete_vars(&ctx,logical,&policy),
+                    "queries":queries.iter().map(|q|json!({"returning":lib.returning(q),"accepting":lib.accepting(q),"matching":lib.matching(q)})).collect::<Vec<_>>() }),
+                )
+            })();
+            result.unwrap_or_else(|error| json!({"error":error}))
+        }
+        Request::SearchProductions {
+            entries,
+            hole,
+            policy,
+            constructors_only,
+            eager,
+            forward,
+            registry,
+        } => {
+            use aeon_compiler::search_components::{
+                LibraryCache, application_candidate, close_candidate, concrete_vars,
+                forward_candidate,
+            };
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let mut fresh = FreshCounter::default();
+            let mut cache = LibraryCache::default();
+            let result = (|| -> Result<serde_json::Value, String> {
+                let logical = hole.hole.refinement_domain;
+                let lib = cache.get(
+                    &ctx,
+                    &hole.hole.expected,
+                    logical,
+                    &policy,
+                    &mut fresh,
+                    &registry,
+                )?;
+                let mut close = vec![];
+                let mut applications = vec![];
+                let mut forwarded = vec![];
+                for entry in lib.matching(&hole.hole.expected) {
+                    if let Some(p) = close_candidate(
+                        &ctx,
+                        entry,
+                        &hole,
+                        constructors_only,
+                        eager,
+                        &mut fresh,
+                        &registry,
+                        1000,
+                    )? {
+                        close.push(p);
+                    }
+                }
+                for entry in lib.returning(&hole.hole.expected) {
+                    if let Some(p) = application_candidate(
+                        &ctx,
+                        entry,
+                        &hole,
+                        constructors_only,
+                        eager,
+                        &mut fresh,
+                        &registry,
+                        1000,
+                    )? {
+                        applications.push(p);
+                    }
+                }
+                if forward && !constructors_only {
+                    for v in concrete_vars(&ctx, logical, &policy) {
+                        for entry in lib.accepting(&v.1) {
+                            if let Some(p) = forward_candidate(
+                                &ctx, entry, &v, &hole, eager, &mut fresh, &registry, 1000,
+                            )? {
+                                forwarded.push(p);
+                            }
+                        }
+                    }
+                }
+                Ok(json!({"close":close,"applications":applications,"forward":forwarded}))
+            })();
+            result.unwrap_or_else(|error| json!({"error":error}))
         }
         Request::SearchEqualities { predicates } => {
             match aeon_compiler::search_worklist::conflicting_integer_equalities(&predicates) {

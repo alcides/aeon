@@ -3117,3 +3117,39 @@ Scalar numerical rejection and property rejection retain independent
 evidence; requirements short-circuit before property execution. Do not
 interpret a passed sampled property as proof for unsampled inputs or
 a complete native synthesis backend result.
+
+### Native indexed grammar components and typed production families
+
+General search and authored constructor tactics share the actual
+monomorphization implementation, but they must retain their distinct
+selection policies. For ordinary search, use source lexical nearest
+declaration order (including runtime shadowed by logical declarations),
+expression domain, exact self/recursion/explicit unavailable name policy,
+source excluded names and typeclass dictionary exclusion. Specialize
+numerical, equality and set operators to the source allowed sorts; retain
+exact datatype argument and retained abstract-relation specialization,
+including nullary polymorphic values. Cache ordered functions and
+closeable values by live weak context, canonical instantiated goal,
+domain and skip policy (and fixed constructor registry), never a
+transient unrelated lexical scope. Preserve actual bucket query order:
+primary return/first-argument/value base followed by other-base bucket,
+or all entries in source order for a non-base query.
+
+The actual backward application production freshens each dependent
+argument into a typed worklist child, substitutes exact child identities
+into the remaining signature, and propagates the actual result contract
+and symbolic expression equality to every child. Forward close uses the
+actual value type; forward application selects an actual in-scope
+argument, checks source base/shape or actual eager subtype feasibility,
+then substitutes the given argument before building any remaining
+children. All per-production necessary checks remain distinct from
+whole-program proof. Constructor classification strips actual term
+applications, annotations and instantiations and consults the registered
+source constructor names. A source-compiled constructor worklist site
+must use actual linked compilation and ordinary hole judgments, not
+fabricated declarations. Compare both actual source ordered library
+and source constructor expansions, including typed paths and guarded
+obligations; closure of a production is not an accepted synthesis
+candidate. This is the component/production seam, not yet full seeded
+lazy walk scheduling, context-changing lambda expansion, linked QTT
+callback, ADT input validation, candidate archive or public synthesis.

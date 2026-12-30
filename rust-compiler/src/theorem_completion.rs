@@ -29,6 +29,9 @@ pub use tactic_state::{
     TacticSketch, collect_tactic_judgments, rewrite_focal, tactic_feasible, tactic_step,
     tactic_step_with_validator,
 };
+pub(crate) use tactic_state::{
+    search_bindings, search_components, search_goal_key, search_shapes_match,
+};
 
 #[derive(Debug)]
 pub enum ProofError {
