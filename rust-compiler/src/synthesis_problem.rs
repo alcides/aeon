@@ -791,6 +791,7 @@ pub struct CandidateCheck {
     pub check: std::result::Result<crate::verification_driver::CheckedCore, String>,
     pub witness: crate::smt_solver::WitnessCheck,
     pub logical_and_type_checked: bool,
+    pub bounded_cnf: crate::bounded_cnf::CnfCheck,
     pub runtime: crate::runtime::RuntimeSpecReport,
 }
 
@@ -816,7 +817,17 @@ pub fn check_candidate(
         .map_err(|e| format!("{e:?}"));
     let logical_and_type_checked =
         witness.proved() && check.as_ref().is_ok_and(|report| report.accepted());
-    let runtime = if logical_and_type_checked {
+    let bounded_cnf = if logical_and_type_checked {
+        crate::bounded_cnf::check_program(
+            completed.as_ref().expect("checked completed candidate"),
+            metadata,
+        )
+    } else {
+        crate::bounded_cnf::CnfCheck::skipped(
+            "independent logical or whole-program validation failed",
+        )
+    };
+    let runtime = if logical_and_type_checked && bounded_cnf.passed() {
         crate::runtime::check_runtime(
             program,
             completed.as_ref().expect("checked completed candidate"),
@@ -826,13 +837,14 @@ pub fn check_candidate(
         )
     } else {
         crate::runtime::RuntimeSpecReport::skipped(
-            "independent logical or whole-program validation failed",
+            "independent logical, whole-program, or bounded-CNF validation failed",
         )
     };
     CandidateCheck {
         check,
         witness,
         logical_and_type_checked,
+        bounded_cnf,
         runtime,
     }
 }
@@ -846,6 +858,7 @@ pub struct CheckedSearch {
     pub witnesses: Vec<crate::smt_solver::WitnessCheck>,
     /// Both independent logical and whole-program checks must pass.
     pub logical_and_type_checked: Vec<bool>,
+    pub bounded_cnf: Vec<crate::bounded_cnf::CnfCheck>,
     /// Executed scalar example/require reports, or explicit rejection,
     /// unsupported/skip. No public backend acceptance/cutover yet.
     pub runtime: Vec<crate::runtime::RuntimeSpecReport>,
@@ -865,6 +878,7 @@ pub fn checked_search(
     let mut checks = vec![];
     let mut witnesses = vec![];
     let mut logical_and_type_checked = vec![];
+    let mut bounded_cnf = vec![];
     let mut runtime = vec![];
     for candidate in &search.candidates {
         let evidence = check_candidate(
@@ -879,6 +893,7 @@ pub fn checked_search(
         checks.push(evidence.check);
         witnesses.push(evidence.witness);
         logical_and_type_checked.push(evidence.logical_and_type_checked);
+        bounded_cnf.push(evidence.bounded_cnf);
         runtime.push(evidence.runtime);
     }
     CheckedSearch {
@@ -887,6 +902,7 @@ pub fn checked_search(
         checks,
         witnesses,
         logical_and_type_checked,
+        bounded_cnf,
         runtime,
     }
 }

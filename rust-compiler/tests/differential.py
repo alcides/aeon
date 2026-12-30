@@ -58,6 +58,7 @@ import synthesis_problem_differential  # noqa: E402
 import joint_smt_differential  # noqa: E402
 import joint_witness_differential  # noqa: E402
 import synthesis_runtime_differential  # noqa: E402
+import bounded_cnf_differential  # noqa: E402
 import tactic_state_differential  # noqa: E402
 import literal_models_differential  # noqa: E402
 import compilation_differential  # noqa: E402
@@ -264,6 +265,9 @@ def compare_batch(probe, batch):
             result, expected = synthesis_runtime_differential.compare(request, result)
         elif request["op"] == "verification_driver" and request["request"].get("joint_models") is not None:
             result, expected = joint_smt_differential.compare(request, result)
+        elif request["op"] == "verification_driver" and request["request"]["kind"] in ("cnf_normalize", "cnf_program"):
+            result = bounded_cnf_differential.normalize(result)
+            expected = bounded_cnf_differential.oracle(request)
         elif request["op"] == "verification_driver" and request["request"]["kind"] == "joint_witness":
             result = joint_witness_differential.normalize(result)
             expected = joint_witness_differential.oracle(request)
@@ -449,6 +453,7 @@ def main():
         synthesis_problem_differential.connected_corpus(),
         joint_smt_differential.corpus(),
         joint_witness_differential.corpus(),
+        bounded_cnf_differential.corpus(),
         synthesis_runtime_differential.corpus(),
         synthesis_runtime_differential.search_corpus(),
         tactic_state_differential.corpus(),

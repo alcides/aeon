@@ -1,8 +1,9 @@
-//! Candidate runtime satisfaction for the supported scalar example/require
+//! Candidate runtime satisfaction for the supported scalar example/require/CSV
 //! goals. A failed runtime query is not a finite observed counterexample.
 //! Other goal classes are explicit deferrals, not implicit successes.
 use super::{
-    Env, Evaluator, RuntimeError, RuntimeValue, Value, runtime_native_scalar::scalar_native_names,
+    Env, Evaluator, RuntimeError, RuntimeValue, Value, float,
+    runtime_native_scalar::scalar_native_names,
 };
 use crate::{
     ast::{CoreValue, Term, TermNode, default_location},
@@ -367,15 +368,17 @@ impl<'a> CandidateRuntime<'a> {
         Ok(required)
     }
 
-    fn goal(&mut self, goal: &Goal, sliced: bool) -> Result<bool> {
-        if sliced {
-            let needed = self.needed(&goal.function)?;
-            for i in 0..self.bindings.len() {
-                if needed.contains(&i) {
-                    self.bind(i)?;
-                }
+    fn compute_goal(&mut self, goal: &Goal) -> Result<()> {
+        let needed = self.needed(&goal.function)?;
+        for i in 0..self.bindings.len() {
+            if needed.contains(&i) {
+                self.bind(i)?;
             }
         }
+        Ok(())
+    }
+
+    fn observe_goal(&mut self, goal: &Goal) -> Result<bool> {
         if self
             .evaluator
             .deadline
@@ -387,16 +390,41 @@ impl<'a> CandidateRuntime<'a> {
             .computed
             .get(&goal.function)
             .ok_or_else(|| unsupported("missing generated runtime helper identity"))?;
-        // Generated example and require helpers are Int (0/1). Do not
-        // treat an arbitrary host value or nonfinite objective as zero.
-        let RuntimeValue::Int(number) = &**value else {
-            return Err(unsupported("expected scalar Int generated helper"));
+        // CSV generated helpers return a numeric squared error or an Int
+        // mismatch count. Source as_objective_vector converts scores to finite
+        // Float before deciding exact fit; preserve the actual raw value too.
+        let (success, raw) = if goal.kind == GoalKind::Csv {
+            let raw = match &**value {
+                RuntimeValue::Int(number) => CoreValue::Int(crate::ast::DecimalInt(number.clone())),
+                RuntimeValue::Float(number) => CoreValue::Float(number.to_bits()),
+                _ => return Err(unsupported("expected numeric generated CSV helper")),
+            };
+            let score = float(
+                &value
+                    .number()
+                    .ok_or_else(|| unsupported("expected numeric CSV score"))?,
+            )
+            .map_err(runtime_error)?;
+            if !score.is_finite() {
+                return Err(RuntimeSpecEnd::Error {
+                    category: "InvalidIndividualException".into(),
+                    reason: "nonfinite CSV objective score".into(),
+                });
+            }
+            (score == 0.0, raw)
+        } else {
+            let RuntimeValue::Int(number) = &**value else {
+                return Err(unsupported("expected scalar Int generated helper"));
+            };
+            (
+                number == &0.into(),
+                CoreValue::Int(crate::ast::DecimalInt(number.clone())),
+            )
         };
-        let success = number == &0.into();
         self.observations.push(Observation {
             function: goal.function.clone(),
             kind: goal.kind.clone(),
-            value: CoreValue::Int(crate::ast::DecimalInt(number.clone())),
+            value: raw,
         });
         Ok(success)
     }
@@ -407,23 +435,43 @@ impl<'a> CandidateRuntime<'a> {
         }
         let sliced = goals.iter().any(|goal| goal.kind == GoalKind::Require);
         for goal in goals.iter().filter(|goal| goal.kind == GoalKind::Require) {
-            if !self.goal(goal, true)? {
+            self.compute_goal(goal)?;
+            if !self.observe_goal(goal)? {
                 return Ok(RuntimeSpecEnd::Rejected {
                     function: goal.function.clone(),
                     kind: goal.kind.clone(),
                 });
             }
         }
-        if goals.iter().any(|goal| goal.kind == GoalKind::Example) && !sliced {
+        if goals
+            .iter()
+            .any(|goal| matches!(goal.kind, GoalKind::Example | GoalKind::Csv))
+            && !sliced
+        {
             // Source collection walks the candidate suffix once, even if an
             // unrelated binding fails; require-mode instead uses its cache.
             for index in self.anchor..self.bindings.len() {
                 self.bind(index)?;
             }
         }
+        // Source collects all expression helper values before converting
+        // their numerical vectors. In require-mode keep that exact order and
+        // one shared cache; an invalid score is not a reason to run fewer
+        // of the already-requested evaluations than the source.
+        if sliced {
+            for goal in goals
+                .iter()
+                .filter(|goal| matches!(goal.kind, GoalKind::Example | GoalKind::Csv))
+            {
+                self.compute_goal(goal)?;
+            }
+        }
         let mut failed = None;
-        for goal in goals.iter().filter(|goal| goal.kind == GoalKind::Example) {
-            if !self.goal(goal, sliced)? && failed.is_none() {
+        for goal in goals
+            .iter()
+            .filter(|goal| matches!(goal.kind, GoalKind::Example | GoalKind::Csv))
+        {
+            if !self.observe_goal(goal)? && failed.is_none() {
                 failed = Some(RuntimeSpecEnd::Rejected {
                     function: goal.function.clone(),
                     kind: goal.kind.clone(),
@@ -437,8 +485,8 @@ impl<'a> CandidateRuntime<'a> {
     }
 }
 
-/// Internal runtime seam; callers must first complete *both* independent
-/// logical and ordinary compiler validation. The public gate lives in
+/// Internal runtime seam; callers must first complete independent
+/// logical, ordinary compiler and bounded-CNF validation. The public gate lives in
 /// synthesis_problem, which never calls this on an unverified candidate.
 pub(crate) fn check_runtime(
     original: &Term,
@@ -450,10 +498,6 @@ pub(crate) fn check_runtime(
     let mut goals = vec![];
     let mut deferred = None;
     for (_, entry) in &metadata.functions {
-        if entry.bounded_cnf.is_some() {
-            // Source bounded-CNF validation is before any runtime check.
-            return RuntimeSpecReport::skipped("bounded-CNF validation is not ported");
-        }
         if entry.property.is_some() {
             deferred = Some("sampled property checks are not ported".into());
         }
@@ -463,7 +507,7 @@ pub(crate) fn check_runtime(
             }
             let expected = match goal.kind {
                 GoalKind::Require => 0,
-                GoalKind::Example => 1,
+                GoalKind::Example | GoalKind::Csv => 1,
                 _ => {
                     deferred = Some(format!("runtime goal {:?} is not ported", goal.kind));
                     continue;
@@ -590,13 +634,12 @@ mod tests {
             Err(RuntimeSpecEnd::ResourceLimit)
         ));
         metadata.functions[0].1.bounded_cnf = Some(DecimalInt(1.into()));
-        let blocked = check_runtime(&original, &completed, &metadata, &registry, 1000);
-        assert!(matches!(blocked.end, RuntimeSpecEnd::Skipped { .. }));
-        assert!(blocked.evaluated_bindings.is_empty());
+        let blocked = crate::bounded_cnf::check_program(&completed, &metadata);
+        assert!(!blocked.passed());
         metadata.functions[0].1.bounded_cnf = None;
         metadata.functions[0].1.goals.as_mut().unwrap().push(Goal {
             function: g.clone(),
-            kind: GoalKind::Csv,
+            kind: GoalKind::Size,
             minimize: true,
             length: GoalLength::Integer(DecimalInt(1.into())),
         });
@@ -604,6 +647,43 @@ mod tests {
         assert!(matches!(blocked.end, RuntimeSpecEnd::Unsupported { .. }));
         assert_eq!(blocked.evaluated_bindings, vec![g]);
     }
+    #[test]
+    fn csv_uses_finite_float_vector_and_raw_value() {
+        let (original, completed, mut metadata, _, g) = scenario(0);
+        metadata.functions[0].1.goals = Some(vec![Goal {
+            function: g.clone(),
+            kind: GoalKind::Csv,
+            minimize: true,
+            length: GoalLength::Integer(DecimalInt(1.into())),
+        }]);
+        let registry = ConstructorRegistry::default();
+        for (value, expected) in [
+            (0.0, "pass"),
+            (0.25, "reject"),
+            (f64::INFINITY, "error"),
+            (f64::NAN, "error"),
+        ] {
+            let mut runtime = CandidateRuntime::new(&original, &completed, &registry).unwrap();
+            runtime
+                .computed
+                .insert(g.clone(), std::rc::Rc::new(RuntimeValue::Float(value)));
+            let result = runtime.observe_goal(&metadata.functions[0].1.goals.as_ref().unwrap()[0]);
+            match expected {
+                "pass" => assert!(result.unwrap()),
+                "reject" => assert!(!result.unwrap()),
+                _ => assert!(matches!(result, Err(RuntimeSpecEnd::Error { .. }))),
+            }
+        }
+        let mut runtime = CandidateRuntime::new(&original, &completed, &registry).unwrap();
+        runtime.computed.insert(
+            g.clone(),
+            std::rc::Rc::new(RuntimeValue::Int(num_bigint::BigInt::from(10).pow(400))),
+        );
+        assert!(
+            matches!(runtime.observe_goal(&metadata.functions[0].1.goals.as_ref().unwrap()[0]),Err(RuntimeSpecEnd::Error{category,..}) if category=="OverflowError")
+        );
+    }
+
     #[test]
     fn duplicate_requirement_helpers_evaluate_once_and_false_stops() {
         for score in [0, 1] {

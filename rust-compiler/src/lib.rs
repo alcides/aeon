@@ -120,6 +120,7 @@ pub mod smt_solver;
 
 pub mod runtime;
 
+pub mod bounded_cnf;
 pub mod refinement_exec;
 pub mod refinement_warnings;
 pub mod synthesis_problem;

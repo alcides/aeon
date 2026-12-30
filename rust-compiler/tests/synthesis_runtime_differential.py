@@ -11,7 +11,7 @@ from collections import Counter
 
 from aeon.core import terms as T, types as Y
 from aeon.core.substitutions import substitution
-from aeon.synthesis import fitness_eval
+from aeon.synthesis import fitness_eval, bounded_cnf
 from aeon.synthesis.api import InvalidIndividualException, SpecificationViolation
 from aeon.synthesis.identification import incomplete_functions_and_holes
 from ast_differential import encode, decode
@@ -96,6 +96,43 @@ def corpus():
     )
     yield q("@example(f + g = 0.5) def f:Float:=?hf; def g:Float:=?hg;", [ratio(1.0, 4.0), ratio(1.0, 4.0)], ("f", "g"))
     yield q("@bounded_cnf(1) @require(true) def f:Bool:=?h;", [T.Literal(True, Y.t_bool)], ("f",))
+    for bound in (0, 1):
+        for flag in (True, False):
+            yield q(f"@bounded_cnf({bound}) @require(f) def f:Bool:=?h;", [T.Literal(flag, Y.t_bool)], ("f",))
+    for value in (
+        T.If(T.Literal(True, Y.t_bool), T.Literal(True, Y.t_bool), T.Literal(False, Y.t_bool)),
+        T.Let(n("alias", 111), T.Literal(True, Y.t_bool), T.Var(n("alias", 111))),
+    ):
+        yield q("@bounded_cnf(1) @require(true) def f:Bool:=?h;", [value], ("f",))
+    yield q(
+        "@bounded_cnf(1) @require(true) def f:Bool:=if true then ?h else false;", [T.Literal(True, Y.t_bool)], ("f",)
+    )
+    for value in (0, 1, 2, 10**155):
+        yield q(r'@csv_data("0,1\n2,1") def f(x:Int):Int:=?h;', [value], ("f",))
+    for value in (0.25, 0.5, 1e-200, 1e155):
+        yield q(r'@csv_data("0.0,0.5\n1.0,0.5") def f(x:Float):Float:=?h;', [T.Literal(value, Y.t_float)], ("f",))
+    yield q(r'@csv_data("0.0,0.0") def f(x:Float):Float:=?h;', [T.Literal(1e-200, Y.t_float)], ("f",))
+    for flag in (True, False):
+        yield q(
+            r'@bounded_cnf(0) @csv_data("true,true\nfalse,true") def f(x:Bool):Bool:=?h;',
+            [T.Literal(flag, Y.t_bool)],
+            ("f",),
+        )
+        yield q(
+            r'@bounded_cnf(1) @csv_data("true,true\nfalse,true") def f(x:Bool):Bool:=?h;',
+            [T.Literal(flag, Y.t_bool)],
+            ("f",),
+        )
+    for value in (0, 1, 2):
+        yield q(r'@require(f >= 1) @csv_data("1") def f:Int:=?h;', [value], ("f",))
+        yield q(r'@require(f >= 1) @csv_data("1") @csv_data("2") def f:Int:=?h;', [value], ("f",))
+    for value in (1, 2):
+        csv_file = q('@csv_file("data.csv") def f(x:Int):Int:=?h;', [value], ("f",))
+        from pathlib import Path
+
+        Path(csv_file["request"]["cwd"], "data.csv").write_text("0,1\n2,1\n")
+        yield csv_file
+
     yield q('def fixed:Int:=native "1 // 0"; @require(false) def f:Int:=?h;', [1], ("fixed", "f"))
     for value in (0, 1):
         yield q(
@@ -131,6 +168,7 @@ def compare_terms(query, native, encoded_terms):
         if not ready:
             return {
                 "logical_and_type_checked": False,
+                "bounded_cnf": "skipped",
                 "status": "skipped",
                 "observations": [],
                 "binding_counts": {},
@@ -139,15 +177,15 @@ def compare_terms(query, native, encoded_terms):
         for hole, candidate in zip(problem.holes, terms, strict=True):
             completed = substitution(completed, candidate, hole.name)
         all_goals = list(dict.fromkeys(g for entry in driver.metadata.values() for g in entry.get("goals", [])))
-        goals = [g for g in all_goals if g.kind in ("require", "example")]
-        defer = any(g.kind not in ("require", "example") for g in all_goals) or any(
+        goals = [g for g in all_goals if g.kind in ("require", "example", "csv")]
+        defer = any(g.kind not in ("require", "example", "csv") for g in all_goals) or any(
             "property" in entry for entry in driver.metadata.values()
         )
-        # Bounded CNF is not implemented in the native satisfaction seam:
-        # it must stop before runtime, irrespective of the reference outcome.
-        if any("bounded_cnf" in entry for entry in driver.metadata.values()):
+        # Actual source structural check before any runtime.
+        if not bounded_cnf.check_program(completed, driver.metadata):
             return {
                 "logical_and_type_checked": True,
+                "bounded_cnf": "rejected",
                 "status": "skipped",
                 "observations": [],
                 "binding_counts": {},
@@ -155,6 +193,7 @@ def compare_terms(query, native, encoded_terms):
         if not goals:
             return {
                 "logical_and_type_checked": True,
+                "bounded_cnf": "passed",
                 "status": "unsupported" if defer else "passed",
                 "observations": [],
                 "binding_counts": {},
@@ -198,24 +237,36 @@ def compare_terms(query, native, encoded_terms):
             status = "rejected" if any(score != 0 for score in scores) else "unsupported" if defer else "passed"
         except SpecificationViolation:
             status = "rejected"
-        except (InvalidIndividualException, ZeroDivisionError, ValueError, TypeError, OverflowError):
+        except (InvalidIndividualException, ZeroDivisionError, ValueError, TypeError, OverflowError) as error:
             status = "error"
+            if not underlying_errors:
+                cause = error.__context__
+                underlying_errors.append(type(cause if cause is not None else error).__name__)
         finally:
             fitness_eval.aeon_eval = original_eval
             fitness_eval._collect_expression_goals = original_collect
         values = cache.values if cache is not None else collected
         observations = []
+        all_numeric_collected = all(g.function in values for g in goals if g.kind != "require")
         # The source runs requirements first; numerical examples are only
         # subsequently visited. Generated helper identities may differ in
         # alpha-renamed IDs, but actual scores and ordering must agree.
-        for goal in [g for g in goals if g.kind == "require"] + [g for g in goals if g.kind == "example"]:
+        for goal in [g for g in goals if g.kind == "require"] + [g for g in goals if g.kind in ("example", "csv")]:
             if goal.function in values:
                 value = values[goal.function]
+                if goal.kind != "require":
+                    if not all_numeric_collected:
+                        break
+                    try:
+                        fitness_eval.as_objective_vector(value, goal.length)
+                    except InvalidIndividualException:
+                        break
                 observations.append((goal.kind, value))
                 if goal.kind == "require" and value != 0:
                     break
         result = {
             "logical_and_type_checked": True,
+            "bounded_cnf": "passed",
             "status": status,
             "observations": observations,
             "binding_counts": dict(computed),
@@ -232,10 +283,19 @@ def compare_terms(query, native, encoded_terms):
     if "runtime" not in native:
         return native, expected
     runtime = native["runtime"]
+
+    def raw_value(value):
+        import struct
+
+        if value["tag"] == "float":
+            return struct.unpack(">d", int(value["value"]).to_bytes(8, "big"))[0]
+        return int(value["value"])
+
     observed = {
         "logical_and_type_checked": native["logical_and_type_checked"],
+        "bounded_cnf": native["bounded_cnf"]["end"]["status"],
         "status": runtime["end"]["status"],
-        "observations": [(o["kind"], int(o["value"]["value"])) for o in runtime["observations"]],
+        "observations": [(o["kind"], raw_value(o["value"])) for o in runtime["observations"]],
         "binding_counts": dict(
             Counter(n["text"] for n in runtime["evaluated_bindings"] if n["text"] in query["check_bindings"])
         ),
@@ -258,6 +318,10 @@ def search_corpus():
         ("@example(f 0 + g 0 = 3) def f(x:Int):Int:=?hf; def g(x:Int):Int:=?hg;", 2, ("f", "g")),
         ("def f:Int:=?h; @require(f >= 0) def score:Int:=f;", 2, ("f", "score")),
         ('@require(native "1 // 0 == 0") def f:{v:Int|v=1}:=?h;', 2, ("f",)),
+        ("@bounded_cnf(0) @require(f) def f:Bool:=?h;", 2, ("f",)),
+        ("@bounded_cnf(1) def f(x:Bool):{v:Bool|v=x}:=?h;", 2, ("f",)),
+        (r'@bounded_cnf(1) @csv_data("true,true\nfalse,true") def f(x:Bool):Bool:=?h;', 2, ("f",)),
+        (r'@csv_data("1") def f:{v:Int|0<=v && v<=2}:=?h;', 3, ("f",)),
         (
             "def a:{v:Int|0<=v && v<=1}:=?ha; def b:{v:Int|0<=v && v<=1}:=?hb; @require(a + b = 1) def score:Int:=a+b;",
             4,
@@ -284,6 +348,7 @@ def compare_search(query, native):
         result = {
             "logical_and_type_checked": native["logical_and_type_checked"][index],
             "runtime": native["runtime"][index],
+            "bounded_cnf": native["bounded_cnf"][index],
         }
         a, b = compare_terms(query, result, terms)
         checked.append(a)

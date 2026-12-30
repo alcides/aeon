@@ -40,6 +40,15 @@ pub enum Request {
         #[serde(default)]
         joint_models: Option<usize>,
     },
+    CnfNormalize {
+        term: Term,
+        allowed: Vec<aeon_compiler::name::Name>,
+        max_nodes: usize,
+    },
+    CnfProgram {
+        term: Term,
+        metadata: aeon_compiler::decorators::Metadata,
+    },
     JointWitness {
         problem: aeon_compiler::synthesis_problem::SolverProblem,
         candidate: Vec<Term>,
@@ -257,6 +266,24 @@ pub fn run(req: Request) -> Value {
                     json!({"error":"SynthesisNotSuccessful","reason":reason})
                 }
             }
+        }
+        Request::CnfNormalize {
+            term,
+            allowed,
+            max_nodes,
+        } => {
+            match aeon_compiler::bounded_cnf::normalize(
+                &term,
+                &allowed.into_iter().collect(),
+                max_nodes,
+            ) {
+                Ok(clauses) => json!({"status":"passed","clauses":clauses}),
+                Err(error) => serde_json::to_value(error).expect("serializable CNF error"),
+            }
+        }
+        Request::CnfProgram { term, metadata } => {
+            serde_json::to_value(aeon_compiler::bounded_cnf::check_program(&term, &metadata))
+                .expect("serializable CNF check")
         }
         Request::JointWitness {
             problem,

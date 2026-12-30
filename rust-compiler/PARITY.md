@@ -3008,3 +3008,37 @@ execution and unported declarations block the runtime stage. CSV,
 arbitrary fitness/optimization, sampled property and other unsupported
 goals cannot be silently counted as accepted. This seam is not yet a full
 backend candidate archive or public synthesis result.
+
+### Bounded CNF and exact-fit CSV candidate contracts
+
+The independent bounded-CNF structural contract is now part of the
+candidate gate, after logical and ordinary whole-program reports and
+before runtime. Normalize the actual completed Boolean definition with
+the source's exact formal identities, annotations/type applications,
+unrestricted aliases capturing their original lexical environment,
+negative input literals, conjunction and disjunction. Do not distribute
+arbitrary formulas, silently discard an unused initializer, or accept
+helper calls, non-Bool literal values, unrestricted foreign variables,
+conditionals, malformed applications or restricted bindings as CNF.
+Canonical clause order is text, numeric binder ID, polarity; duplicate
+literals/clauses and tautologies are removed, true has no clauses and
+false exactly one empty clause. Even a conjunction containing false must
+validate every initializer/operand before canonicalization. Inspect
+every declared bound in the completed program, including surrounding
+definitions. Resource exhaustion and invalid syntax are explicit,
+not a valid structural certificate.
+
+CSV satisfaction uses the actual generated numerical helper (sum of
+squared numeric errors or mismatch count); compare source objective
+vector conversion to finite Float, not a stand-in row predicate. A zero
+score satisfies this **source score** contract, including its rounding
+and underflow behaviour; it does not prove bit-identical individual
+rows. A finite nonzero score is an observed mismatch, distinguished from
+a runtime fault, overflowing conversion, nonfinite score, logical
+failure, bounded-CNF failure, or timeout. Requirements are evaluated
+first. Match the source's collection of all supported numerical helper
+values before converting their objective scores, reusing one candidate
+cache. Keep the actual Int or Float-bit helper values and report the
+failed gate separately. Do not interpret structurally rejected candidates
+as CSV counterexamples or solver unsatisfiability, or claim property,
+arbitrary fitness/optimization, or public backend coverage yet.

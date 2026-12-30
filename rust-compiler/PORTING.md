@@ -4643,3 +4643,93 @@ synthesis and public LSP/CLI.
   exact-fit observations, then native sampled property corpus generation,
   candidate archive/optimization, additional synthesis backends and
   remaining public CLI/LSP/GPU. Python remains authoritative.
+
+### Checkpoint 67 — independent structural CNF gate and CSV runtime observations
+
+- `bounded_cnf.rs` ports the source's separate structural contract
+  (`aeon/synthesis/bounded_cnf.py`), not the neural or SAT enumeration
+  templates. Use immutable alias chains capturing defining lexical
+  environments, exact binder identity, only unrestricted Boolean
+  literal/variable negation, conjunction and disjunction of actual terms.
+  Retain source normalization semantics: validate even unused aliases and
+  both sides of false/true compositions, flatten without distributing,
+  remove duplicate/tautological clauses, true zero clauses, false one
+  empty clause. Sort literals by exact text/numeric binder ID/polarity
+  and clauses lexicographically by those entries. Match the source
+  10,000-visit default; explicit native bounded recursion/wrapper and
+  spine limits reject rather than silently accepting a larger term.
+- Inspect every metadata bound in the original completed program's
+  definition spine; unrestricted Boolean input abstractions and Boolean
+  result mandatory. Bound is an arbitrary-precision integer, not
+  truncated to host word size. Report canonical clause evidence, invalid
+  syntax/missing definition/out-of-bound and resource categories.
+  `CandidateCheck` and `CheckedSearch` now retain this independent
+  structural gate as well as native logical and actual whole-program
+  checks. Invalid/inconclusive structural candidates do not reach
+  runtime, even if a generated CSV/require helper would otherwise pass.
+  No conclusion about bounded solver infeasibility from these rejections.
+- Extend real native scalar runtime satisfaction to CSV: execute the
+  actual generated sum-of-squared-error or mismatch-count helper,
+  retain Int/Float bits, then apply the same finite Float vector
+  conversion as source `as_objective_vector`. The source's zero-score
+  semantics, including floating underflow, are preserved; an unequal
+  row that underflows its squared error to zero is a witnessed source
+  behaviour, not a new equivalence claim. Overflowing integer-to-Float
+  conversion and nonfinite scores remain errors rather than observed
+  counterexamples or successful exact fits. Require still precedes every
+  other helper, and all supported numerical helpers are collected
+  before conversion, with one candidate-local dependency cache.
+- New PATH-absent structural smoke compares 185 actual independent
+  Python `normalize`/`check_program` results (113 passed, 46 whole
+  program structural rejects, 18 invalid syntax, 8 visit resource limits).
+  Tests cover exact IDs, same-spelled shadowed inputs, alias captures,
+  unrestricted/multiplicity mismatch, unused invalid initializer,
+  annotations, tautology, duplicate and empty clauses, non-CNF
+  conditions/negation, malformed operations, max-node boundary,
+  missing declarations, different bounds including arbitrary-width
+  integers. Successful programs compare exact normalized clauses and
+  counts, not merely booleans. Native-specific guard unit tests also
+  exercise alias capture and false-conjunction syntax checks.
+- Extended actual source runtime smoke now compares **76 fixed source
+  candidate checks** (30 passed, 28 observed rejected, 10 skipped,
+  2 deferred, 5 errors, 1 construction rejection) and **11 actual joint
+  searches / 22 candidates** (12 passed, 8 rejected, 1 error, 1 skipped).
+  Direct and search evidence includes actual CNF gate success and
+  rejection, wrong-shaped logical witness blocked before runtime,
+  scalar Int/Float/Bool CSV data and CSV file fixture, zero/nonzero
+  and conflicting rows, Float underflow/overflow and unbounded Int
+  conversion, require-before-CSV and sharing. All compare the original
+  source's structural checker and bundled runtime evaluator including
+  actual generated helper values and underlying failure categories;
+  no generated score substitutes for execution. Three added native
+  unit tests, including nonfinite CSV scores and conversion overflow.
+- Complete aggregate: **67,627 requests, zero mismatches** (+185
+  structural contract comparisons, +28 direct runtime and +4 actual
+  search requests). Aggregate dispatch independently verified 307
+  direct/connected requests; focused CNF and runtime rerun after
+  independently AST-equivalent formatting changes. Previous joint
+  witness/model focused smoke (35+73) also passed. All final checks used
+  the final native implementation. Aggregate took about 38 minutes,
+  three isolated workers, 16-request LLVM transport batches; default
+  64 and per-case/180s transport budgets unchanged. Standalone
+  PATH-absent NDArray: **588 actual checked-source machine comparisons,
+  zero mismatches**, LLVM 19.1.7, including reference descriptor and
+  owner/version witnesses; about 24 minutes. Installed CLI 65 exact
+  and 65 native-only, each one contract and three each unsupported,
+  resource and library guard, zero differences.
+- 276 Rust tests with LLVM required; all-targets/all-features build,
+  strict Clippy, fmt, three generated table checks and final precommit
+  passed. Original Python focused joint Z3: 15 passed/15 deselected/six
+  warnings; original source Boolean-bounded contract and runtime
+  specification adapter subset: 24 passed/5 skipped/19 deselected/six
+  warnings. No Python production or original test changes. Hosted
+  checkpoint 66 exact-head Rust and Docs workflows passed; full Python
+  suite had the established 32 failures (31 cvc5 construction API,
+  1 removed sklearn classifier), 7550 passed, 303 skipped, 30 subtests,
+  optional RL-MCTS one established cvc5 failure/42 passes. Earlier
+  imported-class budget exhaustion absent again, no claim of fix.
+- **Next:** actual deterministic sampled property selection/corpus
+  generation/checking, with independent source RNG/input and runtime
+  comparisons. Group relevance and unimplemented dependent/ADT inputs,
+  general archive/optimization, other synthesis backends and remaining
+  public CLI/LSP/GPU still pending. Python remains authoritative.
