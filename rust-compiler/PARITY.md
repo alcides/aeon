@@ -2897,3 +2897,36 @@ Validated: 66,983 aggregate differential requests, zero mismatches;
 386 standalone checked NDArray machine cases, zero mismatches;
 256 Rust tests with LLVM required; 54 installed CLI exact and 54
 native-only cases, plus the same contract/guard checks.
+
+### Checkpoint 59: terminal scalar reductions, Unit and discard
+
+A native collective plan may now return a concrete scalar or Unit.
+For composed reduction, lower the input array dependency first, then
+the typed seed, then the actual existing machine reduction loop with
+one borrowed descriptor. The source direct reduction entry ABI is
+unchanged. Retain a shared array binding only for the characterized
+straight-line pattern of one or more exact reduction borrows followed
+by one discard; evaluate that owned input once. Discard is a real
+machine stage with canonical private Unit result (zero byte), no
+interpreter disposal or fabricated launch. A terminal host literal
+uses its original value, with no machine return-width boundary or
+extra launch. Scalar/Unit branch results preserve selected-arm order.
+Use-after-discard, duplicated owned array uses, callback/branch
+capture of retained shared array, and mismatched raw literal types
+remain rejected in the scheduler. No general new higher-order or
+arbitrary collective-in-scalar-expression lowering.
+
+56 additional actual checked-source machine cases cover ranks 1–3,
+zero extents, nested map/filter/scan reductions, borrowed reduction,
+multiple borrows then discard, terminal Unit/Int/Float literals,
+selected scalar/Unit branch arms, typed reduction binding, seed
+narrowing and Float/Bool element reductions. Independent actual raw
+source/native witnesses check owner/version, stage counts and invalid
+axis after a successful upstream map publication.
+
+Validated: 67,039 aggregate differential requests, zero mismatches;
+442 standalone checked NDArray machine cases, zero mismatches;
+259 Rust tests with LLVM required; 57 installed CLI exact and 57
+native-only cases, plus the same contract/guard checks. Public Unit
+parameter signatures remain rejected (independent source ctypes
+argument binding fails).

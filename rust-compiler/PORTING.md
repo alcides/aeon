@@ -4039,3 +4039,85 @@ synthesis and public LSP/CLI.
   discard and nested reduction probes all use actual machine stages);
   direct typed anonymous collective callee, wider providers/GPU,
   synthesis and LSP/public CLI.
+
+## Checkpoint 59 — terminal scalar reduction and Unit/discard plans
+
+- **Source correspondence:** `aeon/llvm/array_plan.py::normalize`
+  preserves a shared NDArray let instead of duplicating computation
+  when the binding is both borrowed by reduce and consumed by discard.
+  `build_plans::lower` lowers reduction source then seed, invokes a
+  direct machine stage, and resolves a terminal literal directly on
+  the host. Native normalization now recognizes exact linked reduce
+  and discard applications and preserves the supported shared binding
+  (straight-line exact reduction borrows followed by one discard).
+  Single-use array aliases retain the prior substitution/fusion order.
+  Refuse general shared owned uses, callback captures and crossing
+  branches, use after discard, and raw name collisions.
+- **Lowering and ABI:** typed scalar results now compose with array
+  producer stages without a destination ABI for the borrowed reduce.
+  Keep the original actual native reduction loop, one concrete
+  NDArray descriptor and typed seed; seed expression is a separate
+  scalar launch when required. Source discard emits a void no-op
+  after evaluating its operand. Native returns a canonical zero byte
+  in the private Unit ABI, validates it and converts to RuntimeValue::Unit;
+  Unit is distinct from Bool and never a numeric type. The normal host
+  descriptor staging/writeback still occurs; no interpreter disposal
+  or extra stage. Terminal literal resolves in a host plan slot using
+  the source value (e.g. 2147483648 or 0.1), not a narrowed machine ABI
+  return. Retained scalar/Unit and shared array bindings execute once
+  in order; selected-arm scalar/Unit join slots are supported.
+- **Characterization:** 56 additional exact actual source/native
+  machine programs cover ranks 1–3 and empty extents, map/reduce,
+  filter/reduce, scan/reduce, typed reduction bindings, reduce-borrow,
+  repeated reduction borrows/discard, terminal Unit, host literal
+  results (including Int width and Float bits), scalar/Unit branches,
+  computed seed width, Float/Bool elements and direct discard. The
+  independent raw witnesses verify map/reduce/discard owner/version,
+  filter compaction/version, terminal literal no extra launch, and an
+  invalid computed axis before reduction while upstream map remains
+  published. Raw use after discard and duplicated owned aliases stay
+  rejected. Source Float syntax with no spaces around the decimal
+  addition triggered a source elaboration assertion; spaced operands
+  were characterized and are the actual corpus, not the failed probes.
+- **Boundaries:** arbitrary collective-in-scalar-expression, nested
+  collective condition/seed, scalar or Unit selected/local helper
+  inlining, direct typed anonymous callee, shared owned let outside
+  the narrow borrow/discard pattern, arbitrary callback/provider/GPU,
+  synthesis and broader public LSP/CLI are still future work. Python
+  production remains unchanged.
+- **Unit parameter boundary:** independent source probes for public
+  `(u:Unit) -> Int` and `(u:Unit) -> Unit` fail the ctypes argument
+  ABI (TypeError, "has no from_param method"). Do not expand source
+  acceptance; native signature selection explicitly rejects public
+  Unit parameters. Unit is a supported result/private slot, not a
+  newly supported public argument. Source direct `unit` literal
+  expression through an unresolved linked variable also failed
+  LLVM generation; the verified Unit cases use actual discard.
+- **Validation:** 67,039 aggregate differential requests, zero
+  mismatches (+56 actual checked machine programs); 442 standalone
+  PATH-absent checked NDArray machine comparisons, zero mismatches;
+  259 Rust tests with LLVM required; 43 original Python CPU tests
+  passed (54 deselected, six warnings). Installed CLI 57 exact
+  source comparisons and 57 native-only successes, one contract,
+  three each unsupported/resource/library guard in each run.
+  Actual LLVM 19.1.7 vs source 22.1.0; all-target/all-feature build,
+  fmt, Clippy -D warnings, three generator checks passed. Initial
+  aggregate/standalone/CLI runs were deliberately interrupted after
+  source characterization revealed the Unit argument boundary;
+  the complete final reruns against the guarded build passed.
+  No partial comparison counts are credited.
+- Previous checkpoint 58 hosted Docs and all individual Rust build,
+  test, lint, smoke and installed CLI steps passed. The final Rust
+  aggregate step was cancelled under the 60-minute job envelope
+  (no conclusive cancellation reason exposed in logs). The CI
+  workflow now has a 90-minute outer job cap for headroom as the
+  corpus grows; every comparison and existing per-program and
+  transport time limit remains unchanged. Python hosted full suite
+  32 known dependency failures (31 cvc5 construction, one removed
+  sklearn classifier), 7,551 passed/302 skipped; optional rl_mcts
+  1 known cvc5 failure/42 passed. No Python production changes.
+- **Next:** scalar primitive expressions and conditions with nested
+  collectives (source actual map/reduce/add, predicate and selected
+  scalar branch characterized), typed anonymous collective callees
+  and scalar/Unit helper inlining; broader backend/provider/GPU,
+  synthesis and LSP/public CLI.

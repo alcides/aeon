@@ -528,6 +528,71 @@ def reference_elementwise_owner_witness():
         assert a._storage.version - version == 1
     else:
         raise AssertionError("Invalid shared scalar axis accepted")
+    # Scalar-result host plans borrow a retained owner and consume it
+    # through a real (void) discard launch. The actual CPU discard is
+    # a no-op on the descriptor, not interpreter deallocation.
+    from aeon.llvm.llvm_ast import LLVMVoid
+
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun bias => let b = NDArray_map a (fun x => x+bias) in "
+        "let n = NDArray_reduce b (fun acc => fun x => acc+x) 0 in "
+        "let ignored = NDArray_discard b in n",
+        [one, LLVMInt],
+        LLVMInt,
+    )
+    assert len(plan.steps) == 3
+    a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+    host = a._storage.host
+    before, version = calls, a._storage.version
+    assert run(a, 7) == 38 and list(a.data) == [8, 9, 10, 11]
+    assert a._storage.host is host and a._storage.version - version == 1 and calls == before + 3
+
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => let b = NDArray_filter (NDArray_map a (fun x => x+3)) (fun x => x>5) in "
+        "let n = NDArray_reduce b (fun acc => fun x => acc+x) 0 in "
+        "let ignored = NDArray_discard b in n",
+        [one],
+        LLVMInt,
+    )
+    assert len(plan.steps) == 4
+    a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+    host = a._storage.host
+    before, version = calls, a._storage.version
+    assert run(a) == 13 and list(a.data) == [6, 7] and a.shape == (2,)
+    assert a._storage.host is host and a._storage.version - version == 3 and calls == before + 4
+
+    for result, body, expected in [
+        (LLVMVoid, "NDArray_discard (NDArray_map a (fun x => x+3))", None),
+        (LLVMInt, "let ignored = NDArray_discard (NDArray_map a (fun x => x+3)) in 42", 42),
+    ]:
+        run, _, plan = compile_plan(backend, "fun a => " + body, [one], result)
+        assert len(plan.steps) == 2
+        a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+        before, version = calls, a._storage.version
+        assert run(a) == expected and list(a.data) == [4, 5, 6, 7]
+        assert a._storage.version - version == 1 and calls == before + 2
+
+    run, _, plan = compile_plan(
+        backend,
+        "fun a => fun dim => NDArray_reduce (NDArray_reduce_axis "
+        "(NDArray_map a (fun x => x+3)) (dim+1) (fun x => fun y => x+y) 0) "
+        "(fun acc => fun x => acc+x) 0",
+        [two, LLVMInt],
+        LLVMInt,
+    )
+    assert len(plan.steps) == 4
+    a = NDArray(ManagedArray([1, 2, 3, 4, 5, 6]), (2, 3))
+    before, version = calls, a._storage.version
+    try:
+        run(a, 1)
+    except IndexError:
+        assert calls == before + 2 and list(a.data) == [4, 5, 6, 7, 8, 9]
+        assert a._storage.version - version == 1
+    else:
+        raise AssertionError("Invalid nested reduction axis accepted")
+
     backend.executor.execute = execute
     # Inclusive and exclusive scans each reuse the original owner.
     for exclusive in (False, True):

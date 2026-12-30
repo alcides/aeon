@@ -37,6 +37,9 @@ const CALL_DEPTH: u64 = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Scalar {
+    // Canonical zero byte for the private machine ABI of source Unit.
+    // It is not a numeric/boolean source type.
+    Unit,
     Bool,
     I32,
     I64,
@@ -52,6 +55,7 @@ enum Scalar {
 impl Scalar {
     fn ir(self) -> &'static str {
         match self {
+            Self::Unit => "i8",
             Self::Bool => "i1",
             Self::I32 => "i32",
             Self::I64 => "i64",
@@ -91,6 +95,7 @@ impl Scalar {
                     refinements,
                 } if args.is_empty() && refinements.is_empty() => {
                     return match name.pretty() {
+                        "Unit" => Ok(Self::Unit),
                         "Bool" => Ok(Self::Bool),
                         "Int" => Ok(Self::I32),
                         "Long" => Ok(Self::I64),
@@ -145,7 +150,14 @@ impl Signature {
                     if args.len() >= MAX_ARGS {
                         return Err("LLVM CPU scalar argument limit".into());
                     }
-                    args.push(Scalar::of(var_type)?);
+                    let arg = Scalar::of(var_type)?;
+                    // Source CPU maps LLVMVoid only to a return ABI:
+                    // a public Unit parameter fails ctypes binding.
+                    // Do not widen accepted source entry signatures.
+                    if arg == Scalar::Unit {
+                        return Err("LLVM CPU Unit parameter ABI is not implemented".into());
+                    }
+                    args.push(arg);
                     ty = result;
                 }
                 _ => {
@@ -422,6 +434,7 @@ impl<'a> Emitter<'a> {
     fn literal(&mut self, l: &CoreValue, ty: &Type) -> Result<Value, String> {
         let ty = Scalar::of(ty)?;
         let text = match (l, ty) {
+            (CoreValue::Unit, Scalar::Unit) => "0".into(),
             (CoreValue::Bool(b), Scalar::Bool) => u8::from(*b).to_string(),
             (CoreValue::Int(n), Scalar::I32 | Scalar::I64) => {
                 bits(&n.0, ty.int_width().unwrap()).to_string()
@@ -1167,7 +1180,7 @@ fn trampoline(index: usize, target: usize, sig: &Signature) -> String {
             }
             Scalar::Ptr => unreachable!("not a source ABI type"),
             Scalar::I64 => format!("%raw{i}"),
-            Scalar::Bool | Scalar::I32 => {
+            Scalar::Unit | Scalar::Bool | Scalar::I32 => {
                 out.push_str(&format!("  %a{i} = trunc i64 %raw{i} to {}\n", t.ir()));
                 format!("%a{i}")
             }
@@ -1200,7 +1213,7 @@ fn trampoline(index: usize, target: usize, sig: &Signature) -> String {
         }
         Scalar::Ptr => unreachable!("not a source ABI type"),
         Scalar::I64 => "%r",
-        Scalar::I32 | Scalar::Bool => {
+        Scalar::Unit | Scalar::I32 | Scalar::Bool => {
             out.push_str(&format!("  %bits = zext {} %r to i64\n", sig.result.ir()));
             "%bits"
         }
@@ -1478,6 +1491,16 @@ impl CpuProgram {
         }
         for step in steps {
             let (output, result) = match step {
+                Step::Constant { output, value } => {
+                    let result = match value {
+                        CoreValue::Unit => RuntimeValue::Unit,
+                        CoreValue::Bool(b) => RuntimeValue::Bool(*b),
+                        CoreValue::Int(n) => RuntimeValue::Int(n.0.clone()),
+                        CoreValue::Float(f) => RuntimeValue::Float(f64::from_bits(*f)),
+                        _ => return Err(RuntimeError::TypeError),
+                    };
+                    (*output, Rc::new(result))
+                }
                 Step::Launch {
                     entry,
                     inputs,
@@ -1627,6 +1650,8 @@ impl CpuProgram {
                 Scalar::ArrayI32 | Scalar::ArrayF32 | Scalar::NDArray(..) | Scalar::Ptr => {
                     return Err(RuntimeError::TypeError);
                 }
+                Scalar::Unit if result == 0 => RuntimeValue::Unit,
+                Scalar::Unit => return Err(RuntimeError::TypeError),
                 Scalar::Bool => RuntimeValue::Bool(result & 1 != 0),
                 Scalar::I32 => RuntimeValue::Int(BigInt::from(result as u32 as i32)),
                 Scalar::I64 => RuntimeValue::Int(BigInt::from(result as i64)),
@@ -1647,6 +1672,8 @@ impl CpuProgram {
 
 fn slot(v: &RuntimeValue, t: Scalar) -> Result<u64, RuntimeError> {
     match t {
+        Scalar::Unit if matches!(v, RuntimeValue::Unit) => Ok(0),
+        Scalar::Unit => Err(RuntimeError::TypeError),
         Scalar::ArrayI32 | Scalar::ArrayF32 | Scalar::NDArray(..) | Scalar::Ptr => {
             Err(RuntimeError::TypeError)
         }
@@ -1721,6 +1748,31 @@ mod tests {
             facts: vec![],
             result_fact: None,
         }
+    }
+
+    #[test]
+    fn unit_is_a_result_abi_not_a_public_argument() {
+        let function = |arg, result| {
+            Type::new(
+                TypeNode::Abstraction {
+                    var_name: Name::new("x", 1),
+                    var_type: Type::builtin(arg),
+                    result: Type::builtin(result),
+                    multiplicity: Multiplicity::Omega,
+                },
+                default_location(),
+            )
+        };
+        assert_eq!(
+            Signature::of(&function("Int", "Unit")).unwrap().result,
+            Scalar::Unit
+        );
+        assert!(
+            Signature::of(&function("Unit", "Int"))
+                .unwrap_err()
+                .contains("Unit parameter ABI")
+        );
+        assert!(Signature::of(&function("Unit", "Unit")).is_err());
     }
 
     #[test]

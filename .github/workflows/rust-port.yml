@@ -24,9 +24,12 @@ permissions:
 jobs:
   native-and-differential:
     runs-on: ubuntu-24.04
-    # Expanded parity corpus plus standalone smokes exceeded the old job
-    # budget. Keep every comparison and per-request timeout unchanged.
-    timeout-minutes: 60
+    # The expanded parity corpus and standalone smokes need headroom:
+    # checkpoint 58 completed every standalone check but the final
+    # aggregate step was cancelled under the 60-minute job envelope.
+    # This is an outer job cap only; keep every comparison and each
+    # individual request/transport timeout unchanged.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4

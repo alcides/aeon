@@ -80,6 +80,7 @@ def corpus():
     yield from computed_helper_corpus()
     yield from local_helper_corpus()
     yield from shared_scalar_corpus()
+    yield from scalar_result_corpus()
 
 
 def row_corpus():
@@ -622,4 +623,76 @@ def shared_scalar_corpus():
             pre
             + f"@llvm\ndef run(1 a:{typ})(bias:Float):{typ}:=let seed:=bias + 1.0 in NDArray.map a (fun x => x + (seed - 16777216.0)); "
             + f"def main(u:Int):(Array Float):=to_array (run (full1 {n} 1.0) 16777216.0);"
+        )
+
+
+def scalar_result_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for dims in [(4,), (0,), (2, 3), (2, 0), (2, 1, 3)]:
+        rank = len(dims)
+        ty = f"(NDArray Int Rank{rank})"
+        create = f"(full{rank} {' '.join(map(str, dims))} 7)"
+        for ret, body in [
+            ("Int", "NDArray.reduce (NDArray.map a (fun x => x+bias)) (fun acc => fun x => acc-x) (bias+1)"),
+            (
+                "Int",
+                "let 1 b:=NDArray.map a (fun x => x+bias) in let n:=NDArray.reduce b (fun acc => fun x => acc+x) 0 in let _:=discard b in n",
+            ),
+            (
+                "Int",
+                "let 1 b:=NDArray.filter a (fun x => x>bias) in let n:=NDArray.reduce b (fun acc => fun x => acc-x) 100 in let _:=discard b in n+bias",
+            ),
+            ("Int", "NDArray.reduce (NDArray.scan a (fun acc => fun x => acc+x) bias) (fun acc => fun x => acc-x) 100"),
+            ("Int", "let n:=NDArray.reduce a (fun acc => fun x => acc+x) bias in let _:=discard a in n"),
+            ("Unit", "let 1 b:=NDArray.map a (fun x => x+bias) in discard b"),
+            (
+                "Int",
+                "let 1 b:=NDArray.map a (fun x => x+bias) in let n:=NDArray.reduce b (fun acc => fun x => acc+x) 0 in let m:=NDArray.reduce b (fun acc => fun x => acc-x) 100 in let _:=discard b in n+m",
+            ),
+            ("Int", "let 1 b:=NDArray.map a (fun x => x+bias) in let _:=discard b in 42"),
+        ]:
+            yield request(
+                pre + f"@llvm\ndef run(1 a:{ty})(bias:Int):{ret}:={body}; " + f"def main(u:Int):{ret}:=run {create} 3;"
+            )
+    one = "(NDArray Int Rank1)"
+    for gate in ["true", "false"]:
+        for ret, body in [
+            (
+                "Int",
+                "if gate then NDArray.reduce (NDArray.map a (fun x => x+bias)) (fun acc => fun x => acc+x) bias else NDArray.reduce (NDArray.map a (fun x => x-bias)) (fun acc => fun x => acc-x) bias",
+            ),
+            ("Unit", "if gate then discard (NDArray.map a (fun x => x+bias)) else discard a"),
+        ]:
+            yield request(
+                pre
+                + f"@llvm\ndef run(1 a:{one})(bias:Int)(gate:Bool):{ret}:={body}; "
+                + f"def main(u:Int):{ret}:=run (from_array #[1,2,3,4]) 7 {gate};"
+            )
+    for typ, create, seed, mapper, combiner in [
+        ("Float", "0.25", "0.5", "fun x => x + 0.125", "fun acc => fun x => acc - x"),
+        ("Bool", "true", "false", "fun x => !x", "fun acc => fun x => acc||x"),
+    ]:
+        for dims in [(4,), (0,), (2, 3)]:
+            rank = len(dims)
+            ty = f"(NDArray {typ} Rank{rank})"
+            yield request(
+                pre
+                + f"@llvm\ndef run(1 a:{ty}):{typ}:=NDArray.reduce (NDArray.map a ({mapper})) ({combiner}) {seed}; "
+                + f"def main(u:Int):{typ}:=run (full{rank} {' '.join(map(str, dims))} {create});"
+            )
+    for ret, body in [
+        ("Int", "let n:Int:=NDArray.reduce a (fun acc => fun x => acc+x) bias in let _:=discard a in n"),
+        ("Int", "NDArray.reduce (NDArray.map a (fun x => x)) (fun acc => fun x => acc/2) (bias+1)"),
+        ("Int", "let _:=discard (NDArray.map a (fun x => x)) in 2147483648"),
+        ("Float", "let _:=discard (NDArray.map a (fun x => x)) in 0.1"),
+        (
+            "Int",
+            "NDArray.reduce (NDArray.filter (NDArray.map a (fun x => x+bias)) (fun x => x>9)) (fun acc => fun x => acc+x) 0",
+        ),
+        ("Unit", "discard a"),
+    ]:
+        yield request(
+            pre
+            + f"@llvm\ndef run(1 a:{one})(bias:Int):{ret}:={body}; "
+            + f"def main(u:Int):{ret}:=run (from_array #[1,2,3,4]) 2147483647;"
         )

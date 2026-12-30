@@ -50,7 +50,7 @@ pub(super) fn nd_type(args: &[Type]) -> Result<Scalar, String> {
     Ok(Scalar::NDArray(element, rank))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Op {
     Get(u8, bool),
     Set(u8),
@@ -63,6 +63,7 @@ pub(super) enum Op {
     Scan(bool),
     ReduceAxis,
     Reduce,
+    Discard,
     Filter,
     Reshape(u8),
 }
@@ -101,6 +102,7 @@ pub(super) fn pattern(name: &str) -> Option<(Op, &'static str, &'static [&'stati
             "arr.set(depth, row, col, value)",
             &["arr", "depth", "row", "col", "value"],
         ),
+        "NDArray_discard" => (Op::Discard, "arr.discard()", &["arr"]),
         "NDArray_count" => (Op::Count, "arr.elements", &["arr"]),
         "NDArray_dimension" => (Op::Dimension, "arr.dimension(axis)", &["arr", "axis"]),
         "NDArray_reduce" => (
@@ -1410,6 +1412,15 @@ impl Emitter<'_> {
             return Err("LLVM NDArray concrete argument required".into());
         };
         let rest = &args[1..];
+        // Source discard lowers to a void no-op after evaluating the
+        // array operand. The host still stages and publishes the
+        // descriptor as for other borrowed machine inputs.
+        if op == Op::Discard {
+            if !rest.is_empty() {
+                return Err("LLVM NDArray discard arity mismatch".into());
+            }
+            return Ok(Value::new(Scalar::Unit, "0"));
+        }
         let (expected, result) = match op {
             Op::Get(r, _) if r == rank => (usize::from(rank), element.scalar()),
             Op::Set(r) if r == rank => (usize::from(rank) + 1, a.logical),
@@ -1459,6 +1470,7 @@ impl Emitter<'_> {
             Op::Map | Op::ZipWith | Op::Scan(_) | Op::ReduceAxis => {
                 return Err("LLVM NDArray collective requires a selected ArrayPlan stage".into());
             }
+            Op::Discard => unreachable!("discard handled before descriptor access"),
             Op::Count => {
                 let count = self.nd_count(&a, rank);
                 self.cast(count, Scalar::I32)?

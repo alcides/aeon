@@ -15,6 +15,11 @@ pub(super) enum Condition {
 
 #[derive(Clone, Debug)]
 pub(super) enum Step {
+    // Host plan results can be literals without an artificial launch.
+    Constant {
+        output: usize,
+        value: CoreValue,
+    },
     Launch {
         entry: usize,
         inputs: Vec<usize>,
@@ -32,6 +37,7 @@ pub(super) enum Step {
 impl Step {
     fn resolve_entries(&mut self, entries: &[usize]) -> Option<()> {
         match self {
+            Self::Constant { .. } => (),
             Self::Launch { entry, .. } => *entry = *entries.get(*entry)?,
             Self::Branch { yes, no, .. } => {
                 for step in yes.iter_mut().chain(no) {
@@ -110,7 +116,8 @@ fn application<'a>(
                 let (arity, evidence) = match op {
                     Op::Map | Op::Filter => (2, 1),
                     Op::ZipWith => (3, 2),
-                    Op::Scan(_) => (3, 1),
+                    Op::Scan(_) | Op::Reduce => (3, 1),
+                    Op::Discard => (1, 0),
                     Op::ReduceAxis => (4, 1),
                     _ => return None,
                 };
@@ -142,6 +149,10 @@ fn scalar(t: Scalar) -> bool {
         t,
         Scalar::Bool | Scalar::I32 | Scalar::I64 | Scalar::F32 | Scalar::F64
     )
+}
+
+fn value_scalar(t: Scalar) -> bool {
+    scalar(t) || t == Scalar::Unit
 }
 
 /// Pure scalar operands may be substituted into the callee body.
@@ -285,7 +296,7 @@ fn used(
             mutual_group_id,
             companions,
             ..
-        } if Scalar::of(var_type).is_ok_and(scalar)
+        } if Scalar::of(var_type).is_ok_and(value_scalar)
             && matches!(multiplicity, Multiplicity::One | Multiplicity::Omega)
             && mutual_group_id.is_none()
             && companions.is_empty() =>
@@ -322,7 +333,7 @@ fn contains_collective(
     if depth > MAX_DEPTH {
         return None;
     }
-    if application(t, ops).is_some() {
+    if application(t, ops).is_some_and(|a| a.op != Op::Discard) {
         return Some(true);
     }
     let children = match &*peel(t).ok()?.node {
@@ -338,7 +349,7 @@ fn contains_collective(
             mutual_group_id,
             companions,
             ..
-        } if Scalar::of(var_type).is_ok_and(scalar)
+        } if Scalar::of(var_type).is_ok_and(value_scalar)
             && matches!(multiplicity, Multiplicity::One | Multiplicity::Omega)
             && mutual_group_id.is_none()
             && companions.is_empty() =>
@@ -419,7 +430,7 @@ fn instantiate(
             companions,
             decreasing_by,
         } if binder(var_name)
-            && Scalar::of(var_type).is_ok_and(scalar)
+            && Scalar::of(var_type).is_ok_and(value_scalar)
             && matches!(multiplicity, Multiplicity::One | Multiplicity::Omega)
             && mutual_group_id.is_none()
             && companions.is_empty()
@@ -457,10 +468,116 @@ fn instantiate(
     Some(Term::new(node, t.loc.clone()))
 }
 
-/// A normalized expression tree contains only arrays and exact checked
-/// collective applications; other operands retain their original scalar
-/// terms. Each substituted array binding is consumed once. Unlike eager
-/// let scheduling, constructing the tree does not execute any stage.
+/// The source keeps an owned array let when its value is borrowed
+/// more than once. Start with the narrow, observable straight-line
+/// pattern: one or more exact reduce borrows followed by one discard.
+/// No other use, branch, callback capture, shadow, or second consume
+/// is admissible. Single-use aliases follow the existing substitution.
+fn borrow_then_discard(
+    term: &Term,
+    name: &Name,
+    ops: &HashMap<Name, arrays::ArrayOp>,
+    budget: &mut usize,
+) -> Option<bool> {
+    struct Uses {
+        borrows: usize,
+        discarded: bool,
+    }
+    fn visit(
+        t: &Term,
+        name: &Name,
+        ops: &HashMap<Name, arrays::ArrayOp>,
+        budget: &mut usize,
+        uses: &mut Uses,
+        depth: usize,
+    ) -> Option<()> {
+        *budget = budget.checked_sub(1)?;
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        if let Some(a) = application(t, ops) {
+            if matches!(&*peel(a.args[0]).ok()?.node, TermNode::Var { name: n } if n == name) {
+                if uses.discarded {
+                    return None;
+                }
+                match a.op {
+                    Op::Reduce => uses.borrows += 1,
+                    Op::Discard => uses.discarded = true,
+                    _ => return None,
+                }
+            } else {
+                visit(a.args[0], name, ops, budget, uses, depth + 1)?;
+            }
+            for arg in &a.args[1..] {
+                visit(arg, name, ops, budget, uses, depth + 1)?;
+            }
+            return Some(());
+        }
+        let mut go = |child, uses: &mut Uses| visit(child, name, ops, budget, uses, depth + 1);
+        match &*peel(t).ok()?.node {
+            TermNode::Var { name: n } if n == name => return None,
+            TermNode::Var { .. } | TermNode::Literal { .. } => (),
+            TermNode::Application { fun, arg } => {
+                go(fun, uses)?;
+                go(arg, uses)?;
+            }
+            TermNode::Let {
+                var_name,
+                var_value,
+                body,
+                ..
+            }
+            | TermNode::Rec {
+                var_name,
+                var_value,
+                body,
+                ..
+            } => {
+                if var_name == name {
+                    return None;
+                }
+                go(var_value, uses)?;
+                go(body, uses)?;
+            }
+            TermNode::Abstraction { var_name, body } => {
+                if var_name == name {
+                    return None;
+                }
+                let before = (uses.borrows, uses.discarded);
+                go(body, uses)?;
+                if before != (uses.borrows, uses.discarded) {
+                    return None;
+                }
+            }
+            TermNode::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                let before = (uses.borrows, uses.discarded);
+                go(cond, uses)?;
+                go(then, uses)?;
+                go(otherwise, uses)?;
+                if before != (uses.borrows, uses.discarded) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut uses = Uses {
+        borrows: 0,
+        discarded: false,
+    };
+    let valid = visit(term, name, ops, budget, &mut uses, 0).is_some();
+    Some(valid && uses.borrows > 0 && uses.discarded)
+}
+
+/// A normalized expression tree contains exact checked collectives,
+/// pure scalar/Unit results and retained lexical bindings. Single-use
+/// owned array aliases are substituted; characterized shared borrows
+/// remain explicit. Constructing the tree executes no stage.
 struct ArrayExpr {
     term: Term,
     ty: Scalar,
@@ -471,7 +588,7 @@ struct Normalizer<'a> {
     params: &'a HashMap<Name, Ref>,
     definitions: &'a [Definition],
     locals: HashMap<Name, Definition>,
-    scalar_locals: HashMap<Name, Ref>,
+    value_locals: HashMap<Name, Ref>,
     stack: Vec<Name>,
     inlined: bool,
     aliases: HashMap<Name, Option<ArrayExpr>>,
@@ -485,6 +602,12 @@ impl Normalizer<'_> {
         self.aliases
             .keys()
             .chain(self.locals.keys())
+            .chain(
+                self.value_locals
+                    .iter()
+                    .filter(|(_, r)| matches!(r.ty, Scalar::NDArray(..)))
+                    .map(|(name, _)| name),
+            )
             .map(|name| {
                 (
                     name.clone(),
@@ -503,7 +626,7 @@ impl Normalizer<'_> {
         // scalar stage slots once, at the retained lexical binding.
         let mut scope = self.params.clone();
         scope.extend(
-            self.scalar_locals
+            self.value_locals
                 .iter()
                 .map(|(n, r)| (n.clone(), r.clone())),
         );
@@ -517,26 +640,30 @@ impl Normalizer<'_> {
     /// The source planner keeps shared scalar lets until host lowering.
     /// Never substitute a computed RHS directly into a callback: a
     /// separate typed scalar stage must return its declared width once.
-    fn scalar_binding(&mut self, original: &Term, ty: Scalar, depth: usize) -> Option<ArrayExpr> {
-        let (name, value, body, multiplicity) = match &*peel(original).ok()?.node {
+    fn retained_binding(
+        &mut self,
+        original: &Term,
+        value: ArrayExpr,
+        depth: usize,
+    ) -> Option<ArrayExpr> {
+        let (name, body, multiplicity) = match &*peel(original).ok()?.node {
             TermNode::Let {
                 var_name,
-                var_value,
-                body,
-                multiplicity,
-            }
-            | TermNode::Rec {
-                var_name,
-                var_value,
                 body,
                 multiplicity,
                 ..
-            } => (var_name, var_value, body, *multiplicity),
+            }
+            | TermNode::Rec {
+                var_name,
+                body,
+                multiplicity,
+                ..
+            } => (var_name, body, *multiplicity),
             _ => return None,
         };
         if !matches!(multiplicity, Multiplicity::One | Multiplicity::Omega)
             || self.params.contains_key(name)
-            || self.scalar_locals.contains_key(name)
+            || self.value_locals.contains_key(name)
             || self.aliases.contains_key(name)
             || self.locals.contains_key(name)
             || self.ops.contains_key(name)
@@ -545,8 +672,8 @@ impl Normalizer<'_> {
         {
             return None;
         }
-        let value = self.scalar_term(value)?;
-        self.scalar_locals.insert(
+        let ty = value.ty;
+        self.value_locals.insert(
             name.clone(),
             Ref {
                 name: name.clone(),
@@ -555,7 +682,7 @@ impl Normalizer<'_> {
             },
         );
         let result = self.normalize(body, depth + 1);
-        self.scalar_locals.remove(name)?;
+        self.value_locals.remove(name)?;
         let result = result?;
         self.inlined = true; // also permits a zero-launch literal/slot binding
         Some(ArrayExpr {
@@ -563,7 +690,7 @@ impl Normalizer<'_> {
             term: Term::new(
                 TermNode::Let {
                     var_name: name.clone(),
-                    var_value: value,
+                    var_value: value.term,
                     body: result.term,
                     multiplicity,
                 },
@@ -589,7 +716,7 @@ impl Normalizer<'_> {
     /// a machine-call ABI or interpreting closures at run time.
     fn local_definition(&mut self, name: &Name, ty: &Type, value: &Term) -> Option<Definition> {
         if self.params.contains_key(name)
-            || self.scalar_locals.contains_key(name)
+            || self.value_locals.contains_key(name)
             || self.aliases.contains_key(name)
             || self.locals.contains_key(name)
             || self.definitions.iter().any(|d| d.name == *name)
@@ -620,7 +747,7 @@ impl Normalizer<'_> {
                 || var_name == name
                 || params.contains(var_name)
                 || self.params.contains_key(var_name)
-                || self.scalar_locals.contains_key(var_name)
+                || self.value_locals.contains_key(var_name)
                 || self.aliases.contains_key(var_name)
                 || self.locals.contains_key(var_name)
                 || self.ops.contains_key(var_name)
@@ -694,7 +821,7 @@ impl Normalizer<'_> {
             .clone();
         if self.stack.contains(name)
             || self.params.contains_key(name)
-            || self.scalar_locals.contains_key(name)
+            || self.value_locals.contains_key(name)
             || self.aliases.contains_key(name)
             || !matches!(d.sig.result, Scalar::NDArray(..))
             || d.params.len() != args.len()
@@ -769,16 +896,36 @@ impl Normalizer<'_> {
         if depth > MAX_DEPTH {
             return None;
         }
+        if let Some(ty) = self.scalar_type(t) {
+            return Some(ArrayExpr {
+                term: self.scalar_term(t)?,
+                ty,
+            });
+        }
         match &*peel(t).ok()?.node {
+            TermNode::Literal {
+                literal: CoreValue::Unit,
+                ty,
+            } if Scalar::of(ty).ok()? == Scalar::Unit => {
+                return Some(ArrayExpr {
+                    term: t.clone(),
+                    ty: Scalar::Unit,
+                });
+            }
             TermNode::Var { name } => {
                 if let Some(alias) = self.aliases.get_mut(name) {
                     return alias.take();
                 }
-                let param = self.params.get(name)?;
-                return matches!(param.ty, Scalar::NDArray(..)).then(|| ArrayExpr {
-                    term: param.term(t),
-                    ty: param.ty,
-                });
+                let param = self
+                    .value_locals
+                    .get(name)
+                    .or_else(|| self.params.get(name))?;
+                return (matches!(param.ty, Scalar::NDArray(..)) || param.ty == Scalar::Unit).then(
+                    || ArrayExpr {
+                        term: param.term(t),
+                        ty: param.ty,
+                    },
+                );
             }
             TermNode::If {
                 cond,
@@ -788,7 +935,12 @@ impl Normalizer<'_> {
                 // Source counts occurrences across both arms. Never
                 // substitute a shared outer array binding into a branch
                 // before its evaluation order has been characterized.
-                if !self.aliases.is_empty() {
+                if !self.aliases.is_empty()
+                    || self
+                        .value_locals
+                        .values()
+                        .any(|r| matches!(r.ty, Scalar::NDArray(..)))
+                {
                     return None;
                 }
                 let cond = self.scalar_term(cond)?;
@@ -826,12 +978,13 @@ impl Normalizer<'_> {
                     return None;
                 }
                 if let Ok(ty) = Scalar::of(var_type)
-                    && scalar(ty)
+                    && value_scalar(ty)
                 {
-                    if self.scalar_type(var_value)? != ty {
+                    let value = self.normalize(var_value, depth + 1)?;
+                    if value.ty != ty {
                         return None;
                     }
-                    return self.scalar_binding(t, ty, depth);
+                    return self.retained_binding(t, value, depth);
                 }
                 let definition = self.local_definition(var_name, var_type, var_value)?;
                 self.locals.insert(var_name.clone(), definition);
@@ -849,18 +1002,22 @@ impl Normalizer<'_> {
                 body,
                 multiplicity,
             } => {
-                if let Some(ty) = self.scalar_type(var_value) {
-                    return self.scalar_binding(t, ty, depth);
+                let value = self.normalize(var_value, depth + 1)?;
+                if value_scalar(value.ty) {
+                    return self.retained_binding(t, value, depth);
                 }
-                if *multiplicity != Multiplicity::One
+                if !matches!(value.ty, Scalar::NDArray(..))
+                    || *multiplicity != Multiplicity::One
                     || self.params.contains_key(var_name)
-                    || self.scalar_locals.contains_key(var_name)
+                    || self.value_locals.contains_key(var_name)
                     || self.aliases.contains_key(var_name)
                     || self.locals.contains_key(var_name)
                 {
                     return None;
                 }
-                let value = self.normalize(var_value, depth + 1)?;
+                if borrow_then_discard(body, var_name, self.ops, &mut self.budget)? {
+                    return self.retained_binding(t, value, depth);
+                }
                 self.aliases.insert(var_name.clone(), Some(value));
                 let result = self.normalize(body, depth + 1);
                 // Unused or multiply used aliases are not eliminated.
@@ -911,18 +1068,21 @@ impl Normalizer<'_> {
         } else {
             1
         };
-        if !matches!(
-            &*peel(&args[callback]).ok()?.node,
-            TermNode::Abstraction { .. }
-        ) {
+        if a.op != Op::Discard
+            && !matches!(
+                &*peel(args.get(callback)?).ok()?.node,
+                TermNode::Abstraction { .. }
+            )
+        {
             return None;
         }
-        if matches!(a.op, Op::Filter) {
-            result = Scalar::NDArray(element, 1);
-        }
-        if !matches!(result, Scalar::NDArray(_, r) if r == rank || matches!(a.op, Op::Filter)) {
-            return None;
-        }
+        result = match a.op {
+            Op::Reduce => element.scalar(),
+            Op::Discard => Scalar::Unit,
+            Op::Filter => Scalar::NDArray(element, 1),
+            _ if matches!(result, Scalar::NDArray(_, r) if r == rank) => result,
+            _ => return None,
+        };
         // Preserve the checked type applications. Runtime copy evidence
         // is erased only after identifying the exact linked operation.
         let head = a.types.iter().fold(
@@ -973,7 +1133,8 @@ impl Builder<'_> {
             &mut self.budget,
             0,
         )?;
-        if refs.len() > MAX_ARGS || (producer.is_none() && refs.iter().any(|r| !scalar(r.ty))) {
+        if refs.len() > MAX_ARGS || (producer.is_none() && refs.iter().any(|r| !value_scalar(r.ty)))
+        {
             return None;
         }
         let n = self.stages.len();
@@ -994,6 +1155,22 @@ impl Builder<'_> {
         if let Some(op) = producer {
             let valid = if matches!(op, Op::Filter) {
                 arrays::FilterEntry::select(&definition, self.ops).is_some()
+            } else if matches!(op, Op::Reduce | Op::Discard) {
+                // Direct borrowed reduction / discard stage, not a
+                // destination-producing collective. Exactly one
+                // descriptor, and a concrete scalar or Unit result.
+                definition
+                    .sig
+                    .args
+                    .iter()
+                    .filter(|t| matches!(t, Scalar::NDArray(..)))
+                    .count()
+                    == 1
+                    && (if op == Op::Discard {
+                        result == Scalar::Unit
+                    } else {
+                        scalar(result)
+                    })
             } else {
                 ndarrays::PlanEntry::select(&definition, self.ops).is_some()
             };
@@ -1042,24 +1219,66 @@ impl Builder<'_> {
         if depth > MAX_DEPTH {
             return None;
         }
+        if !matches!(
+            &*peel(t).ok()?.node,
+            TermNode::Var { .. } | TermNode::Literal { .. }
+        ) && let Some(ty) = scalar_actual_type(t, &self.scope, &mut self.budget, 0)
+        {
+            return self.allocate(t.clone(), ty, None);
+        }
         match &*peel(t).ok()?.node {
             TermNode::Var { name } => return self.scope.get(name).cloned(),
+            TermNode::Literal { literal, ty } => {
+                let ty = Scalar::of(ty).ok()?;
+                if !matches!(
+                    (literal, ty),
+                    (CoreValue::Unit, Scalar::Unit)
+                        | (CoreValue::Bool(_), Scalar::Bool)
+                        | (CoreValue::Int(_), Scalar::I32 | Scalar::I64)
+                        | (CoreValue::Float(_), Scalar::F32 | Scalar::F64)
+                ) {
+                    return None;
+                }
+                let reference = Ref {
+                    name: Name::new(
+                        &format!(
+                            "$aeon_const_{}_{slot}",
+                            self.public_index,
+                            slot = self.slots
+                        ),
+                        -2,
+                    ),
+                    slot: self.slots,
+                    ty,
+                };
+                self.slots += 1;
+                self.steps.push(Step::Constant {
+                    output: reference.slot,
+                    value: literal.clone(),
+                });
+                self.scope.insert(reference.name.clone(), reference.clone());
+                return Some(reference);
+            }
             TermNode::Let {
                 var_name,
                 var_value,
                 body,
                 ..
             } => {
-                // All remaining lets here are normalized scalar lets.
-                // Lower RHS first (including when unused); computed RHS
-                // gets a real scalar return boundary, literal/slot none.
-                // Substitute the resolved scalar, not the old expression,
-                // to retain sharing and the source launch/width semantics.
+                // Retained lexical bindings (shared scalar, Unit, or a
+                // checked borrow-then-discard array) run RHS first.
+                // Substitute the resolved value, not the old expression,
+                // retaining sharing, ownership and return-width boundaries.
                 if self.scope.contains_key(var_name) || scalar_primitive(var_name) {
                     return None;
                 }
-                let ty = scalar_actual_type(var_value, &self.scope, &mut self.budget, 0)?;
-                let value = self.scalar_operand(var_value, ty)?;
+                let value = if let Some(ty) =
+                    scalar_actual_type(var_value, &self.scope, &mut self.budget, 0)
+                {
+                    self.scalar_operand(var_value, ty)?
+                } else {
+                    self.lower(var_value, depth + 1)?.term(var_value)
+                };
                 let body = instantiate(
                     body,
                     &HashMap::from([(var_name.clone(), value)]),
@@ -1113,7 +1332,7 @@ impl Builder<'_> {
         // source machine path. Require a collective in at least one arm.
         if self.stages.len() == before
             || yes_result.ty != no_result.ty
-            || !matches!(yes_result.ty, Scalar::NDArray(..))
+            || !(matches!(yes_result.ty, Scalar::NDArray(..)) || value_scalar(yes_result.ty))
         {
             return None;
         }
@@ -1190,20 +1409,37 @@ impl Builder<'_> {
         } else {
             1
         };
-        let callback = a.args[callback_index];
-        if !matches!(&*peel(callback).ok()?.node, TermNode::Abstraction { .. }) {
-            return None;
+        if a.op != Op::Discard {
+            let callback = *a.args.get(callback_index)?;
+            if !matches!(&*peel(callback).ok()?.node, TermNode::Abstraction { .. }) {
+                return None;
+            }
+            if a.op == Op::Reduce {
+                let mut captures = vec![];
+                used(
+                    callback,
+                    &self.scope,
+                    &mut vec![],
+                    &mut captures,
+                    &mut self.budget,
+                    0,
+                )?;
+                if captures.iter().any(|r| !scalar(r.ty)) {
+                    return None;
+                }
+            }
+            args.push(callback.clone());
         }
-        args.push(callback.clone());
-        if matches!(a.op, Op::Scan(_) | Op::ReduceAxis) {
+        if matches!(a.op, Op::Scan(_) | Op::ReduceAxis | Op::Reduce) {
             args.push(self.scalar_operand(a.args[a.args.len() - 1], element.scalar())?);
         }
-        if matches!(a.op, Op::Filter) {
-            result = Scalar::NDArray(element, 1);
-        }
-        if !matches!(result, Scalar::NDArray(_, r) if r == rank || matches!(a.op, Op::Filter)) {
-            return None;
-        }
+        result = match a.op {
+            Op::Reduce => element.scalar(),
+            Op::Discard => Scalar::Unit,
+            Op::Filter => Scalar::NDArray(element, 1),
+            _ if matches!(result, Scalar::NDArray(_, r) if r == rank) => result,
+            _ => return None,
+        };
         let body = args.into_iter().fold(
             Term::new(
                 TermNode::Var {
@@ -1235,7 +1471,10 @@ pub(super) fn expand(
         private: HashSet::new(),
     };
     for (index, d) in defs.iter().enumerate() {
-        if !matches!(d.sig.result, Scalar::NDArray(..))
+        let mut budget = MAX_NODES;
+        if (!matches!(d.sig.result, Scalar::NDArray(..))
+            && (!value_scalar(d.sig.result)
+                || contains_collective(&d.body, ops, &mut budget, 0) != Some(true)))
             || ndarrays::PlanEntry::select(d, ops).is_some()
             || arrays::FilterEntry::select(d, ops).is_some()
         {
@@ -1271,7 +1510,7 @@ pub(super) fn expand(
             params: &builder.scope,
             definitions: defs,
             locals: HashMap::new(),
-            scalar_locals: HashMap::new(),
+            value_locals: HashMap::new(),
             stack: vec![d.name.clone()],
             inlined: false,
             aliases: HashMap::new(),
@@ -1396,6 +1635,242 @@ mod tests {
             facts: vec![],
             result_fact: None,
         }
+    }
+
+    #[test]
+    fn scalar_reduction_and_discard_preserve_launches_and_owner_publication() {
+        let map = Name::new("NDArray_map", 1);
+        let filter = Name::new("NDArray_filter", 2);
+        let reduce = Name::new("NDArray_reduce", 3);
+        let discard = Name::new("NDArray_discard", 4);
+        let a = Name::new("a", 5);
+        let b = Name::new("b", 6);
+        let x = Name::new("x", 7);
+        let acc = Name::new("acc", 8);
+        let n = Name::new("n", 9);
+        let unused = Name::new("ignored", 10);
+        let bias = Name::new("bias", 11);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let ops = HashMap::from([
+            (map.clone(), arrays::ArrayOp::ND(Op::Map)),
+            (filter.clone(), arrays::ArrayOp::ND(Op::Filter)),
+            (reduce.clone(), arrays::ArrayOp::ND(Op::Reduce)),
+            (discard.clone(), arrays::ArrayOp::ND(Op::Discard)),
+        ]);
+        let mapped = operation(
+            &map,
+            &["Int", "Int", "Rank1"],
+            vec![var(&a), lambda(&x, bin("+", var(&x), var(&bias)))],
+        );
+        let reduce_body = |src| {
+            operation(
+                &reduce,
+                &["Int", "Rank1"],
+                vec![
+                    src,
+                    lambda(&acc, lambda(&x, bin("+", var(&acc), var(&x)))),
+                    int(0),
+                ],
+            )
+        };
+        let discard_body = |src| operation(&discard, &["Int", "Rank1"], vec![src]);
+        let binding = |name: &Name, rhs, body, multiplicity| {
+            term(TermNode::Let {
+                var_name: name.clone(),
+                var_value: rhs,
+                body,
+                multiplicity,
+            })
+        };
+        let shared = |src| {
+            binding(
+                &b,
+                src,
+                binding(
+                    &n,
+                    reduce_body(var(&b)),
+                    binding(&unused, discard_body(var(&b)), var(&n), Multiplicity::Omega),
+                    Multiplicity::Omega,
+                ),
+                Multiplicity::One,
+            )
+        };
+        let filtered = operation(
+            &filter,
+            &["Int", "Rank1"],
+            vec![mapped.clone(), lambda(&x, bin(">", var(&x), int(5)))],
+        );
+        let args = vec![(a.clone(), ty), (bias.clone(), Scalar::I32)];
+        let defs = [
+            definition(
+                "shared",
+                12,
+                args.clone(),
+                Scalar::I32,
+                shared(mapped.clone()),
+            ),
+            definition("filtered", 13, args.clone(), Scalar::I32, shared(filtered)),
+            definition(
+                "terminal",
+                14,
+                args.clone(),
+                Scalar::Unit,
+                discard_body(mapped.clone()),
+            ),
+            definition(
+                "literal",
+                15,
+                args.clone(),
+                Scalar::I32,
+                binding(
+                    &unused,
+                    discard_body(mapped.clone()),
+                    int(42),
+                    Multiplicity::Omega,
+                ),
+            ),
+            definition(
+                "nested",
+                16,
+                args.clone(),
+                Scalar::I32,
+                reduce_body(mapped.clone()),
+            ),
+        ];
+        let expanded = expand(&defs, &ops).unwrap();
+        assert_eq!(expanded.schedules[&0].steps.len(), 3);
+        assert_eq!(expanded.schedules[&1].steps.len(), 4);
+        assert_eq!(expanded.schedules[&2].steps.len(), 2);
+        assert!(matches!(
+            &expanded.schedules[&3].steps[..],
+            [
+                Step::Launch { .. },
+                Step::Launch { .. },
+                Step::Constant { .. }
+            ]
+        ));
+        assert_eq!(expanded.schedules[&4].steps.len(), 2);
+        let program = match CpuProgram::compile(&defs, &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("actual scalar reduction schedule: {e}"),
+        };
+        let cases = [
+            (0, 7, Some(38), vec![8, 9, 10, 11], 3, 1),
+            (1, 3, Some(13), vec![6, 7], 4, 3),
+            (2, 3, None, vec![4, 5, 6, 7], 2, 1),
+            (3, 3, Some(42), vec![4, 5, 6, 7], 2, 1),
+            (4, 3, Some(22), vec![4, 5, 6, 7], 2, 1),
+        ];
+        for (i, n, expected, data, launches, version) in cases {
+            let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                [1, 2, 3, 4].into_iter().map(value).collect(),
+            )));
+            let arr = NDArray::from_host(host.clone(), vec![4]).unwrap();
+            let calls = program.calls();
+            let result = program.invoke(i, &[arr.clone(), value(n)]).unwrap();
+            if let Some(expected) = expected {
+                assert!(matches!(&*result, RuntimeValue::Int(n) if *n == BigInt::from(expected)));
+            } else {
+                assert!(matches!(&*result, RuntimeValue::Unit));
+            }
+            assert_eq!(cells(&arr), data);
+            let RuntimeValue::NDArray(array) = &*arr else {
+                panic!()
+            };
+            assert_eq!(array.machine_shape().unwrap(), vec![data.len() as u64]);
+            let RuntimeValue::ManagedArray(h) = &*host else {
+                panic!()
+            };
+            assert_eq!(h.version(), version);
+            assert_eq!(program.calls(), calls + launches);
+        }
+        // Do not turn a raw use-after-discard or duplicated owned map
+        // into a shared lexical array binding.
+        let invalid = definition(
+            "invalid",
+            17,
+            args,
+            Scalar::I32,
+            binding(
+                &b,
+                mapped,
+                binding(
+                    &unused,
+                    discard_body(var(&b)),
+                    reduce_body(var(&b)),
+                    Multiplicity::Omega,
+                ),
+                Multiplicity::One,
+            ),
+        );
+        assert!(expand(&[invalid], &ops).unwrap().schedules.is_empty());
+    }
+
+    #[test]
+    fn scalar_result_invalid_axis_preserves_preceding_machine_stage() {
+        let map = Name::new("NDArray_map", 1);
+        let axis = Name::new("NDArray_reduce_axis", 2);
+        let reduce = Name::new("NDArray_reduce", 3);
+        let a = Name::new("a", 4);
+        let dim = Name::new("dim", 5);
+        let x = Name::new("x", 6);
+        let y = Name::new("y", 7);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 2);
+        let ops = HashMap::from([
+            (map.clone(), arrays::ArrayOp::ND(Op::Map)),
+            (axis.clone(), arrays::ArrayOp::ND(Op::ReduceAxis)),
+            (reduce.clone(), arrays::ArrayOp::ND(Op::Reduce)),
+        ]);
+        let mapped = operation(
+            &map,
+            &["Int", "Int", "Rank2"],
+            vec![var(&a), lambda(&x, bin("+", var(&x), int(3)))],
+        );
+        let combine = lambda(&x, lambda(&y, bin("+", var(&x), var(&y))));
+        let reduced = operation(
+            &axis,
+            &["Int", "Rank2"],
+            vec![mapped, bin("+", var(&dim), int(1)), combine.clone(), int(0)],
+        );
+        let body = operation(&reduce, &["Int", "Rank2"], vec![reduced, combine, int(0)]);
+        let d = definition(
+            "scalar_invalid_axis",
+            8,
+            vec![(a, ty), (dim, Scalar::I32)],
+            Scalar::I32,
+            body,
+        );
+        let program = match CpuProgram::compile(&[d], &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("actual scalar invalid axis schedule: {e}"),
+        };
+        let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+            [1, 2, 3, 4, 5, 6].into_iter().map(value).collect(),
+        )));
+        let arr = NDArray::from_host(host.clone(), vec![2, 3]).unwrap();
+        let calls = program.calls();
+        assert_eq!(
+            program.invoke(0, &[arr.clone(), value(1)]).unwrap_err(),
+            RuntimeError::Index
+        );
+        assert_eq!(program.calls(), calls + 2);
+        assert_eq!(cells(&arr), vec![4, 5, 6, 7, 8, 9]);
+        let RuntimeValue::ManagedArray(host) = &*host else {
+            panic!()
+        };
+        assert_eq!(host.version(), 1);
     }
 
     #[test]

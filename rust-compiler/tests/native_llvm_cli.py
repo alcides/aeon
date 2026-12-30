@@ -350,6 +350,30 @@ def cases():
             "-1073741823\n",
         ),
         (
+            "ndarray-scalar-reduction",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef run(1 a:(NDArray Int Rank1))(bias:Int):Int:="
+            "let 1 b:=NDArray.map a (fun x => x+bias) in "
+            "let n:=NDArray.reduce b (fun acc => fun x => acc+x) 0 in let _:=discard b in n; "
+            "def main(u:Int):Unit:=print (run (from_array #[1,2,3,4]) 7);",
+            "38\n",
+        ),
+        (
+            "ndarray-terminal-unit",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef run(1 a:(NDArray Int Rank1)):Unit:=discard (NDArray.map a (fun x => x+3)); "
+            "def main(u:Int):Unit:=let _:=run (from_array #[1,2,3,4]) in print 42;",
+            "42\n",
+        ),
+        (
+            "ndarray-terminal-literal",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef run(1 a:(NDArray Int Rank1)):Int:="
+            "let _:=discard (NDArray.map a (fun x => x)) in 2147483648; "
+            "def main(u:Int):Unit:=print (run (from_array #[1,2,3,4]));",
+            "2147483648\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",
