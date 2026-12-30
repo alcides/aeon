@@ -82,6 +82,7 @@ def corpus():
     yield from shared_scalar_corpus()
     yield from scalar_result_corpus()
     yield from nested_scalar_corpus()
+    yield from anonymous_helper_corpus()
 
 
 def row_corpus():
@@ -765,4 +766,116 @@ def nested_scalar_corpus():
             pre
             + f"@llvm\ndef run(1 a:(NDArray Bool Rank1))(gate:Bool):{ret}:={body}; "
             + f"def main(u:Int):{ret}:=run (full1 4 true) true;"
+        )
+
+
+def anonymous_helper_corpus():
+    pre = "open Array\nopen NDArray\n"
+    for dims in [(4,), (0,), (2, 3), (2, 0), (2, 1, 3)]:
+        rank = len(dims)
+        typ = f"(NDArray Int Rank{rank})"
+        create = f"(full{rank} {' '.join(map(str, dims))} 7)"
+        af = f"(1 arr:{typ})"
+        mapped = "NDArray.map arr (fun x => x+bias)"
+        fold = f"NDArray.reduce ({mapped}) (fun acc => fun x => acc+x) 0"
+        for ret, body, bias in [
+            (typ, f"((fun arr => {mapped}) : {af} -> {typ}) a", 7),
+            (typ, f"NDArray.map (((fun arr => {mapped}) : {af} -> {typ}) a) (fun x => x*2)", 7),
+            (
+                typ,
+                f"((fun arr => fun n => NDArray.map arr (fun x => x+n/2)) : {af} -> (n:Int) -> {typ}) a (bias+1)",
+                2147483647,
+            ),
+            (
+                typ,
+                f"let seed:=bias+1 in ((fun arr => NDArray.map arr (fun x => x+seed/2)) : {af} -> {typ}) a",
+                2147483647,
+            ),
+            ("Int", f"let helper : {af} -> Int := fun arr => {fold} in helper a", 7),
+            ("Int", f"((fun arr => {fold}) : {af} -> Int) a", 7),
+            ("Int", f"let helper : {af} -> Int := fun arr => {fold} in (helper a)+bias", 7),
+            ("Unit", f"let helper : {af} -> Unit := fun arr => discard ({mapped}) in helper a", 7),
+            ("Unit", f"((fun arr => discard ({mapped})) : {af} -> Unit) a", 7),
+        ]:
+            main = f"run {create} {bias}"
+            rt = ret
+            if ret == typ:
+                main = f"to_array (to_1d ({main}))"
+                rt = "(Array Int)"
+            yield request(pre + f"@llvm\ndef run(1 a:{typ})(bias:Int):{ret}:={body}; def main(u:Int):{rt}:={main};")
+    one = "(NDArray Int Rank1)"
+    for ret, body, helper_body in [
+        ("Int", "helper a bias", "NDArray.reduce (NDArray.map arr (fun x => x+bias)) (fun acc => fun x => acc+x) 0"),
+        (
+            "Int",
+            "(helper a bias)+bias",
+            "NDArray.reduce (NDArray.map arr (fun x => x+bias)) (fun acc => fun x => acc+x) 0",
+        ),
+        (
+            "Bool",
+            "helper a bias>10",
+            "NDArray.reduce (NDArray.map arr (fun x => x+bias)) (fun acc => fun x => acc+x) 0",
+        ),
+        ("Unit", "helper a bias", "discard (NDArray.map arr (fun x => x+bias))"),
+    ]:
+        hret = "Unit" if ret == "Unit" else "Int"
+        yield request(
+            pre
+            + f"@llvm\ndef helper(1 arr:{one})(bias:Int):{hret}:={helper_body}; @llvm\ndef run(1 a:{one})(bias:Int):{ret}:={body}; def main(u:Int):{ret}:=run (from_array #[1,2,3,4]) 7;"
+        )
+    for ret, body in [
+        (
+            "Int",
+            f"let helper : (1 arr:{one}) -> Int := fun arr => NDArray.reduce (NDArray.map arr (fun x => x+bias)) (fun acc => fun x => acc+x) 0 in if helper a>10 then 5 else 3",
+        ),
+        (
+            "Int",
+            f"let n:=bias+1 in ((fun arr => NDArray.reduce (NDArray.map arr (fun x => x+n/2)) (fun acc => fun x => acc+x) 0) : (1 arr:{one}) -> Int) a",
+        ),
+    ]:
+        yield request(
+            pre
+            + f"@llvm\ndef run(1 a:{one})(bias:Int)(gate:Bool):{ret}:={body}; def main(u:Int):{ret}:=run (from_array #[1,2,3,4]) 7 true;"
+        )
+    for typ, mapper, comb, seed, val in [
+        ("Float", "fun x => x + 0.125", "fun acc => fun x => acc+x", "0.5", "0.25"),
+        ("Bool", "fun x => !x", "fun acc => fun x => acc||x", "false", "true"),
+    ]:
+        array = f"(NDArray {typ} Rank1)"
+        for body in [
+            f"((fun arr => NDArray.reduce (NDArray.map arr ({mapper})) ({comb}) {seed}) : (1 arr:{array}) -> {typ}) a",
+            f"let helper : (1 arr:{array}) -> {typ} := fun arr => NDArray.reduce (NDArray.map arr ({mapper})) ({comb}) {seed} in helper a",
+        ]:
+            yield request(
+                pre + f"@llvm\ndef run(1 a:{array}):{typ}:={body}; def main(u:Int):{typ}:=run (full1 4 {val});"
+            )
+    for body, ret in [
+        (
+            f"let helper : (1 arr:{one}) -> Int := fun arr => NDArray.reduce (NDArray.map arr (fun x => x+bias)) (fun acc => fun x => acc+x) 0 in let n:=helper a in n*2",
+            "Int",
+        ),
+        (
+            f"let helper : (1 arr:{one}) -> Unit := fun arr => discard (NDArray.map arr (fun x => x+bias)) in let _:=helper a in 2147483648",
+            "Int",
+        ),
+        (
+            f"let helper : (1 arr:{one}) -> {one} := fun arr => NDArray.map arr (fun x => x+bias) in NDArray.reduce (helper a) (fun acc => fun x => acc+x) 0",
+            "Int",
+        ),
+        (
+            f"let helper : (1 arr:{one}) -> {one} := fun arr => NDArray.map arr (fun x => x+bias) in discard (helper a)",
+            "Unit",
+        ),
+        (
+            f"let helper : (1 arr:{one}) -> Int := fun arr => NDArray.reduce (NDArray.map arr (fun x => x+bias)) (fun acc => fun x => acc+x) 0 in if gate then helper a else helper a",
+            "Int",
+        ),
+        (
+            f"if (((fun arr => NDArray.reduce (NDArray.map arr (fun x => x+bias)) (fun acc => fun x => acc+x) 0) : (1 arr:{one}) -> Int) a)>10 then 5 else 3",
+            "Int",
+        ),
+    ]:
+        yield request(
+            pre
+            + f"@llvm\ndef run(1 a:{one})(bias:Int)(gate:Bool):{ret}:={body}; def main(u:Int):{ret}:=run (from_array #[1,2,3,4]) 7 true;"
         )

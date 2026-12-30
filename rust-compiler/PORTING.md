@@ -4175,3 +4175,68 @@ synthesis and public LSP/CLI.
 - **Next:** typed anonymous collective callees, scalar/Unit helper
   inlining with exact signatures and capture checks; additional
   CPU provider/array forms, GPU, synthesis and LSP/public CLI.
+
+## Checkpoint 61 — concrete anonymous and scalar/Unit collective helpers
+
+- **Source correspondence:** the source CPU lowerer turns a checked
+  annotation on a concrete lambda into its flattened LLVMFunction.
+  `aeon/llvm/array_plan.py::normalize` substitutes actuals into a
+  callable's body before planning and fusing collectives. Native
+  normalization retains the concrete function annotation (not
+  eliminated refinement facts) through lexical substitution, checks
+  the exact full signature, arity, binder identity and allowed scalar
+  captures, and shares the existing simultaneous substitution and
+  array formal occurrence checks for anonymous, lexical named and
+  selected helpers. Extend helper returns to concrete scalar and
+  Unit values, not just NDArray results. Preserve the active callee
+  stack: anonymous source LLVMFunction names are None, so nesting
+  a direct anonymous collective call in an anonymous collective
+  actual fails the source recursion guard. No arbitrary higher-order
+  callable or escaping or owned-array capture is introduced.
+- **Plan selection:** inspect the normalized scalar/Unit body for
+  actual collectives instead of requiring a visible operation in
+  the original call syntax. Recognize an exact known collective
+  helper in a branch condition before planning the condition.
+  Preserve the source's terminal standalone reduce entry ABI:
+  a normalized direct borrowed reduction still needs no host plan,
+  unlike map/reduce or map/discard. The source ordinary LLVMCall
+  lowers arguments at the real call boundary and coerces them to
+  the function signature; in-plan substituted pure scalar actuals
+  retain their use-site width. Do not silently substitute one for
+  the other. The actual source accepts direct borrowed-reduction
+  local/anonymous helper calls (one machine call, result 10 in the
+  probes); their ordinary higher-order machine lowering remains
+  outstanding, separate from the verified planned helper cases.
+- **Characterization:** 61 actual checked source programs cover rank
+  1–3 and empty extents, anonymous fusion, computed scalar actuals
+  vs retained shared scalar lets, local/anonymous/selected
+  scalar and Unit results, typed Float and Bool, scalar arithmetic,
+  helper condition and branch selection. Paired source raw and
+  native actual machine witnesses cover owner/version, fusion,
+  scalar/Unit return, and launch count. Explicit wrong/missing
+  anonymous signatures and owned captures remain rejected; a source
+  condition consuming an owned array in only one arm was rejected
+  by the checker, not counted as an accepted benchmark. Nested
+  anonymous direct calls fail the source's recursive pipeline guard.
+- **Validation:** 67,145 aggregate differential requests, zero
+  mismatches (+61 actual checked-source machine programs); 548
+  standalone PATH-absent checked NDArray machine comparisons, zero
+  mismatches. 262 Rust tests with LLVM required; 43 original Python
+  CPU tests passed (54 deselected, six warnings). Installed CLI:
+  62 exact source comparisons and 62 native-only successes, one
+  contract and three each unsupported/resource/library guard in
+  each run. Actual LLVM 19.1.7 vs source 22.1.0; all-target/
+  all-feature build, fmt, Clippy -D warnings and all three generator
+  checks passed. All 61 new corpus source strings were checked
+  byte-for-byte against the independently characterized programs
+  after formatting.
+- Checkpoint 59 hosted Rust and Docs workflows passed after the
+  90-minute outer CI envelope adjustment. Checkpoint 60 hosted
+  Docs passed, Rust remains in progress; Python full suite 32 known
+  dependency failures (31 cvc5 construction, one removed sklearn
+  classifier), 7,551 passed/302 skipped; optional rl_mcts 1 known
+  cvc5 failure/42 passed. No Python production changes.
+- **Next:** ordinary typed nonescaping machine-call lowering
+  distinct from normalized plan substitution (direct borrowed
+  terminal reduction helpers); wider CPU providers and other
+  backend/GPU forms, native synthesis and public LSP/CLI.

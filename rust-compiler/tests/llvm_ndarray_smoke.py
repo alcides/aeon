@@ -626,6 +626,32 @@ def reference_elementwise_owner_witness():
         else:
             raise AssertionError("Invalid nested operand axis accepted")
 
+    # Concrete anonymous function annotations and scalar/Unit results
+    # are lowered by the reference planner, not by an interpreter.
+    one_type = "(NDArray (Int) (Rank1))"
+    mapper = "NDArray_map arr (fun x => x+bias)"
+    folded = f"NDArray_reduce ({mapper}) (fun acc => fun x => acc+x) 0"
+    for body, result_ty, expected, launches in [
+        (f"NDArray_map ((fun arr => {mapper} : (arr:{one_type}) -> {one_type}) a) (fun x => x*2)", one, None, 1),
+        (f"(fun arr => {folded} : (arr:{one_type}) -> Int) a", LLVMInt, 38, 2),
+        (f"let helper : (arr:{one_type}) -> Int = fun arr => {folded} in helper a + bias", LLVMInt, 45, 3),
+        (
+            f"let helper : (arr:{one_type}) -> Unit = fun arr => NDArray_discard ({mapper}) in helper a",
+            LLVMVoid,
+            None,
+            2,
+        ),
+    ]:
+        run, _, _ = compile_plan(backend, "fun a => fun bias => " + body, [one, LLVMInt], result_ty)
+        a = NDArray(ManagedArray([1, 2, 3, 4]), (4,))
+        before, version = calls, a._storage.version
+        actual = run(a, 7)
+        if result_ty == one:
+            assert actual is a and list(a.data) == [16, 18, 20, 22]
+        else:
+            assert actual == expected and list(a.data) == [8, 9, 10, 11]
+        assert calls == before + launches and a._storage.version - version == 1
+
     backend.executor.execute = execute
     # Inclusive and exclusive scans each reuse the original owner.
     for exclusive in (False, True):

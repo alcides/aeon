@@ -479,6 +479,18 @@ fn instantiate(
             body: go(body)?,
             ty: ty.clone(),
         },
+        TermNode::Annotation { expr, ty }
+            if matches!(&*peel(expr).ok()?.node, TermNode::Abstraction { .. })
+                && Signature::of(ty).is_ok() =>
+        {
+            // The anonymous callee's concrete function type is needed
+            // after substituting caller values. Unlike a refinement fact,
+            // this annotation records the flattened executable signature.
+            TermNode::Annotation {
+                expr: go(expr)?,
+                ty: ty.clone(),
+            }
+        }
         TermNode::Annotation { expr: body, .. } | TermNode::RefinementApplication { body, .. } => {
             return go(body);
         }
@@ -746,7 +758,7 @@ impl Normalizer<'_> {
             return None;
         }
         let sig = Signature::of(ty).ok()?;
-        if !matches!(sig.result, Scalar::NDArray(..))
+        if !(matches!(sig.result, Scalar::NDArray(..)) || value_scalar(sig.result))
             || !sig
                 .args
                 .iter()
@@ -821,28 +833,42 @@ impl Normalizer<'_> {
     }
 
     fn inline_helper(&mut self, t: &Term, depth: usize) -> Option<ArrayExpr> {
-        let mut head = peel(t).ok()?;
+        let mut head = t;
         let mut args = vec![];
-        while let TermNode::Application { fun, arg } = &*head.node {
+        // Peel to inspect the application spine, but retain the actual
+        // target term (including its checked concrete annotation).
+        while let TermNode::Application { fun, arg } = &*peel(head).ok()?.node {
             if args.len() >= MAX_ARGS {
                 return None;
             }
+            self.budget = self.budget.checked_sub(1)?;
             args.push(arg);
-            head = peel(fun).ok()?;
+            head = fun;
         }
-        let TermNode::Var { name } = &*head.node else {
-            return None;
+        let d = match &*peel(head).ok()?.node {
+            TermNode::Var { name } => self
+                .locals
+                .get(name)
+                .or_else(|| self.definitions.iter().find(|d| d.name == *name))?
+                .clone(),
+            TermNode::Abstraction { .. } => {
+                let TermNode::Annotation { expr, ty } = &*head.node else {
+                    return None;
+                };
+                // Source LLVMFunction.name is None for an inline lambda.
+                // All anonymous callees share its recursion-stack identity;
+                // do not treat nested anonymous expansion as a free pass.
+                let name = Name::new("$aeon_anonymous_collective", -2);
+                self.local_definition(&name, ty, expr)?
+            }
+            _ => return None,
         };
-        let d = self
-            .locals
-            .get(name)
-            .or_else(|| self.definitions.iter().find(|d| d.name == *name))?
-            .clone();
+        let name = &d.name;
         if self.stack.contains(name)
             || self.params.contains_key(name)
             || self.value_locals.contains_key(name)
             || self.aliases.contains_key(name)
-            || !matches!(d.sig.result, Scalar::NDArray(..))
+            || !(matches!(d.sig.result, Scalar::NDArray(..)) || value_scalar(d.sig.result))
             || d.params.len() != args.len()
             || !contains_collective(&d.body, self.ops, &mut self.budget, 0)?
         {
@@ -910,6 +936,84 @@ impl Normalizer<'_> {
         Some(result)
     }
 
+    fn collective_call(&mut self, t: &Term, depth: usize) -> Option<bool> {
+        self.budget = self.budget.checked_sub(1)?;
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        if contains_collective(t, self.ops, &mut self.budget, 0) == Some(true) {
+            return Some(true);
+        }
+        match &*peel(t).ok()?.node {
+            TermNode::Application { fun, arg } => {
+                let mut head = fun;
+                let mut arity = 1;
+                while let TermNode::Application { fun, .. } = &*peel(head).ok()?.node {
+                    if arity >= MAX_ARGS {
+                        return None;
+                    }
+                    arity += 1;
+                    head = fun;
+                }
+                let candidate = match &*peel(head).ok()?.node {
+                    TermNode::Var { name } => self
+                        .locals
+                        .get(name)
+                        .or_else(|| self.definitions.iter().find(|d| d.name == *name))
+                        .is_some_and(|d| {
+                            d.sig.args.len() == arity
+                                && contains_collective(&d.body, self.ops, &mut self.budget, 0)
+                                    == Some(true)
+                        }),
+                    TermNode::Abstraction { .. } => {
+                        if let TermNode::Annotation { expr, ty } = &*head.node {
+                            Signature::of(ty).is_ok_and(|sig| sig.args.len() == arity) && {
+                                let mut body = expr;
+                                for _ in 0..arity {
+                                    let TermNode::Abstraction { body: next, .. } =
+                                        &*peel(body).ok()?.node
+                                    else {
+                                        return None;
+                                    };
+                                    body = next;
+                                }
+                                contains_collective(body, self.ops, &mut self.budget, 0)
+                                    == Some(true)
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if candidate {
+                    Some(true)
+                } else {
+                    Some(
+                        self.collective_call(fun, depth + 1)?
+                            || self.collective_call(arg, depth + 1)?,
+                    )
+                }
+            }
+            TermNode::Let {
+                var_value, body, ..
+            } => Some(
+                self.collective_call(var_value, depth + 1)?
+                    || self.collective_call(body, depth + 1)?,
+            ),
+            TermNode::If {
+                cond,
+                then,
+                otherwise,
+            } => Some(
+                self.collective_call(cond, depth + 1)?
+                    || self.collective_call(then, depth + 1)?
+                    || self.collective_call(otherwise, depth + 1)?,
+            ),
+            _ => Some(false),
+        }
+    }
+
     fn normalize(&mut self, t: &Term, depth: usize) -> Option<ArrayExpr> {
         self.budget = self.budget.checked_sub(1)?;
         if depth > MAX_DEPTH {
@@ -962,8 +1066,7 @@ impl Normalizer<'_> {
                 {
                     return None;
                 }
-                let cond = if contains_collective(cond, self.ops, &mut self.budget, 0) == Some(true)
-                {
+                let cond = if self.collective_call(cond, 0) == Some(true) {
                     let value = self.normalize(cond, depth + 1)?;
                     if value.ty != Scalar::Bool {
                         return None;
@@ -1563,7 +1666,8 @@ pub(super) fn expand(
         let mut budget = MAX_NODES;
         if (!matches!(d.sig.result, Scalar::NDArray(..))
             && (!value_scalar(d.sig.result)
-                || contains_collective(&d.body, ops, &mut budget, 0) != Some(true)))
+                || (contains_collective(&d.body, ops, &mut budget, 0) != Some(true)
+                    && !d.sig.args.iter().any(|t| matches!(t, Scalar::NDArray(..))))))
             || ndarrays::PlanEntry::select(d, ops).is_some()
             || arrays::FilterEntry::select(d, ops).is_some()
         {
@@ -1610,6 +1714,25 @@ pub(super) fn expand(
         };
         if normalized.ty != d.sig.result {
             continue;
+        }
+        if value_scalar(d.sig.result) {
+            // The Python planner tests the normalized body, not the
+            // unexpanded call/closure. A direct terminal reduction
+            // remains on the existing ordinary entry ABI, even if a
+            // helper would otherwise eliminate to a single reduction.
+            let mut work = MAX_NODES;
+            if contains_collective(&normalized.term, ops, &mut work, 0) != Some(true) {
+                continue;
+            }
+            if let Some(a) = application(&normalized.term, ops)
+                && a.op == Op::Reduce
+                && !a
+                    .args
+                    .iter()
+                    .any(|arg| contains_collective(arg, ops, &mut work, 0) == Some(true))
+            {
+                continue;
+            }
         }
         let inlined = normalizer.inlined;
         let Some(result) = builder.lower(&normalized.term, 0) else {
@@ -2088,6 +2211,226 @@ mod tests {
             assert_eq!(cells(&a), expected);
             assert_eq!(cells(&b), vec![5, 6]);
         }
+    }
+
+    #[test]
+    fn typed_anonymous_and_scalar_helpers_use_real_owner_aware_stages() {
+        let map = Name::new("NDArray_map", 1);
+        let reduce = Name::new("NDArray_reduce", 2);
+        let discard = Name::new("NDArray_discard", 3);
+        let a = Name::new("a", 4);
+        let arr = Name::new("arr", 5);
+        let bias = Name::new("bias", 6);
+        let x = Name::new("x", 7);
+        let acc = Name::new("acc", 8);
+        let helper = Name::new("helper", 9);
+        let ty = Scalar::NDArray(ndarrays::Element::Int, 1);
+        let array_type = Type::new(
+            TypeNode::Constructor {
+                name: Name::new("NDArray", 0),
+                args: vec![Type::builtin("Int"), Type::builtin("Rank1")],
+                refinements: vec![],
+            },
+            default_location(),
+        );
+        let function_type = |result| {
+            Type::new(
+                TypeNode::Abstraction {
+                    var_name: arr.clone(),
+                    var_type: array_type.clone(),
+                    result,
+                    multiplicity: Multiplicity::One,
+                },
+                default_location(),
+            )
+        };
+        let ops = HashMap::from([
+            (map.clone(), arrays::ArrayOp::ND(Op::Map)),
+            (reduce.clone(), arrays::ArrayOp::ND(Op::Reduce)),
+            (discard.clone(), arrays::ArrayOp::ND(Op::Discard)),
+        ]);
+        let map_body = operation(
+            &map,
+            &["Int", "Int", "Rank1"],
+            vec![var(&arr), lambda(&x, bin("+", var(&x), var(&bias)))],
+        );
+        let folded = operation(
+            &reduce,
+            &["Int", "Rank1"],
+            vec![
+                map_body.clone(),
+                lambda(&acc, lambda(&x, bin("+", var(&acc), var(&x)))),
+                int(0),
+            ],
+        );
+        let void_body = operation(&discard, &["Int", "Rank1"], vec![map_body.clone()]);
+        let annotate = |body, result| {
+            term(TermNode::Annotation {
+                expr: lambda(&arr, body),
+                ty: function_type(result),
+            })
+        };
+        let rec = |body, result, continuation| {
+            term(TermNode::Rec {
+                var_name: helper.clone(),
+                var_type: function_type(result),
+                var_value: lambda(&arr, body),
+                body: continuation,
+                multiplicity: Multiplicity::Omega,
+                decreasing_by: vec![],
+                mutual_group_id: None,
+                companions: vec![],
+            })
+        };
+        let args = vec![(a.clone(), ty), (bias.clone(), Scalar::I32)];
+        let defs = [
+            definition(
+                "fused",
+                10,
+                args.clone(),
+                ty,
+                operation(
+                    &map,
+                    &["Int", "Int", "Rank1"],
+                    vec![
+                        app(annotate(map_body.clone(), array_type.clone()), var(&a)),
+                        lambda(&x, bin("*", var(&x), int(2))),
+                    ],
+                ),
+            ),
+            definition(
+                "anon_scalar",
+                11,
+                args.clone(),
+                Scalar::I32,
+                app(annotate(folded.clone(), Type::builtin("Int")), var(&a)),
+            ),
+            definition(
+                "local_scalar",
+                12,
+                args.clone(),
+                Scalar::I32,
+                rec(
+                    folded.clone(),
+                    Type::builtin("Int"),
+                    bin("+", app(var(&helper), var(&a)), var(&bias)),
+                ),
+            ),
+            definition(
+                "local_unit",
+                13,
+                args.clone(),
+                Scalar::Unit,
+                rec(
+                    void_body.clone(),
+                    Type::builtin("Unit"),
+                    app(var(&helper), var(&a)),
+                ),
+            ),
+            definition(
+                "anon_unit",
+                14,
+                args.clone(),
+                Scalar::Unit,
+                app(annotate(void_body, Type::builtin("Unit")), var(&a)),
+            ),
+        ];
+        let program = match CpuProgram::compile(&defs, &ops) {
+            Ok(p) => p,
+            Err(e)
+                if std::env::var_os("AEON_REQUIRE_LLVM").is_none()
+                    && e.contains("shared library not found") =>
+            {
+                return;
+            }
+            Err(e) => panic!("typed collective function: {e}"),
+        };
+        for (i, expected, launches) in [
+            (0, None, 1),
+            (1, Some(38), 2),
+            (2, Some(45), 3),
+            (3, None, 2),
+            (4, None, 2),
+        ] {
+            let host = Rc::new(RuntimeValue::ManagedArray(ManagedArray::new(
+                [1, 2, 3, 4].into_iter().map(value).collect(),
+            )));
+            let arr = NDArray::from_host(host.clone(), vec![4]).unwrap();
+            let before = program.calls();
+            let actual = program.invoke(i, &[arr.clone(), value(7)]).unwrap();
+            if i == 0 {
+                assert!(Rc::ptr_eq(&arr, &actual));
+                assert_eq!(cells(&arr), vec![16, 18, 20, 22]);
+            } else {
+                if let Some(expected) = expected {
+                    assert!(
+                        matches!(&*actual, RuntimeValue::Int(n) if *n == BigInt::from(expected))
+                    );
+                } else {
+                    assert!(matches!(&*actual, RuntimeValue::Unit));
+                }
+                assert_eq!(cells(&arr), vec![8, 9, 10, 11]);
+            }
+            assert_eq!(program.calls(), before + launches);
+            let RuntimeValue::ManagedArray(h) = &*host else {
+                panic!()
+            };
+            assert_eq!(h.version(), 1);
+        }
+        // Never guess a signature, accept an incorrectly typed callee,
+        // or duplicate an owned captured array across the closure boundary.
+        for (result, body) in [
+            (Scalar::I32, app(lambda(&arr, folded.clone()), var(&a))),
+            (
+                Scalar::Bool,
+                app(annotate(folded.clone(), Type::builtin("Bool")), var(&a)),
+            ),
+            (
+                ty,
+                app(
+                    annotate(
+                        operation(
+                            &map,
+                            &["Int", "Int", "Rank1"],
+                            vec![var(&a), lambda(&x, var(&x))],
+                        ),
+                        array_type.clone(),
+                    ),
+                    var(&a),
+                ),
+            ),
+            (
+                ty,
+                app(
+                    annotate(map_body.clone(), array_type.clone()),
+                    app(annotate(map_body.clone(), array_type.clone()), var(&a)),
+                ),
+            ),
+        ] {
+            let invalid = definition("invalid", 15, args.clone(), result, body);
+            assert!(expand(&[invalid], &ops).unwrap().schedules.is_empty());
+        }
+
+        // A terminal direct reduction (even through an anonymous
+        // scalar callee) does not trigger a source host plan. Do not
+        // silently substitute an ordinary machine call's ABI.
+        let direct = operation(
+            &reduce,
+            &["Int", "Rank1"],
+            vec![
+                var(&arr),
+                lambda(&acc, lambda(&x, bin("+", var(&acc), var(&x)))),
+                int(0),
+            ],
+        );
+        let direct = definition(
+            "direct",
+            16,
+            args,
+            Scalar::I32,
+            app(annotate(direct, Type::builtin("Int")), var(&a)),
+        );
+        assert!(expand(&[direct], &ops).unwrap().schedules.is_empty());
     }
 
     #[test]

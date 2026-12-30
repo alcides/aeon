@@ -391,6 +391,30 @@ def cases():
             "2147483648\n",
         ),
         (
+            "ndarray-anonymous-fused",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef run(1 a:(NDArray Int Rank1))(bias:Int):(NDArray Int Rank1):="
+            "NDArray.map (((fun arr => NDArray.map arr (fun x => x+bias)) : (1 arr:(NDArray Int Rank1)) -> (NDArray Int Rank1)) a) (fun x => x*2); "
+            "def main(u:Int):Unit:=let 1 a:=to_array (run (from_array #[1,2,3,4]) 7) in let n:=sum a in let _:=Array.dispose a in print n;",
+            "76\n",
+        ),
+        (
+            "ndarray-local-scalar-helper",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef run(1 a:(NDArray Int Rank1))(bias:Int):Int:="
+            "let helper : (1 arr:(NDArray Int Rank1)) -> Int := fun arr => NDArray.reduce (NDArray.map arr (fun x => x+bias)) (fun acc => fun x => acc+x) 0 in helper a+bias; "
+            "def main(u:Int):Unit:=print (run (from_array #[1,2,3,4]) 7);",
+            "45\n",
+        ),
+        (
+            "ndarray-anonymous-unit",
+            "open Array\nopen NDArray\n"
+            "@llvm\ndef run(1 a:(NDArray Int Rank1)):Unit:="
+            "((fun arr => discard (NDArray.map arr (fun x => x+3))) : (1 arr:(NDArray Int Rank1)) -> Unit) a; "
+            "def main(u:Int):Unit:=let _:=run (from_array #[1,2,3,4]) in print 42;",
+            "42\n",
+        ),
+        (
             "fold-output",
             "def effect:{v:Unit | print 7=unit}:=unit; @llvm\ndef f(x:Int):Int:=x+1; def main(u:Int):Unit:=print (f 7);",
             "7\n8\n",
