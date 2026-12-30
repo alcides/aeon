@@ -21,6 +21,19 @@ pub struct SurroundingSketch {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
+    SynthesisSourceProblem {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+        lexical_only: bool,
+    },
+    SynthesisProblem {
+        term: Term,
+        expected: Type,
+        entries: Vec<Entry>,
+        metadata: aeon_compiler::decorators::Metadata,
+        lexical_only: bool,
+    },
     LiteralModels {
         entries: Vec<Entry>,
         holes: Vec<aeon_compiler::literal_models::LiteralHole>,
@@ -120,6 +133,82 @@ pub fn run(req: Request) -> Value {
     };
     use aeon_compiler::theorem_completion::{get_holes, identify_holes, run_explicit_tactics};
     match req {
+        Request::SynthesisSourceProblem {
+            cwd,
+            package,
+            path,
+            lexical_only,
+        } => {
+            use aeon_compiler::{
+                compilation::{CompilationSession, CompileOptions},
+                module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+                synthesis_problem::ProblemError,
+            };
+            let mut session = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = session.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(false),
+                    ..CompileOptions::default()
+                },
+            );
+            if !outcome.accepted() {
+                return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
+            }
+            match session.synthesis_problem(
+                &outcome.unit.expect("accepted unit"),
+                lexical_only,
+                1000,
+            ) {
+                Ok(problem) => json!({"problem":problem}),
+                Err(ProblemError::ResourceLimit) => json!({"error":"ResourceLimit"}),
+                Err(ProblemError::Unsupported(reason)) => {
+                    json!({"error":"SynthesisNotSuccessful","reason":reason})
+                }
+            }
+        }
+        Request::SynthesisProblem {
+            term,
+            expected,
+            entries,
+            metadata,
+            lexical_only,
+        } => {
+            use aeon_compiler::synthesis_problem::{
+                ProblemError, ProblemOptions, build_solver_problem, hole_specs,
+            };
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let mut fresh = FreshCounter::default();
+            let registry = ConstructorRegistry::default();
+            let result =
+                hole_specs(&ctx, &term, &expected, &mut fresh, &registry, 1000).and_then(|holes| {
+                    build_solver_problem(
+                        &ctx,
+                        &term,
+                        &holes,
+                        &metadata,
+                        ProblemOptions {
+                            lexical_only,
+                            timeout_ms: 1000,
+                        },
+                        &mut fresh,
+                        &registry,
+                    )
+                });
+            match result {
+                Ok(problem) => json!({"problem":problem}),
+                Err(ProblemError::ResourceLimit) => json!({"error":"ResourceLimit"}),
+                Err(ProblemError::Unsupported(reason)) => {
+                    json!({"error":"SynthesisNotSuccessful","reason":reason})
+                }
+            }
+        }
         Request::LiteralModels {
             entries,
             holes,

@@ -4303,3 +4303,87 @@ synthesis and public LSP/CLI.
   unknowns, whole-program scope and validation. Ordinary calls beyond
   the terminal subset, broader CPU providers/GPU, synthesis search
   and public LSP/CLI remain outstanding.
+
+## Checkpoint 63 — native shared synthesis problem construction
+
+- **Source correspondence:** `aeon/synthesis/entrypoint.py` and
+  `solver_problem.py::build_solver_problem` are now represented by
+  `synthesis_problem.rs`. Retain the checked refined hole judgments,
+  source target order (first hole occurrence, last owner if repeated)
+  and exact synthetic `?main` tail removal; do not erase a user hole.
+  Construct a fresh shared logical function symbol per hole from
+  its concrete Int/Bool/Float lexical inputs and formal abstractions,
+  with the source dummy Int argument for a constant hole. Retain the
+  lexical-only distinction for excluding globals. Substitute those
+  exact symbols, not completed terms or unconstrained independently
+  inferred types. A colliding generated identity fails explicitly.
+- **Whole-program obligations:** strengthen property/example Bool
+  return contracts, populate mutual companions, run the actual native
+  checker with exact application identities on each typed top-level
+  definition under the sequential context, retaining prior reflected
+  functions and scalar value equality plus declared refinement.
+  Separately re-check each original hole contract against its full
+  lexical scope with all unknown declarations, not specialized to a
+  chosen global value. Use the existing native entailment, flattening,
+  specialization, acyclic PLE and simplification. Keep ordered
+  nontrivial clauses and sorted bound variables; reject unsupported
+  predicate operators and guarded reflection explicitly. Neither
+  obligation construction nor the presence of a satisfiable-looking
+  schema is a solver result, proof, completed program, or permission
+  to evaluate unfinished candidates.
+- **Actual integration:** `CompilationSession::synthesis_problem`
+  obtains the linked checked main unit, its actual metadata and
+  registry, and uses the session's fresh allocator. The test-only
+  probe independently compares the actual Python source builder with
+  native construction for 31 typed-core and 19 checked-source
+  programs, including dependent functions, earlier global values,
+  existential shared unknowns, relational examples/properties,
+  lexical input selection, nested holes/conditionals, function-valued
+  holes, and untranslatable native properties or String/Unit goals.
+  At this logical seam only clause-bound alpha IDs and generated
+  shared symbol IDs are canonicalized; input hole/formal identities,
+  exact type shapes and logical AST/order are preserved. Synthetic
+  formula source locations are not diagnostic locations. 45
+  constructed problems, 61 schemas and 92 ordered clauses, plus
+  five matching source rejection cases, are independently exercised.
+- **Validation throughput:** the differential harness has an optional
+  `--llvm-jobs` mode for concurrently running only isolated actual
+  LLVM file-fixture batches with distinct temporary directories.
+  One parent generates every request once; each same 64-request batch
+  retains its existing 180-second transport deadline and independent
+  source/native oracle. Conflicting directories are never processed
+  concurrently, all other batches remain in the original sequential
+  order, and default execution remains serial. No shorter per-case
+  solver budgets, excluded corpus cases, or partial results credited.
+- Checkpoint 61 hosted Docs passed, all individual Rust build,
+  test, lint, smoke and installed CLI steps passed, but the
+  final aggregate step was cancelled (no conclusive cancellation
+  reason exposed). CI now requests two isolated LLVM workers for
+  the aggregate, using the new bounded mode verified locally
+  with three; keep the outer 90-minute job envelope and all
+  per-case and transport deadlines. Checkpoint 62 hosted Docs
+  passed, Rust remained in progress at check time; Python full
+  suite 32 known dependency failures (31 cvc5 construction, one
+  removed sklearn classifier), 7,551 passed/302 skipped; optional
+  rl_mcts 1 known cvc5 failure/42 passed. No Python production
+  changes.
+- **Validation:** 67,247 aggregate differential requests, zero
+  mismatches (+50 synthesis problem characterizations; all 45
+  successful source problems and five explicit rejections matched),
+  588 standalone PATH-absent checked NDArray machine comparisons,
+  zero mismatches; 265 Rust tests with LLVM required. Original
+  Python joint-solver Z3 tests: 15 passed/15 deselected/six warnings.
+  Installed CLI: 65 exact source comparisons and 65 native-only
+  successes, one contract and three each unsupported/resource/
+  library guard in each run. LLVM 19.1.7 vs source 22.1.0; build,
+  fmt, Clippy -D warnings and all three generator checks passed.
+  Initial aggregate/smoke/CLI runs deliberately stopped after
+  Clippy required packaging two options together; complete final
+  reruns performed against the finished code. Full aggregate
+  with three isolated workers completed in about 28 minutes; all
+  50 new fixture inputs confirmed identical after formatting.
+- **Next:** actual native shared-function SMT model construction
+  and decoding, followed by independent whole-program checking
+  and validation before any fitness/runtime use. General synthesis
+  search, guarded joint reflection, ordinary callable/provider/GPU
+  and full public CLI/LSP remain outstanding.

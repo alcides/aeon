@@ -481,6 +481,51 @@ impl CompilationSession {
         self.compile_output.push_str(output);
         Ok(())
     }
+    /// Construct shared synthesis VCs from an actual successful main
+    /// compilation, using the same compilation-local fresh allocator and
+    /// checked constructor registry. Construction does not solve the
+    /// unknowns, authorize evaluation, or mark the unit body checked.
+    pub fn synthesis_problem(
+        &mut self,
+        unit: &CompiledUnit,
+        lexical_only: bool,
+        timeout_ms: u32,
+    ) -> Result<crate::synthesis_problem::SolverProblem, crate::synthesis_problem::ProblemError>
+    {
+        use crate::synthesis_problem::{
+            ProblemError, ProblemOptions, build_solver_problem, hole_specs,
+        };
+        if !unit.is_main || unit.remaining_holes.is_empty() || !unit.deferred.is_empty() {
+            return Err(ProblemError::Unsupported(
+                "synthesis requires a main unit with ordinary holes and no deferred work".into(),
+            ));
+        }
+        let linked = self
+            .link_unit(unit)
+            .map_err(|e| ProblemError::Unsupported(format!("{e:?}")))?;
+        let top = crate::ast::Type::new(crate::ast::TypeNode::Top, crate::ast::default_location());
+        let holes = hole_specs(
+            &linked.context,
+            &linked.core,
+            &top,
+            &mut self.fresh,
+            &unit.registry,
+            timeout_ms,
+        )?;
+        build_solver_problem(
+            &linked.context,
+            &linked.core,
+            &holes,
+            &linked.metadata,
+            ProblemOptions {
+                lexical_only,
+                timeout_ms,
+            },
+            &mut self.fresh,
+            &unit.registry,
+        )
+    }
+
     pub fn clear_units(&mut self) {
         self.modules.clear();
         self.source.clear_import_cache();

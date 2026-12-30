@@ -54,6 +54,7 @@ import llvm_refinements_differential  # noqa: E402
 import refinement_exec_differential  # noqa: E402
 import verification_driver_differential  # noqa: E402
 import theorem_completion_differential  # noqa: E402
+import synthesis_problem_differential  # noqa: E402
 import tactic_state_differential  # noqa: E402
 import literal_models_differential  # noqa: E402
 import compilation_differential  # noqa: E402
@@ -78,6 +79,8 @@ def oracle(r):
     if op == "compilation":
         return compilation_differential.oracle(r)
     if op == "verification_driver":
+        if r["request"]["kind"] in ("synthesis_problem", "synthesis_source_problem"):
+            return synthesis_problem_differential.oracle(r)
         if r["request"]["kind"] in ("literal_models", "literal_satisfies", "literal_feasible"):
             return literal_models_differential.oracle(r)
         if r["request"]["kind"].startswith("tactic_"):
@@ -232,9 +235,100 @@ def corpus():
     }
 
 
+def compare_batch(probe, batch):
+    proc = subprocess.run(
+        [str(probe)],
+        input="".join(json.dumps(r) + "\n" for r in batch),
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+        timeout=180,  # transport only, not a per-program solver limit
+    )
+    lines = proc.stdout.rstrip("\n").split("\n")
+    if len(lines) != len(batch):
+        raise AssertionError(f"Probe returned {len(lines)} responses for {len(batch)} requests")
+    mismatches = 0
+    details = []
+    for offset, (request, line) in enumerate(zip(batch, lines, strict=True)):
+        result = json.loads(line)
+        expected = oracle(request)
+        if request["op"] == "verification_driver" and request["request"]["kind"] in (
+            "synthesis_problem",
+            "synthesis_source_problem",
+        ):
+            result = synthesis_problem_differential.normalized(result)
+            expected = synthesis_problem_differential.normalized(expected)
+        if result != expected:
+            mismatches += 1
+            if len(details) < 10:
+                details.append((offset, request, expected, result))
+    return len(batch), mismatches, details
+
+
+def compare_batches(probe, requests, llvm_jobs):
+    """Bounded parallelism only for isolated LLVM checked-file batches.
+
+    Other corpus families keep their original process/order. The LLVM
+    fixture builder gives each request a dedicated temporary directory;
+    independent source and native executions use that same fixture.
+    Never co-run overlapping directories, split a batch, or skip a row.
+    """
+    from collections import deque
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+
+    count = 0
+    mismatches = 0
+    pending = deque()
+    active = set()
+
+    def report(result):
+        nonlocal count, mismatches
+        n, failures, details = result
+        for offset, q, expected, actual in details[: max(0, 10 - mismatches)]:
+            print(json.dumps((count + offset, q, expected, actual), ensure_ascii=False), flush=True)
+        mismatches += failures
+        count += n
+        if count % 10240 == 0:
+            print(f"Compared {count} requests so far", flush=True)
+
+    def drain_one():
+        future, dirs = pending.popleft()
+        report(future.result())
+        active.difference_update(dirs)
+
+    if llvm_jobs == 1:
+        for batch in itertools.batched(requests, 64):
+            report(compare_batch(probe, batch))
+    else:
+        with ProcessPoolExecutor(max_workers=llvm_jobs, mp_context=get_context("spawn")) as workers:
+            for batch in itertools.batched(requests, 64):
+                dirs = {r["request"]["cwd"] for r in batch if r["op"] == "llvm_cpu"}
+                if len(dirs) == len(batch):
+                    while pending and (len(pending) >= llvm_jobs or dirs & active):
+                        drain_one()
+                    pending.append((workers.submit(compare_batch, probe, batch), dirs))
+                    active.update(dirs)
+                else:
+                    while pending:
+                        drain_one()
+                    report(compare_batch(probe, batch))
+            while pending:
+                drain_one()
+    print(f"Native differential: {count} requests, {mismatches} mismatches")
+    return bool(mismatches)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", type=Path, required=True)
+    parser.add_argument(
+        "--llvm-jobs",
+        type=int,
+        choices=range(1, 5),
+        default=1,
+        help="Parallel isolated LLVM fixture batches; all other requests stay sequential.",
+    )
     args = parser.parse_args()
     # Bound transport and retained oracle data as the corpus grows. Each
     # request remains independently characterized; adjacent requests still
@@ -311,6 +405,8 @@ def main():
         vc_display_differential.corpus(),
         theorem_completion_differential.corpus(),
         theorem_completion_differential.direct_corpus(),
+        synthesis_problem_differential.corpus(),
+        synthesis_problem_differential.connected_corpus(),
         tactic_state_differential.corpus(),
         tactic_state_differential.connected_corpus(),
         literal_models_differential.corpus(),
@@ -328,36 +424,9 @@ def main():
         smt_prepare_differential.unicode_cases(),
         subtyping_differential.connected_recursion_corpus(),
     )
-    count = 0
-    mismatches = 0
-    # The expanded actual-machine corpus made one 256-request transport
-    # batch exceed the 180-second ceiling, despite individual CPU cases
-    # completing. Smaller batches retain every request and the same
-    # per-batch guard while bounding the aggregate JIT work per transport.
-    for batch in itertools.batched(requests, 64):
-        proc = subprocess.run(
-            [str(args.probe.resolve())],
-            input="".join(json.dumps(r) + "\n" for r in batch),
-            capture_output=True,
-            encoding="utf-8",
-            check=True,
-            timeout=180,  # transport only, not a per-program solver limit
-        )
-        lines = proc.stdout.rstrip("\n").split("\n")
-        if len(lines) != len(batch):
-            raise AssertionError(f"Probe returned {len(lines)} responses for {len(batch)} requests")
-        for request, line in zip(batch, lines, strict=True):
-            result = json.loads(line)
-            expected = oracle(request)
-            if result != expected:
-                mismatches += 1
-                if mismatches <= 10:
-                    print(json.dumps((count, request, expected, result), ensure_ascii=False), flush=True)
-            count += 1
-        if count % 10240 == 0:
-            print(f"Compared {count} requests so far", flush=True)
-    print(f"Native differential: {count} requests, {mismatches} mismatches")
-    return bool(mismatches)
+    # As before, 64 requests per transport with an unchanged 180-second
+    # per-batch guard. No per-program time limit or corpus membership change.
+    return compare_batches(args.probe.resolve(), requests, args.llvm_jobs)
 
 
 if __name__ == "__main__":
