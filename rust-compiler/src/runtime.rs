@@ -21,8 +21,12 @@ pub use runtime_ndarray::{BorrowedBuffer, ManagedArray, NDArray, ReadOnlyBuffer}
 mod runtime_contracts;
 #[path = "runtime_native_scalar.rs"]
 mod runtime_native_scalar;
+#[path = "synthesis_runtime.rs"]
+mod synthesis_runtime;
 pub use runtime_contracts::{Blame, ContractViolation};
 use runtime_contracts::{ContractClosure, ContractState};
+pub(crate) use synthesis_runtime::check_runtime;
+pub use synthesis_runtime::{Observation, RuntimeSpecEnd, RuntimeSpecReport};
 
 type Value = Rc<RuntimeValue>;
 type Env = usize;
@@ -103,6 +107,7 @@ pub enum RuntimeError {
     Assertion,
     UnsupportedNative(String),
     ResourceLimit,
+    Timeout,
     ContractViolation(Box<ContractViolation>),
     BackendRuntime(String),
 }
@@ -121,6 +126,7 @@ impl RuntimeError {
             Self::Assertion => "AssertionError",
             Self::UnsupportedNative(_) => "UnsupportedNative",
             Self::ResourceLimit => "ResourceLimit",
+            Self::Timeout => "Timeout",
             Self::ContractViolation(_) => "ContractViolationError",
             Self::BackendRuntime(_) => "LLVMBackendError",
         }
@@ -481,6 +487,7 @@ pub struct Evaluator<'a> {
     registry: &'a ConstructorRegistry,
     envs: Vec<Bindings>,
     fuel: usize,
+    deadline: Option<std::time::Instant>,
     binding_budget: usize,
     math_imported: bool,
     functools_imported: bool,
@@ -542,6 +549,7 @@ impl<'a> Evaluator<'a> {
             registry,
             envs: vec![bindings],
             fuel: 1_000_000,
+            deadline: None,
             binding_budget: 4_000_000,
             math_imported: false,
             functools_imported: false,
@@ -566,6 +574,12 @@ impl<'a> Evaluator<'a> {
         self.eval(t, 0, 0)
     }
     fn tick(&mut self, depth: usize) -> Result<()> {
+        if self
+            .deadline
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            return Err(RuntimeError::Timeout);
+        }
         self.fuel = self
             .fuel
             .checked_sub(1)

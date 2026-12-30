@@ -4550,3 +4550,96 @@ synthesis and public LSP/CLI.
   specifications and failures/timeouts. Native sampled property,
   bounded-CNF, full joint search/archive orchestration, other backends,
   and public CLI/LSP remain outstanding. Python remains authoritative.
+
+### Checkpoint 66 — actual scalar example and requirement runtime validation
+
+- `synthesis_problem.rs` refactors exact complete-candidate substitution
+  into a private helper. `CandidateCheck` retains actual whole-program and
+  independent decoded-witness reports plus runtime evidence, and calls the
+  runtime seam only when both compiler checks pass. The actual checked
+  linked source session passes metadata and constructor registry; the
+  direct source-candidate probe also checks explicitly supplied terms
+  against that same program. Unverified candidates never execute, even
+  if their runtime requirements would have passed. No public backend
+  result or search-to-fitness cutover is implied.
+- `synthesis_runtime.rs` implements actual source `@require` and scalar
+  `@example` semantics through the real native `Evaluator`. Exact
+  candidate-local dependencies (including lexical host reads in the
+  supported RustPython scalar grammar) are evaluated once, maintaining
+  bound identities and source metadata order. Static prefix before the
+  first hole-bearing binding is evaluated first. When a requirement is
+  present, a transitive dependency slice and shared binding cache prevent
+  evaluation of unrelated helpers; requirements run first, contribute
+  zero objective dimensions and stop on nonzero. Without requires,
+  source's complete suffix walk collects examples. The native interpreter
+  has a candidate-specific monotonic timeout plus existing fuel and
+  binding limits; actual timeout/error/resource/unsupported is distinct
+  from observed nonzero helper. Retain the actual generated Int results,
+  output, binding evaluation inventory and terminal outcome.
+- This is a deliberately bounded stage: exact runtime source syntax
+  outside the supported scalar native ABI and mutual dependency groups
+  are explicitly unsupported; bounded-CNF declarations block execution
+  pending structural checking. CSV, general fitness, sampled property,
+  size/time/energy and other objective kinds remain explicit deferrals,
+  not zero scores. Preserve the actual source metadata and exact
+  generated helper identities. Runtime check reports are separate from
+  any final backend acceptance.
+- Actual differential source oracle uses original compiler and joint
+  problem, source type/refinement and independent logic, and the original
+  `fitness_eval.make_bundled_fitness_evaluator` with its real
+  `CandidateEvaluationCache`. It counts actual shared bindings, compares
+  each generated helper score, actual output in side-effect controls and
+  underlying execution error categories. A concrete proven-logic but
+  rejected-runtime control uses exact Real expressions 1/10 and 1/5,
+  with the example sum equal to 0.3: source and native IEEE Float
+  execution both produce a failure score of 1 after successful logic
+  and whole-program checks. The exact 1/4 + 1/4 control passes. This
+  demonstrates why native model/whole-program checks do not imply
+  runtime satisfaction.
+- Focused PATH-absent runtime smoke runs **48 fixed actual checked-source
+  candidate comparisons** (19 passed, 16 observed rejected, seven skipped,
+  two explicitly deferred, three execution errors and one construction
+  rejection) and **seven actual joint searches / 14 model candidates**
+  (eight passed, five observed rejected, one execution error); all
+  agree with the independent source. Tests exercise source false
+  requirements, invalid/missing/open candidates not executing, shared
+  bindings across requires and examples, native scalar lexical reads,
+  first-target static prefix, unrelated failing objective isolation,
+  actual division-by-zero error, Bool/Float checks, proof-valid Float
+  mismatch, and observable print counted once. Native guards include
+  explicit zero runtime deadline, exhausted fuel, duplicate helper,
+  bounded-CNF unavailable, unsupported goals, exact lexical shadowing
+  and unsupported native dependency syntax. Three additional Rust tests.
+- Final aggregate differential: **67,410 requests, zero mismatches**
+  (+48 direct runtime candidate checks and seven search comparisons);
+  previous 35+73 joint witness/model focused smoke also passed. All
+  final verification used the actual final native build and independent
+  source. Three workers with 16-request isolated LLVM transports, about
+  40 minutes; unchanged per-program, transport, 64-request default and
+  non-LLVM corpus contract. Separate standalone PATH-absent NDArray:
+  **588** actual checked-source machine comparisons /0, LLVM 19.1.7,
+  source raw descriptor and owner/version witnesses, about 26 minutes.
+  Installed CLI: 65 exact/65 native-only, each one contract and three
+  each unsupported/resource/library guard, zero differences.
+- 273 Rust tests with LLVM required; all-targets/all-features build,
+  Clippy -D warnings, fmt and the three generated table checks passed.
+  Original source focused joint Z3 tests: 15 passed/15 deselected/six
+  warnings; original source requirement/shared-cache subset: 10
+  passed/28 deselected/six warnings. Aggregate dispatch was also
+  independently verified on the 90 direct joint-witness and new runtime
+  requests. Preliminary checks stopped to correct test routing and
+  refinement dependency traversal are not counted. Initial pre-commit
+  formatting changes were AST-equivalent, focused smoke rerun; final
+  pre-commit passed. CI includes the new native PATH-absent runtime smoke.
+- Exact checkpoint 65 hosted Docs passed, Rust still running at this
+  publication check; Python full suite had the established 32 failures
+  (31 cvc5 construction API, one removed sklearn classifier), 7550 pass,
+  303 skipped, 30 subtests; optional RL-MCTS one cvc5 failure/42 passes.
+  Prior additional imported-class typeclass synthesis budget exhaustion,
+  `test_imported_class_identity_survives_linking`, did not recur in
+  checkpoint 65 hosted full suite; no claim of a fix. No Python
+  production source or original test changes.
+- **Next:** actual independent bounded-CNF structural contract and CSV
+  exact-fit observations, then native sampled property corpus generation,
+  candidate archive/optimization, additional synthesis backends and
+  remaining public CLI/LSP/GPU. Python remains authoritative.

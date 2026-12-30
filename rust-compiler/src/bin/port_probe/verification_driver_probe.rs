@@ -28,6 +28,8 @@ pub enum Request {
         lexical_only: bool,
         #[serde(default)]
         joint_models: Option<usize>,
+        #[serde(default)]
+        candidate: Option<Vec<Term>>,
     },
     SynthesisProblem {
         term: Term,
@@ -157,6 +159,7 @@ pub fn run(req: Request) -> Value {
             path,
             lexical_only,
             joint_models,
+            candidate,
         } => {
             use aeon_compiler::{
                 compilation::{CompilationSession, CompileOptions},
@@ -181,6 +184,14 @@ pub fn run(req: Request) -> Value {
                 return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
             }
             let unit = outcome.unit.expect("accepted unit");
+            if let Some(candidate) = candidate {
+                return match session.synthesis_candidate(&unit, lexical_only, &candidate, 1000) {
+                    Ok(check) => {
+                        serde_json::to_value(check).expect("serializable joint candidate evidence")
+                    }
+                    Err(e) => joint_error(e),
+                };
+            }
             if let Some(max_models) = joint_models {
                 return match session.synthesis_search(&unit, lexical_only, max_models, 1000) {
                     Ok(search) => serde_json::to_value(search).expect("serializable joint search"),
@@ -231,7 +242,7 @@ pub fn run(req: Request) -> Value {
                             &ctx,
                             &term,
                             &expected,
-                            problem,
+                            (problem, &metadata),
                             (max_models, 1000),
                             &mut fresh,
                             &registry,

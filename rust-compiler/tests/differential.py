@@ -57,6 +57,7 @@ import theorem_completion_differential  # noqa: E402
 import synthesis_problem_differential  # noqa: E402
 import joint_smt_differential  # noqa: E402
 import joint_witness_differential  # noqa: E402
+import synthesis_runtime_differential  # noqa: E402
 import tactic_state_differential  # noqa: E402
 import literal_models_differential  # noqa: E402
 import compilation_differential  # noqa: E402
@@ -253,7 +254,15 @@ def compare_batch(probe, batch):
     details = []
     for offset, (request, line) in enumerate(zip(batch, lines, strict=True)):
         result = json.loads(line)
-        if request["op"] == "verification_driver" and request["request"].get("joint_models") is not None:
+        if request.get("runtime_search"):
+            result, expected = synthesis_runtime_differential.compare_search(request, result)
+        elif (
+            request["op"] == "verification_driver"
+            and request["request"]["kind"] == "synthesis_source_problem"
+            and "candidate" in request["request"]
+        ):
+            result, expected = synthesis_runtime_differential.compare(request, result)
+        elif request["op"] == "verification_driver" and request["request"].get("joint_models") is not None:
             result, expected = joint_smt_differential.compare(request, result)
         elif request["op"] == "verification_driver" and request["request"]["kind"] == "joint_witness":
             result = joint_witness_differential.normalize(result)
@@ -263,6 +272,7 @@ def compare_batch(probe, batch):
         if (
             request["op"] == "verification_driver"
             and request["request"].get("joint_models") is None
+            and "candidate" not in request["request"]
             and request["request"]["kind"]
             in (
                 "synthesis_problem",
@@ -439,6 +449,8 @@ def main():
         synthesis_problem_differential.connected_corpus(),
         joint_smt_differential.corpus(),
         joint_witness_differential.corpus(),
+        synthesis_runtime_differential.corpus(),
+        synthesis_runtime_differential.search_corpus(),
         tactic_state_differential.corpus(),
         tactic_state_differential.connected_corpus(),
         literal_models_differential.corpus(),

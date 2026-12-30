@@ -267,3 +267,60 @@ impl Evaluator<'_> {
         }
     }
 }
+
+/// Only the grammar that the actual scalar native ABI implements has an
+/// exact lexical read inventory. Unsupported Python syntax must not cause
+/// dependency slicing to silently discard a needed binding.
+pub(super) fn scalar_native_names(source: &str) -> Option<Vec<String>> {
+    if source.len() > 4096
+        || source
+            .bytes()
+            .filter(|b| matches!(b, b'(' | b'[' | b'{'))
+            .count()
+            > 128
+    {
+        return None;
+    }
+    let expression = py::Expr::parse(source, "<native scalar dependencies>").ok()?;
+    if !supported(&expression, 0, &mut 1024) {
+        return None;
+    }
+    fn collect(e: &py::Expr, reads: &mut Vec<String>) {
+        use py::Expr::*;
+        match e {
+            Constant(_) => {}
+            Name(n) => reads.push(n.id.to_string()),
+            UnaryOp(u) => collect(&u.operand, reads),
+            BinOp(b) => {
+                collect(&b.left, reads);
+                collect(&b.right, reads);
+            }
+            BoolOp(b) => {
+                for v in &b.values {
+                    collect(v, reads);
+                }
+            }
+            Compare(c) => {
+                collect(&c.left, reads);
+                for v in &c.comparators {
+                    collect(v, reads);
+                }
+            }
+            IfExp(c) => {
+                collect(&c.test, reads);
+                collect(&c.body, reads);
+                collect(&c.orelse, reads);
+            }
+            Call(c) => {
+                collect(&c.func, reads);
+                for v in &c.args {
+                    collect(v, reads);
+                }
+            }
+            _ => unreachable!("checked scalar native syntax"),
+        }
+    }
+    let mut reads = vec![];
+    collect(&expression, &mut reads);
+    Some(reads)
+}

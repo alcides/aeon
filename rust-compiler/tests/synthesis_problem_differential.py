@@ -118,7 +118,7 @@ def connected_corpus():
         yield q
 
 
-def oracle(q, compare=None):
+def oracle(q, compare=None, *, include_driver=False):
     from aeon.synthesis.identification import get_holes_info, incomplete_functions_and_holes, get_holes
     from aeon.synthesis.solver_problem import build_solver_problem
     from aeon.synthesis.joint import HoleSpec
@@ -190,6 +190,8 @@ def oracle(q, compare=None):
             }
         }
         if compare is not None:
+            if include_driver:
+                return compare(c, program, expected, problem, encoded, driver)
             return compare(c, program, expected, problem, encoded)
         return encoded
     except Exception as e:

@@ -713,19 +713,9 @@ pub fn build_solver_problem(
     })
 }
 
-/// Check a complete model candidate against the actual original program.
-/// Solver satisfiability is never itself a successful type check. This
-/// checks the ordinary compiler refinements and ownership, not fitness or
-/// runtime-only decorators such as @require.
-pub fn validate_candidate(
-    ctx: &TypingContext,
-    program: &Term,
-    expected: &Type,
-    model: (&SolverProblem, &[Term]),
-    fresh: &mut FreshCounter,
-    registry: &ConstructorRegistry,
-    timeout_ms: u32,
-) -> Result<crate::verification_driver::CheckedCore> {
+/// Complete a candidate privately. No caller receives an executable program
+/// unless independent validation has passed.
+fn complete_candidate(program: &Term, model: (&SolverProblem, &[Term])) -> Result<Term> {
     let (problem, candidate) = model;
     if candidate.len() != problem.holes.len() {
         return Err(unsupported("joint candidate has wrong arity"));
@@ -754,10 +744,20 @@ pub fn validate_candidate(
     if !get_holes(&program).map_err(proof_error)?.is_empty() {
         return Err(unsupported("joint candidate left unresolved program holes"));
     }
-    let program = populate_mutual_companions(&program);
-    Ok(crate::verification_driver::CheckedCore::check(
+    Ok(populate_mutual_companions(&program))
+}
+
+fn check_completed(
+    ctx: &TypingContext,
+    program: &Term,
+    expected: &Type,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> crate::verification_driver::CheckedCore {
+    crate::verification_driver::CheckedCore::check(
         ctx,
-        &program,
+        program,
         expected,
         fresh,
         registry,
@@ -766,7 +766,75 @@ pub fn validate_candidate(
             source_path: None,
             strict_decidable: false,
         },
+    )
+}
+
+/// Independent ordinary compiler refinement/ownership report, not a
+/// logical witness or runtime specification check.
+pub fn validate_candidate(
+    ctx: &TypingContext,
+    program: &Term,
+    expected: &Type,
+    model: (&SolverProblem, &[Term]),
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> Result<crate::verification_driver::CheckedCore> {
+    let completed = complete_candidate(program, model)?;
+    Ok(check_completed(
+        ctx, &completed, expected, fresh, registry, timeout_ms,
     ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct CandidateCheck {
+    pub check: std::result::Result<crate::verification_driver::CheckedCore, String>,
+    pub witness: crate::smt_solver::WitnessCheck,
+    pub logical_and_type_checked: bool,
+    pub runtime: crate::runtime::RuntimeSpecReport,
+}
+
+/// Run runtime validation only after both independent logical and original
+/// program checks have passed. On failure retain evidence but never execute
+/// the candidate. A passed runtime report only covers the current supported
+/// satisfaction seam, not arbitrary objectives or full backend search.
+pub fn check_candidate(
+    ctx: &TypingContext,
+    program: &Term,
+    expected: &Type,
+    model: (&SolverProblem, &[Term], &Metadata),
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> CandidateCheck {
+    let (problem, candidate, metadata) = model;
+    let witness = crate::smt_solver::verify_joint_witness(problem, candidate, timeout_ms, registry);
+    let completed = complete_candidate(program, (problem, candidate));
+    let check = completed
+        .as_ref()
+        .map(|complete| check_completed(ctx, complete, expected, fresh, registry, timeout_ms))
+        .map_err(|e| format!("{e:?}"));
+    let logical_and_type_checked =
+        witness.proved() && check.as_ref().is_ok_and(|report| report.accepted());
+    let runtime = if logical_and_type_checked {
+        crate::runtime::check_runtime(
+            program,
+            completed.as_ref().expect("checked completed candidate"),
+            metadata,
+            registry,
+            timeout_ms,
+        )
+    } else {
+        crate::runtime::RuntimeSpecReport::skipped(
+            "independent logical or whole-program validation failed",
+        )
+    };
+    CandidateCheck {
+        check,
+        witness,
+        logical_and_type_checked,
+        runtime,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -774,61 +842,52 @@ pub struct CheckedSearch {
     pub problem: SolverProblem,
     pub search: crate::smt_solver::JointSearch,
     /// One actual whole-program refinement/ownership report per candidate.
-    /// Errors in constructing the check are explicit; never a proof.
     pub checks: Vec<std::result::Result<crate::verification_driver::CheckedCore, String>>,
-    /// Independent validity of the decoded logical clauses (not runtime fitness).
     pub witnesses: Vec<crate::smt_solver::WitnessCheck>,
-    /// Both independent logical and whole-program checks must pass. This
-    /// signal does not include execution, fitness, or other specifications.
+    /// Both independent logical and whole-program checks must pass.
     pub logical_and_type_checked: Vec<bool>,
+    /// Executed scalar example/require reports, or explicit rejection,
+    /// unsupported/skip. No public backend acceptance/cutover yet.
+    pub runtime: Vec<crate::runtime::RuntimeSpecReport>,
 }
 pub fn checked_search(
     ctx: &TypingContext,
     program: &Term,
     expected: &Type,
-    problem: SolverProblem,
+    problem_and_metadata: (SolverProblem, &Metadata),
     limits: (usize, u32),
     fresh: &mut FreshCounter,
     registry: &ConstructorRegistry,
 ) -> CheckedSearch {
+    let (problem, metadata) = problem_and_metadata;
     let (max_models, timeout_ms) = limits;
     let search = crate::smt_solver::search_joint_z3(&problem, max_models, timeout_ms);
-    let checks: Vec<_> = search
-        .candidates
-        .iter()
-        .map(|candidate| {
-            validate_candidate(
-                ctx,
-                program,
-                expected,
-                (&problem, candidate),
-                fresh,
-                registry,
-                timeout_ms,
-            )
-            .map_err(|e| format!("{e:?}"))
-        })
-        .collect();
-    let witnesses: Vec<_> = search
-        .candidates
-        .iter()
-        .map(|candidate| {
-            crate::smt_solver::verify_joint_witness(&problem, candidate, timeout_ms, registry)
-        })
-        .collect();
-    let logical_and_type_checked = witnesses
-        .iter()
-        .zip(&checks)
-        .map(|(witness, checked)| {
-            witness.proved() && checked.as_ref().is_ok_and(|report| report.accepted())
-        })
-        .collect();
+    let mut checks = vec![];
+    let mut witnesses = vec![];
+    let mut logical_and_type_checked = vec![];
+    let mut runtime = vec![];
+    for candidate in &search.candidates {
+        let evidence = check_candidate(
+            ctx,
+            program,
+            expected,
+            (&problem, candidate, metadata),
+            fresh,
+            registry,
+            timeout_ms,
+        );
+        checks.push(evidence.check);
+        witnesses.push(evidence.witness);
+        logical_and_type_checked.push(evidence.logical_and_type_checked);
+        runtime.push(evidence.runtime);
+    }
     CheckedSearch {
         problem,
         search,
         checks,
         witnesses,
         logical_and_type_checked,
+        runtime,
     }
 }
 

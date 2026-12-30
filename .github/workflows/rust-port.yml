@@ -98,6 +98,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/verification_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native shared SMT model search and independent candidate validation (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/joint_smt_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native scalar candidate runtime specifications without Python PATH
+        run: .venv/bin/python rust-compiler/tests/synthesis_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native theorem completion smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/theorem_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native partial tactic-state smoke (Python absent from PATH)

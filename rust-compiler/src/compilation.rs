@@ -546,10 +546,36 @@ impl CompilationSession {
             &linked.context,
             &linked.core,
             &top,
-            problem,
+            (problem, &linked.metadata),
             (max_models, timeout_ms),
             &mut self.fresh,
             &unit.registry,
+        ))
+    }
+
+    /// Validate an explicitly supplied candidate against the actual checked
+    /// linked sketch, including the supported scalar runtime specifications.
+    pub fn synthesis_candidate(
+        &mut self,
+        unit: &CompiledUnit,
+        lexical_only: bool,
+        terms: &[crate::ast::Term],
+        timeout_ms: u32,
+    ) -> Result<crate::synthesis_problem::CandidateCheck, crate::synthesis_problem::ProblemError>
+    {
+        let problem = self.synthesis_problem(unit, lexical_only, timeout_ms)?;
+        let linked = self
+            .link_unit(unit)
+            .map_err(|e| crate::synthesis_problem::ProblemError::Unsupported(format!("{e:?}")))?;
+        let top = crate::ast::Type::new(crate::ast::TypeNode::Top, crate::ast::default_location());
+        Ok(crate::synthesis_problem::check_candidate(
+            &linked.context,
+            &linked.core,
+            &top,
+            (&problem, terms, &linked.metadata),
+            &mut self.fresh,
+            &unit.registry,
+            timeout_ms,
         ))
     }
 

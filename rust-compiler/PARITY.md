@@ -2973,3 +2973,38 @@ those selected by a solver. A separate whole-program compiler check must
 also pass. Neither is evidence of execution, `@require`, property sampling,
 bounded-CNF validation, or fitness; keep these further acceptance stages
 distinct before exposing a native synthesis result.
+
+### Scalar candidate runtime specifications
+
+Completion and execution are distinct. Construct one candidate program by
+exact whole-hole substitution, preserving the original top-level bindings;
+run both the independent decoded logical witness and ordinary compiler
+checks first. A failed, inconclusive or malformed result must never reach
+the evaluator. The current native satisfaction seam executes actual
+generated scalar `@require` and `@example` helpers, not their symbolic
+counterparts. Requirements run first, add no objective dimensions, and
+must equal zero; only then collect numerical example helper results.
+A finite nonzero actual result rejects, not a proof failure. Evaluator
+error, unsupported operation, resource exhaustion and timeout are distinct
+from an observed specification mismatch.
+
+Match source prefix and suffix semantics: prebind the static prefix up
+to the first hole-bearing definition; with any requirement, compute only
+each helper's actual transitive candidate dependencies, preserve lexical
+binding identities (including supported native scalar free reads), and
+reuse one candidate-local environment and values. With no requirement,
+walk the complete suffix once to collect examples. Duplicate goals are
+deduplicated in metadata order. Unrelated failing objectives do not run
+ahead of a failed requirement. Unknown native dependency syntax or
+unimplemented mutual binding groups are explicit deferrals; do not
+pretend a dependency was unnecessary. The runtime budget is enforced
+while interpreting, separately from the solver and structural budgets.
+
+Compare actual source bundled evaluation, generated helper scores,
+underlying error categories, observed output and binding evaluation
+counts. Include a candidate that proves an exact Real clause but
+fails its actual IEEE Float example. Bounded-CNF checks remain before
+execution and unported declarations block the runtime stage. CSV,
+arbitrary fitness/optimization, sampled property and other unsupported
+goals cannot be silently counted as accepted. This seam is not yet a full
+backend candidate archive or public synthesis result.
