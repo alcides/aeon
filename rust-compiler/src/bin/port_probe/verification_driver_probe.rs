@@ -38,6 +38,11 @@ pub enum Request {
         #[serde(default)]
         joint_models: Option<usize>,
     },
+    JointWitness {
+        problem: aeon_compiler::synthesis_problem::SolverProblem,
+        candidate: Vec<Term>,
+        timeout_ms: u32,
+    },
     LiteralModels {
         entries: Vec<Entry>,
         holes: Vec<aeon_compiler::literal_models::LiteralHole>,
@@ -242,6 +247,17 @@ pub fn run(req: Request) -> Value {
                 }
             }
         }
+        Request::JointWitness {
+            problem,
+            candidate,
+            timeout_ms,
+        } => serde_json::to_value(aeon_compiler::smt_solver::verify_joint_witness(
+            &problem,
+            &candidate,
+            timeout_ms,
+            &ConstructorRegistry::default(),
+        ))
+        .expect("serializable witness"),
         Request::LiteralModels {
             entries,
             holes,

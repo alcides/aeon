@@ -4470,3 +4470,83 @@ synthesis and public LSP/CLI.
   typechecking with satisfying runtime-only specifications. General
   search, guarded joint reflection, ordinary callable/provider/GPU, and
   full public CLI/LSP remain outstanding.
+
+### Checkpoint 65 — independent native decoded-model witness validation
+
+- `joint_witness.rs` adds a fresh-context native validity check separate
+  from `joint_smt.rs` model construction. It decodes only the exact
+  abstraction sequence in the schema, verifies that every body is a
+  closed, well-sorted first-order function of its exact formal names,
+  and checks all schemas even if the clause list is empty. Explicit holes,
+  wrong lambda identity/arity/sort, duplicate schema symbols or hole
+  names, unbound variables and unknown calls fail. Zero-formal functions
+  retain the checked Int dummy argument. No search solver, previous model,
+  fallback uninterpreted function or implicit guessed variable participates.
+- Native `core_liquid::liquefy` supplies actual source-shaped predicates.
+  The native primitive SMT translator evaluates them in exact-name
+  environments; each joint function application binds all formal arguments
+  simultaneously to actual values and admits only the closed candidate
+  definition. Each ordered clause is checked as an independent negated
+  implication with free symbolic inputs, equivalent to falsifying universal
+  validity. A SAT result retains the first failing clause index and live
+  counterexample model; unknown, timeout, resource, and unsupported remain
+  separate. The combined deadline and traversal limits do not silently
+  skip clauses. A fresh context prevents accidentally proving the
+  candidate using the search model's constraints.
+- Actual source comparison in `joint_smt_differential.py` now requires all
+  emitted decoded candidates to pass native and independently translated
+  **source** logical clauses as well as native and actual source
+  refinement/ownership checks. `CheckedSearch` retains each ordinary
+  compiler check, each independent witness result and a combined
+  `logical_and_type_checked` flag. This flag is not an accepted synthesis
+  result. Runtime example/require/CSV/property, bounded-CNF, fitness and
+  optimization checks remain pending.
+- New `joint_witness_differential.py` exercises preselected model products
+  instead of only solver-selected examples: 35 direct queries against the
+  real source liquid translator and Z3 falsifiers (15 valid, 15 invalid,
+  four malformed candidate rejections and one explicit zero-budget
+  timeout). Cases include negative/unbounded Int, Bool, rational Float,
+  exact lambda and captured inputs, argument-order changes, multiple
+  interacting functions/clauses, conditional implication, branch and
+  vacuous-clause controls. Native-only guards additionally reject malformed
+  exact symbols, wrong formal IDs, unbound/unused body, wrong sort, duplicate
+  hole, wrong call arity and resource limits. The focused PATH-absent
+  smoke now covers these 35 direct and all 73 actual checked-source search
+  comparisons (63 decoded products, five unsatisfiable, seven construction
+  rejections); recomputed after AST-equivalent formatting, zero differences.
+- Hosted checkpoint 64 Rust and Docs workflows passed. Python full suite
+  failed 33 tests (31 established cvc5 construction API failures, one
+  sklearn removed classifier, one additional imported-class typeclass
+  synthesis budget exhaustion), 7549 passed, 303 skipped, 30 subtests
+  passed. The Python source and original tests are unchanged since
+  checkpoint 63; the extra budget-exhaustion result was reproduced once
+  under concurrent local validation, not classified as a compiler-port
+  regression or claimed fixed. Optional RL-MCTS: same cvc5 API failure,
+  42 passed. No Python production changes.
+- Verified 270 Rust tests with LLVM required, all-targets/all-features
+  build, fmt, Clippy -D warnings and all three generated tables. Focused
+  original Python joint SMT suite: 15 passed/15 deselected/six warnings.
+  Installed CLI: 65 exact comparisons and 65 native-only checks, with one
+  contract and three each unsupported/resource/library guard in each run,
+  zero mismatches. Standalone NDArray PATH-absent smoke: 588 actual
+  checked-source comparisons, zero mismatches, LLVM 19.1.7; raw
+  descriptor and owner/version witness checks executed.
+- Initial concurrent complete runs of the aggregate and NDArray smoke
+  each hit the unchanged 180-second transport deadline in a batch.
+  The retry uses optional smaller isolated LLVM-only transport batches
+  (16 locally, three workers); 64 remains the default. Neither
+  per-program time limits, fixture membership, comparison logic, nor
+  the transport deadline changed. Non-LLVM aggregate batches retain
+  their original 64 requests and sequential execution. The standalone
+  retry passed in about 20 minutes, including the independent source
+  owner/version witness checks.
+- Complete aggregate retry succeeded: **67,355 requests, zero
+  mismatches** (+35 independent decoded witness requests), about 32
+  minutes with three isolated workers and 16-request LLVM transports.
+  Initial transport failures are not counted as completed comparisons.
+- **Next:** actual runtime satisfaction gate and generated helper
+  evaluation for scalar `@example` and `@require`, including dependency
+  slicing, shared candidate bindings and distinction between false
+  specifications and failures/timeouts. Native sampled property,
+  bounded-CNF, full joint search/archive orchestration, other backends,
+  and public CLI/LSP remain outstanding. Python remains authoritative.

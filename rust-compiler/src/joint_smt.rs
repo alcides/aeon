@@ -35,7 +35,7 @@ pub struct JointSearch {
     pub candidates: Vec<Vec<Term>>,
     pub end: SearchEnd,
 }
-fn sort(t: &Type) -> Result<Sort> {
+pub(super) fn sort(t: &Type) -> Result<Sort> {
     for (name, s) in [
         ("Int", Sort::int()),
         ("Bool", Sort::bool()),

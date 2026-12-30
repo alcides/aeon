@@ -771,10 +771,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--probe", required=True, type=Path)
     parser.add_argument("--jobs", type=int, default=1, choices=range(1, 5))
+    parser.add_argument("--batch-size", type=int, default=64, choices=(16, 32, 64))
     args = parser.parse_args()
     requests = list(corpus())
     requests[0]["request"]["engine_details"] = True
-    batches = list(itertools.batched(requests, 64))
+    batches = list(itertools.batched(requests, args.batch_size))
     # No concurrent fixture reuse: every comparison keeps the native PATH
     # absent, the independent actual source oracle and the same deadlines.
     directories = [q["request"]["cwd"] for q in requests]

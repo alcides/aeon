@@ -1318,6 +1318,9 @@ fn verify_inner(
 #[path = "joint_smt.rs"]
 mod joint_smt;
 pub use joint_smt::{JointSearch, SearchEnd, search_joint_z3};
+#[path = "joint_witness.rs"]
+mod joint_witness;
+pub use joint_witness::{WitnessCheck, verify_joint_witness};
 
 #[cfg(test)]
 mod tests {

@@ -2948,3 +2948,28 @@ candidate rejection separately. A verified type alone does not discharge
 runtime-only property, example, require, CSV, bounded-CNF or fitness checks.
 No public native synthesis cutover until these checks and backend search
 orchestration are implemented and characterized.
+
+### Independent decoded witness
+
+A native model is accepted as logical evidence only after the actual decoded
+Aeon syntax has been liquefied and its complete product of definitions applied
+to every ordered shared clause. Each implication is independently negated
+and checked for a counterexample in a fresh Z3 context, without the search
+model, its assumptions, or an uninterpreted stand-in for a candidate. Use
+exact hole/formal identities (including recorded abstraction binders),
+typed Int/Bool/Real arguments and result, and simultaneous definitions.
+Missing bodies, unresolved holes, malformed lambda wrappers, unbound
+variables, bad arities/sorts, duplicate schemas, and unresolved calls are
+not validity, including when a problem has no clauses. Free clause variables
+represent universally quantified inputs through satisfiability of the
+negation. Stop on the first invalid, unsupported, unknown, timed-out, or
+resource-exhausted check and preserve its category; only prove all clauses
+when every check is UNSAT. The checker has one explicit cumulative deadline
+per witness rather than unbounded per-clause retries.
+
+Compare against the actual source liquid conversion and independent Z3
+negated-clause checks, including known-invalid candidates rather than only
+those selected by a solver. A separate whole-program compiler check must
+also pass. Neither is evidence of execution, `@require`, property sampling,
+bounded-CNF validation, or fitness; keep these further acceptance stages
+distinct before exposing a native synthesis result.

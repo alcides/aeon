@@ -20,7 +20,7 @@ use crate::{
     vc_display::simplify_expr,
     vcs::{Constraint, ConstraintNode},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 const MAX_DEFS: usize = 512;
@@ -86,7 +86,7 @@ pub struct HoleSpec {
     pub ctx: TypingContext,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SolverHole {
     pub name: Name,
     pub symbol: Name,
@@ -94,13 +94,13 @@ pub struct SolverHole {
     pub abstractions: Vec<Name>,
     pub base: Type,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SolverClause {
     pub variables: Vec<(Name, Type)>,
     pub premise: Liquid,
     pub conclusion: Liquid,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SolverProblem {
     pub holes: Vec<SolverHole>,
     pub clauses: Vec<SolverClause>,
@@ -776,6 +776,11 @@ pub struct CheckedSearch {
     /// One actual whole-program refinement/ownership report per candidate.
     /// Errors in constructing the check are explicit; never a proof.
     pub checks: Vec<std::result::Result<crate::verification_driver::CheckedCore, String>>,
+    /// Independent validity of the decoded logical clauses (not runtime fitness).
+    pub witnesses: Vec<crate::smt_solver::WitnessCheck>,
+    /// Both independent logical and whole-program checks must pass. This
+    /// signal does not include execution, fitness, or other specifications.
+    pub logical_and_type_checked: Vec<bool>,
 }
 pub fn checked_search(
     ctx: &TypingContext,
@@ -788,7 +793,7 @@ pub fn checked_search(
 ) -> CheckedSearch {
     let (max_models, timeout_ms) = limits;
     let search = crate::smt_solver::search_joint_z3(&problem, max_models, timeout_ms);
-    let checks = search
+    let checks: Vec<_> = search
         .candidates
         .iter()
         .map(|candidate| {
@@ -804,10 +809,26 @@ pub fn checked_search(
             .map_err(|e| format!("{e:?}"))
         })
         .collect();
+    let witnesses: Vec<_> = search
+        .candidates
+        .iter()
+        .map(|candidate| {
+            crate::smt_solver::verify_joint_witness(&problem, candidate, timeout_ms, registry)
+        })
+        .collect();
+    let logical_and_type_checked = witnesses
+        .iter()
+        .zip(&checks)
+        .map(|(witness, checked)| {
+            witness.proved() && checked.as_ref().is_ok_and(|report| report.accepted())
+        })
+        .collect();
     CheckedSearch {
         problem,
         search,
         checks,
+        witnesses,
+        logical_and_type_checked,
     }
 }
 

@@ -56,6 +56,7 @@ import verification_driver_differential  # noqa: E402
 import theorem_completion_differential  # noqa: E402
 import synthesis_problem_differential  # noqa: E402
 import joint_smt_differential  # noqa: E402
+import joint_witness_differential  # noqa: E402
 import tactic_state_differential  # noqa: E402
 import literal_models_differential  # noqa: E402
 import compilation_differential  # noqa: E402
@@ -254,6 +255,9 @@ def compare_batch(probe, batch):
         result = json.loads(line)
         if request["op"] == "verification_driver" and request["request"].get("joint_models") is not None:
             result, expected = joint_smt_differential.compare(request, result)
+        elif request["op"] == "verification_driver" and request["request"]["kind"] == "joint_witness":
+            result = joint_witness_differential.normalize(result)
+            expected = joint_witness_differential.oracle(request)
         else:
             expected = oracle(request)
         if (
@@ -274,13 +278,15 @@ def compare_batch(probe, batch):
     return len(batch), mismatches, details
 
 
-def compare_batches(probe, requests, llvm_jobs):
+def compare_batches(probe, requests, llvm_jobs, llvm_batch_size=64):
     """Bounded parallelism only for isolated LLVM checked-file batches.
 
     Other corpus families keep their original process/order. The LLVM
     fixture builder gives each request a dedicated temporary directory;
     independent source and native executions use that same fixture.
-    Never co-run overlapping directories, split a batch, or skip a row.
+    Never co-run overlapping directories or skip a row. Optionally shrink
+    only isolated LLVM transport batches on contended workers, retaining
+    the per-transport deadline and every per-program limit.
     """
     from collections import deque
     from concurrent.futures import ProcessPoolExecutor
@@ -306,12 +312,20 @@ def compare_batches(probe, requests, llvm_jobs):
         report(future.result())
         active.difference_update(dirs)
 
-    if llvm_jobs == 1:
+    def transport_batches():
         for batch in itertools.batched(requests, 64):
+            dirs = {r["request"]["cwd"] for r in batch if r["op"] == "llvm_cpu"}
+            if len(dirs) == len(batch):
+                yield from itertools.batched(batch, llvm_batch_size)
+            else:
+                yield batch
+
+    if llvm_jobs == 1:
+        for batch in transport_batches():
             report(compare_batch(probe, batch))
     else:
         with ProcessPoolExecutor(max_workers=llvm_jobs, mp_context=get_context("spawn")) as workers:
-            for batch in itertools.batched(requests, 64):
+            for batch in transport_batches():
                 dirs = {r["request"]["cwd"] for r in batch if r["op"] == "llvm_cpu"}
                 if len(dirs) == len(batch):
                     while pending and (len(pending) >= llvm_jobs or dirs & active):
@@ -337,6 +351,13 @@ def main():
         choices=range(1, 5),
         default=1,
         help="Parallel isolated LLVM fixture batches; all other requests stay sequential.",
+    )
+    parser.add_argument(
+        "--llvm-batch-size",
+        type=int,
+        choices=(16, 32, 64),
+        default=64,
+        help="Transport size for isolated LLVM batches only; no per-case deadline changes.",
     )
     args = parser.parse_args()
     # Bound transport and retained oracle data as the corpus grows. Each
@@ -417,6 +438,7 @@ def main():
         synthesis_problem_differential.corpus(),
         synthesis_problem_differential.connected_corpus(),
         joint_smt_differential.corpus(),
+        joint_witness_differential.corpus(),
         tactic_state_differential.corpus(),
         tactic_state_differential.connected_corpus(),
         literal_models_differential.corpus(),
@@ -436,7 +458,7 @@ def main():
     )
     # As before, 64 requests per transport with an unchanged 180-second
     # per-batch guard. No per-program time limit or corpus membership change.
-    return compare_batches(args.probe.resolve(), requests, args.llvm_jobs)
+    return compare_batches(args.probe.resolve(), requests, args.llvm_jobs, args.llvm_batch_size)
 
 
 if __name__ == "__main__":

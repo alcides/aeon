@@ -130,6 +130,7 @@ def compare(request, native):
         actual_terms = [[decode("term", t) for t in cand] for cand in native["search"]["candidates"]]
         actual_witnesses = [witness(ctx, program, expected, problem, cand) for cand in actual_terms]
         native_checks = [isinstance(c, dict) and "Ok" in c and not c["Ok"]["diagnostics"] for c in native["checks"]]
+        native_logical = [x["status"] == "valid" and x["clauses"] == len(problem.clauses) for x in native["witnesses"]]
         status = query_status(problem)
         # Native candidates must all satisfy the actual source clauses; require
         # exact agreement on independent source and native validation.
@@ -138,6 +139,8 @@ def compare(request, native):
             "all_logical": all(x[0] for x in reference),
             "whole": [x[1] for x in reference],
             "validation_agrees": True,
+            "logical_validation_agrees": True,
+            "combined_validation_agrees": True,
             "distinct": distinct(problem, [c.terms for c in source]),
             "end": "limit" if len(source) == max_models else "unsat",
             "status": status,
@@ -147,6 +150,8 @@ def compare(request, native):
             "all_logical": all(x[0] for x in actual_witnesses),
             "whole": [x[1] for x in actual_witnesses],
             "validation_agrees": native_checks == [x[1] for x in actual_witnesses],
+            "logical_validation_agrees": native_logical == [x[0] for x in actual_witnesses],
+            "combined_validation_agrees": native["logical_and_type_checked"] == [a and b for a, b in actual_witnesses],
             "distinct": distinct(problem, actual_terms),
             "end": native["search"]["end"]["status"],
             "status": "sat" if actual_terms else native["search"]["end"]["status"],
