@@ -792,6 +792,10 @@ pub struct CandidateCheck {
     pub witness: crate::smt_solver::WitnessCheck,
     pub logical_and_type_checked: bool,
     pub bounded_cnf: crate::bounded_cnf::CnfCheck,
+    pub property_plan: crate::property_sampling::PropertyPlan,
+    pub property_runtime: crate::runtime::PropertyRuntimeReport,
+    /// All currently supported satisfaction gates passed; not backend cutover.
+    pub satisfaction_checked: bool,
     pub runtime: crate::runtime::RuntimeSpecReport,
 }
 
@@ -808,7 +812,32 @@ pub fn check_candidate(
     registry: &ConstructorRegistry,
     timeout_ms: u32,
 ) -> CandidateCheck {
-    let (problem, candidate, metadata) = model;
+    let plan =
+        crate::property_sampling::prepare(ctx, program, model.2, registry, fresh, timeout_ms);
+    check_candidate_with_plan(
+        ctx,
+        program,
+        expected,
+        (model, &plan),
+        fresh,
+        registry,
+        timeout_ms,
+    )
+}
+
+fn check_candidate_with_plan(
+    ctx: &TypingContext,
+    program: &Term,
+    expected: &Type,
+    prepared: (
+        (&SolverProblem, &[Term], &Metadata),
+        &crate::property_sampling::PropertyPlan,
+    ),
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> CandidateCheck {
+    let ((problem, candidate, metadata), plan) = prepared;
     let witness = crate::smt_solver::verify_joint_witness(problem, candidate, timeout_ms, registry);
     let completed = complete_candidate(program, (problem, candidate));
     let check = completed
@@ -827,7 +856,9 @@ pub fn check_candidate(
             "independent logical or whole-program validation failed",
         )
     };
-    let runtime = if logical_and_type_checked && bounded_cnf.passed() {
+    let prepared = matches!(plan, crate::property_sampling::PropertyPlan::Ready { .. });
+    let verified = logical_and_type_checked && bounded_cnf.passed();
+    let runtime = if verified && prepared {
         crate::runtime::check_runtime(
             program,
             completed.as_ref().expect("checked completed candidate"),
@@ -837,14 +868,52 @@ pub fn check_candidate(
         )
     } else {
         crate::runtime::RuntimeSpecReport::skipped(
-            "independent logical, whole-program, or bounded-CNF validation failed",
+            "independent logical, whole-program, bounded-CNF validation or property preparation failed",
         )
     };
+    let property_runtime = if verified && !prepared {
+        // Report explicit preparation rejection without evaluating any candidate code.
+        crate::runtime::check_properties(
+            program,
+            completed.as_ref().expect("checked candidate"),
+            plan,
+            registry,
+            timeout_ms,
+        )
+    } else if verified
+        && matches!(
+            &runtime.end,
+            crate::runtime::RuntimeSpecEnd::Passed
+                | crate::runtime::RuntimeSpecEnd::Rejected {
+                    kind: crate::decorators::GoalKind::Example | crate::decorators::GoalKind::Csv,
+                    ..
+                }
+        )
+    {
+        // Source bundles numerical and sampled checks, so a finite nonzero
+        // example/CSV score doesn't suppress the independently evaluated property.
+        // But failed requirements and runtime errors do short-circuit.
+        crate::runtime::check_properties(
+            program,
+            completed.as_ref().expect("checked candidate"),
+            plan,
+            registry,
+            timeout_ms,
+        )
+    } else {
+        crate::runtime::PropertyRuntimeReport::skipped(
+            "prior candidate gate did not permit property execution",
+        )
+    };
+    let satisfaction_checked = verified && runtime.passed() && property_runtime.passed();
     CandidateCheck {
         check,
         witness,
         logical_and_type_checked,
         bounded_cnf,
+        property_plan: plan.clone(),
+        property_runtime,
+        satisfaction_checked,
         runtime,
     }
 }
@@ -859,6 +928,10 @@ pub struct CheckedSearch {
     /// Both independent logical and whole-program checks must pass.
     pub logical_and_type_checked: Vec<bool>,
     pub bounded_cnf: Vec<crate::bounded_cnf::CnfCheck>,
+    /// Fixed corpus is prepared once using the original sketch, not per model.
+    pub property_plan: crate::property_sampling::PropertyPlan,
+    pub property_runtime: Vec<crate::runtime::PropertyRuntimeReport>,
+    pub satisfaction_checked: Vec<bool>,
     /// Executed scalar example/require reports, or explicit rejection,
     /// unsupported/skip. No public backend acceptance/cutover yet.
     pub runtime: Vec<crate::runtime::RuntimeSpecReport>,
@@ -874,18 +947,22 @@ pub fn checked_search(
 ) -> CheckedSearch {
     let (problem, metadata) = problem_and_metadata;
     let (max_models, timeout_ms) = limits;
+    let plan =
+        crate::property_sampling::prepare(ctx, program, metadata, registry, fresh, timeout_ms);
     let search = crate::smt_solver::search_joint_z3(&problem, max_models, timeout_ms);
     let mut checks = vec![];
     let mut witnesses = vec![];
     let mut logical_and_type_checked = vec![];
     let mut bounded_cnf = vec![];
     let mut runtime = vec![];
+    let mut property_runtime = vec![];
+    let mut satisfaction_checked = vec![];
     for candidate in &search.candidates {
-        let evidence = check_candidate(
+        let evidence = check_candidate_with_plan(
             ctx,
             program,
             expected,
-            (&problem, candidate, metadata),
+            ((&problem, candidate, metadata), &plan),
             fresh,
             registry,
             timeout_ms,
@@ -895,6 +972,8 @@ pub fn checked_search(
         logical_and_type_checked.push(evidence.logical_and_type_checked);
         bounded_cnf.push(evidence.bounded_cnf);
         runtime.push(evidence.runtime);
+        property_runtime.push(evidence.property_runtime);
+        satisfaction_checked.push(evidence.satisfaction_checked);
     }
     CheckedSearch {
         problem,
@@ -903,6 +982,9 @@ pub fn checked_search(
         witnesses,
         logical_and_type_checked,
         bounded_cnf,
+        property_plan: plan,
+        property_runtime,
+        satisfaction_checked,
         runtime,
     }
 }

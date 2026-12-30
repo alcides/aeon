@@ -40,6 +40,11 @@ pub enum Request {
         #[serde(default)]
         joint_models: Option<usize>,
     },
+    PropertySamples {
+        ty: Type,
+        seed: aeon_compiler::ast::DecimalInt,
+        count: usize,
+    },
     CnfNormalize {
         term: Term,
         allowed: Vec<aeon_compiler::name::Name>,
@@ -265,6 +270,21 @@ pub fn run(req: Request) -> Value {
                 Err(ProblemError::Unsupported(reason)) => {
                     json!({"error":"SynthesisNotSuccessful","reason":reason})
                 }
+            }
+        }
+        Request::PropertySamples { ty, seed, count } => {
+            let ctx = TypingContext::new(vec![]);
+            match aeon_compiler::property_sampling::scalar_samples(
+                &ctx,
+                &ty,
+                &seed.0,
+                count,
+                &ConstructorRegistry::default(),
+                &mut FreshCounter::default(),
+                1000,
+            ) {
+                Ok(samples) => json!({"status":"ready","samples":samples}),
+                Err(e) => serde_json::to_value(e).expect("serializable property preparation error"),
             }
         }
         Request::CnfNormalize {

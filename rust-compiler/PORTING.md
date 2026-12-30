@@ -4733,3 +4733,98 @@ synthesis and public LSP/CLI.
   comparisons. Group relevance and unimplemented dependent/ADT inputs,
   general archive/optimization, other synthesis backends and remaining
   public CLI/LSP/GPU still pending. Python remains authoritative.
+
+### Checkpoint 68 — deterministic scalar property corpus and actual property runtime
+
+- `property_sampling.rs` adds actual fixed corpus preparation on the
+  original checked sketch, using the source's text-based property
+  metadata matching and exact transitive references to hole-bearing
+  definitions. Unrelated properties are not checked/deferrals, relevant
+  malformed polymorphic/non-Bool properties explicitly fail, and
+  relevant unsupported refined/dependent/ADT input types block
+  preparation. Only the source's minimal-context unrefined scalar
+  random-search generator is currently ported; no invented substitution
+  for other domains or alternate synthesis backends.
+- Actual source `TypeSampler` revealed the initial unrefined scalar
+  leaf has no SMT completions; the real closed terminal order is Int
+  -2..10, Bool True/False, Float -1/-0.5/0/0.5/1/2, String empty/a/b/
+  hello/space. Native CPython integer-seeded MT19937 implements the
+  exact unsigned choice stream including singleton-hole draws, positive/
+  negative and multi-word seeds. Use source default count 100 for
+  falsy metadata, per-argument seed index*7919, separate evolving
+  streams, and fixed per-shape corpus cache. Each distinct closed
+  literal is independently checked by the actual native compiler and
+  evaluated by the native runtime input-validator construction. Same
+  literal/goal/context verification can be reused; no open candidate
+  input dependencies. Native explicit bounds cover count, total
+  cells, traversal, attempts, solver and wall-time resource limits.
+- Source checked-source session and raw SMT search now prepare this
+  corpus once and reuse it across model candidates. The actual
+  runtime checks require logical/refinement/ownership and bounded-CNF
+  success. Separate scalar observations and sampled property reports
+  remain distinct, including preparation, each actual trial outcome,
+  output, complete source failure count, and combined satisfaction
+  evidence. The actual interpreter prebinds static prefix once per
+  property and then evaluates the whole candidate suffix for every
+  prebuilt source-shaped call. No stale result cache across cases or
+  candidates. Preserve true/false/nonBoolean, underlying execution
+  exceptions (counted as failures by source), resource/timeout/
+  unsupported as distinct outcomes. Only a complete zero-failure
+  sampled check passes, not proof for unsampled values. Requirements
+  still short-circuit; finite example/CSV failure does not suppress
+  separate property checking. Unsupported preparation blocks execution.
+- New PATH-absent scalar smoke: **89 comparisons / 2,080 independently
+  checked literal samples**, 86 ready sequences including zero-count
+  and a stream crossing MT state boundary, two explicit unsupported
+  domains and one native sample resource guard. Exact oracle is
+  source `TypeSampler.sample`, with actual source literal terminal
+  order independently checked, not a reconstruction of expected
+  random draws. Runtime smoke extends to 90 fixed source candidate
+  checks and 13 actual searches /26 candidates (153 property trials),
+  using actual source `property_corpora_for_targets` and
+  `make_property_fitness`, source compiler/witness/source structural
+  and runtime gates. Compare actual selected names, typed cases,
+  each observed outcome, source failure count and output, plus
+  ordinary scalar runtime evidence. Tests cover relevant and irrelevant
+  properties, helper reachability, relational/multiple arguments,
+  independently cached same-shape corpus, nullary, falsy default
+  100 and Boolean sample counts, refined input explicitly deferred,
+  require rejection preventing sampled checking, plus a proof-valid
+  exact Real expression whose IEEE Float runtime property actually
+  fails. Native-only tests also exercise seeded RNG and actual
+  runtime trial exception/failure count and zero-deadline partial
+  outcome. Exploratory second relational-model request hit native
+  solver timeout; source iterator did not give an independently
+  comparable termination reason. This new runtime fixture checks
+  one relational candidate, while multi-model fixed corpus reuse is
+  covered by the finite three-model scalar search. No existing
+  corpus cases/budgets removed; no timeout counted as success.
+- Final complete aggregate: **67,732 requests, zero mismatches**
+  (+89 scalar sampling, +14 direct and +2 search-runtime comparisons);
+  aggregate direct dispatch independently verified 412 requests. Full
+  aggregate about 28 minutes, three isolated workers, 16-request LLVM
+  transport batches; unchanged per-case limits, 180-second transport
+  guard and default64. Final PATH-absent scalar/runtime smoke rerun
+  after independently AST-equivalent formatting changes; 2,080 source
+  literal samples and 153 property trials matched, including observed
+  proof-valid runtime property rejection. Existing 185 CNF and 35+73
+  joint SMT focused comparisons also passed. Separate standalone
+  PATH-absent NDArray: **588 actual checked-source machine comparisons,
+  zero mismatches**, LLVM19.1.7, including reference descriptor and
+  owner/version witnesses; about 17 minutes. Installed CLI 65 exact
+  and 65 native-only, each one contract and three each unsupported,
+  resource and library guard, zero differences.
+- 278 Rust tests with LLVM required; all-targets/all-features build,
+  strict Clippy, fmt, three generated table checks and final precommit
+  passed. Original Python focused joint Z3 subset 15 passed/15
+  deselected/six warnings; original source property-fitness suite nine
+  passed/six warnings. No Python production or original test changes.
+  Exact checkpoint 67 hosted Docs passed, Rust running at publication
+  check; Python full suite established 32 failures (31 cvc5 construction
+  API, one removed sklearn classifier), 7551 passed, 302 skipped, 30
+  subtests; optional RL-MCTS one established cvc5 failure/42 passes.
+- **Next:** actual refined/dependent scalar corpus generation using
+  native literal models and exact dependent type substitution; then
+  ADT/other source grammar generation and full archive/optimization,
+  other backends, remaining public CLI/LSP/GPU. Explicit unported
+  domains remain preparation blockers, Python authoritative.

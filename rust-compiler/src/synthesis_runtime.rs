@@ -498,9 +498,6 @@ pub(crate) fn check_runtime(
     let mut goals = vec![];
     let mut deferred = None;
     for (_, entry) in &metadata.functions {
-        if entry.property.is_some() {
-            deferred = Some("sampled property checks are not ported".into());
-        }
         for goal in entry.goals.iter().flatten() {
             if goals.contains(goal) {
                 continue;
@@ -562,6 +559,214 @@ pub(crate) fn check_runtime(
         evaluated_bindings: runtime.order,
         output: runtime.evaluator.output,
     }
+}
+
+/// Sampled property results keep observed failures distinct from faults,
+/// while retaining the source's numerical failure-count result whenever
+/// every case genuinely ran. No speculative counterexample is fabricated.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PropertyTrial {
+    Passed,
+    False,
+    NonBoolean,
+    Error { category: String },
+    Timeout,
+    ResourceLimit,
+    Unsupported { reason: String },
+}
+#[derive(Debug, Serialize)]
+pub struct PropertyOutcome {
+    pub name: Name,
+    pub trials: Vec<PropertyTrial>,
+    pub failures: Option<usize>,
+}
+#[derive(Debug, Serialize)]
+pub struct PropertyRuntimeReport {
+    pub end: RuntimeSpecEnd,
+    pub properties: Vec<PropertyOutcome>,
+    pub output: String,
+}
+impl PropertyRuntimeReport {
+    pub fn skipped(reason: impl Into<String>) -> Self {
+        Self {
+            end: RuntimeSpecEnd::Skipped {
+                reason: reason.into(),
+            },
+            properties: vec![],
+            output: String::new(),
+        }
+    }
+    pub fn passed(&self) -> bool {
+        matches!(self.end, RuntimeSpecEnd::Passed)
+    }
+}
+fn property_call(corpus: &crate::property_sampling::PropertyCorpus, args: &[Term]) -> Term {
+    args.iter().fold(variable(&corpus.name), |fun, arg| {
+        Term::new(
+            TermNode::Application {
+                fun,
+                arg: arg.clone(),
+            },
+            default_location(),
+        )
+    })
+}
+fn replace_suffix_tail(bindings: &[Binding<'_>], mut tail: Term) -> Term {
+    for binding in bindings.iter().rev() {
+        let mut node = (*binding.term.node).clone();
+        match &mut node {
+            TermNode::Let { body, .. } | TermNode::Rec { body, .. } => *body = tail,
+            _ => unreachable!("binding spine"),
+        }
+        tail = Term::new(node, binding.term.loc.clone());
+    }
+    tail
+}
+
+/// Execute each fixed source-shaped corpus against the checked completed
+/// program, as source make_property_fitness does. The static prefix is
+/// evaluated once per property; each argument tuple executes the entire
+/// suffix with that prefix, not a stale cached function value from a
+/// previous trial or another candidate.
+pub(crate) fn check_properties(
+    original: &Term,
+    completed: &Term,
+    plan: &crate::property_sampling::PropertyPlan,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> PropertyRuntimeReport {
+    use crate::property_sampling::PropertyPlan;
+    let mut report = PropertyRuntimeReport {
+        end: RuntimeSpecEnd::Passed,
+        properties: vec![],
+        output: String::new(),
+    };
+    let corpora = match plan {
+        PropertyPlan::Ready { corpora } => corpora,
+        PropertyPlan::Unsupported { reason } => {
+            report.end = unsupported(reason.clone());
+            return report;
+        }
+        PropertyPlan::ResourceLimit => {
+            report.end = RuntimeSpecEnd::ResourceLimit;
+            return report;
+        }
+        PropertyPlan::Timeout => {
+            report.end = RuntimeSpecEnd::Timeout;
+            return report;
+        }
+    };
+    if corpora.is_empty() {
+        return report;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.into());
+    let mut first_failure = None;
+    let mut first_error = None;
+    for corpus in corpora {
+        let mut runtime = match CandidateRuntime::new(original, completed, registry) {
+            Ok(runtime) => runtime,
+            Err(end) => {
+                report.end = end;
+                return report;
+            }
+        };
+        runtime.evaluator.deadline = Some(deadline);
+        for i in 0..runtime.anchor {
+            if let Err(end) = runtime.bind(i) {
+                report.end = end;
+                report.output.push_str(&runtime.evaluator.output);
+                return report;
+            }
+        }
+        let mut outcome = PropertyOutcome {
+            name: corpus.name.clone(),
+            trials: vec![],
+            failures: None,
+        };
+        let mut failures = 0;
+        for args in &corpus.cases {
+            if std::time::Instant::now() >= deadline {
+                outcome.trials.push(PropertyTrial::Timeout);
+                report.end = RuntimeSpecEnd::Timeout;
+                report.properties.push(outcome);
+                report.output.push_str(&runtime.evaluator.output);
+                return report;
+            }
+            let term = replace_suffix_tail(
+                &runtime.bindings[runtime.anchor..],
+                property_call(corpus, args),
+            );
+            let evaluated = runtime.evaluator.eval(&term, runtime.env, 0);
+            let evaluated = if std::time::Instant::now() >= deadline {
+                Err(RuntimeError::Timeout)
+            } else {
+                evaluated
+            };
+            match evaluated.as_deref() {
+                Ok(RuntimeValue::Bool(true)) => outcome.trials.push(PropertyTrial::Passed),
+                Ok(RuntimeValue::Bool(false)) => {
+                    outcome.trials.push(PropertyTrial::False);
+                    failures += 1;
+                }
+                Ok(_) => {
+                    outcome.trials.push(PropertyTrial::NonBoolean);
+                    failures += 1;
+                }
+                Err(RuntimeError::Timeout) => {
+                    outcome.trials.push(PropertyTrial::Timeout);
+                    report.end = RuntimeSpecEnd::Timeout;
+                    report.properties.push(outcome);
+                    report.output.push_str(&runtime.evaluator.output);
+                    return report;
+                }
+                Err(RuntimeError::ResourceLimit) => {
+                    outcome.trials.push(PropertyTrial::ResourceLimit);
+                    report.end = RuntimeSpecEnd::ResourceLimit;
+                    report.properties.push(outcome);
+                    report.output.push_str(&runtime.evaluator.output);
+                    return report;
+                }
+                Err(RuntimeError::UnsupportedNative(reason)) => {
+                    outcome.trials.push(PropertyTrial::Unsupported {
+                        reason: reason.clone(),
+                    });
+                    report.end = unsupported(reason.clone());
+                    report.properties.push(outcome);
+                    report.output.push_str(&runtime.evaluator.output);
+                    return report;
+                }
+                Err(error) => {
+                    // Source counts a raised case as failure, but it does not
+                    // constitute an independently observed false predicate.
+                    let category = error.category().to_owned();
+                    outcome.trials.push(PropertyTrial::Error {
+                        category: category.clone(),
+                    });
+                    failures += 1;
+                    if first_error.is_none() {
+                        first_error = Some(RuntimeSpecEnd::Error {
+                            category,
+                            reason: format!("property {} execution: {error:?}", corpus.name),
+                        });
+                    }
+                }
+            }
+        }
+        outcome.failures = Some(failures);
+        if failures > 0 && first_failure.is_none() {
+            first_failure = Some(RuntimeSpecEnd::Rejected {
+                function: corpus.name.clone(),
+                kind: GoalKind::Property,
+            });
+        }
+        report.properties.push(outcome);
+        report.output.push_str(&runtime.evaluator.output);
+    }
+    report.end = first_error
+        .or(first_failure)
+        .unwrap_or(RuntimeSpecEnd::Passed);
+    report
 }
 
 #[cfg(test)]
@@ -758,5 +963,62 @@ mod tests {
             ),
             Err(RuntimeSpecEnd::Unsupported { .. })
         ));
+    }
+    #[test]
+    fn actual_property_trials_keep_errors_and_partial_timeout_separate() {
+        let f = Name::new("f", 70);
+        let law = Name::new("law", 71);
+        let x = Name::new("x", 72);
+        let app = |op: &str, a: Term, b: Term| {
+            term(TermNode::Application {
+                fun: term(TermNode::Application {
+                    fun: variable(&Name::new(op, 0)),
+                    arg: a,
+                }),
+                arg: b,
+            })
+        };
+        let value = term(TermNode::If {
+            cond: app("==", variable(&x), integer(0)),
+            then: app("==", app("/", integer(1), integer(0)), integer(0)),
+            otherwise: term(TermNode::Literal {
+                literal: CoreValue::Bool(true),
+                ty: Type::builtin("Bool"),
+            }),
+        });
+        let closure = term(TermNode::Abstraction {
+            var_name: x.clone(),
+            body: value,
+        });
+        let law_term = binding(&law, closure, integer(1));
+        let original = binding(
+            &f,
+            term(TermNode::Hole {
+                name: Name::new("h", 73),
+            }),
+            law_term.clone(),
+        );
+        let completed = binding(&f, integer(2), law_term);
+        let plan = crate::property_sampling::PropertyPlan::Ready {
+            corpora: vec![crate::property_sampling::PropertyCorpus {
+                name: law,
+                args: vec![(x, Type::builtin("Int"))],
+                cases: vec![vec![integer(0)], vec![integer(1)]],
+            }],
+        };
+        let registry = ConstructorRegistry::default();
+        let report = check_properties(&original, &completed, &plan, &registry, 1000);
+        assert!(matches!(report.end, RuntimeSpecEnd::Error { .. }));
+        assert_eq!(report.properties[0].failures, Some(1));
+        assert!(
+            matches!(&report.properties[0].trials[0],PropertyTrial::Error{category} if category=="ZeroDivisionError")
+        );
+        assert!(matches!(
+            report.properties[0].trials[1],
+            PropertyTrial::Passed
+        ));
+        let expired = check_properties(&original, &completed, &plan, &registry, 0);
+        assert!(matches!(expired.end, RuntimeSpecEnd::Timeout));
+        assert_eq!(expired.properties[0].failures, None);
     }
 }

@@ -3042,3 +3042,42 @@ cache. Keep the actual Int or Float-bit helper values and report the
 failed gate separately. Do not interpret structurally rejected candidates
 as CSV counterexamples or solver unsatisfiability, or claim property,
 arbitrary fitness/optimization, or public backend coverage yet.
+
+### Deterministic sampled property corpus and actual runtime
+
+Property satisfaction is still distinct from a symbolic proof. Select
+properties on the original sketch, matching the source's text-based
+metadata convention and exact referenced binder identities across the
+definition graph. Only properties that reach a synthesis target are
+relevant, including through helper definitions; deliberately unrelated
+properties do not force a spurious unsupported result. Reject relevant
+malformed/polymorphic or unimplemented argument domains rather than
+pretending their samples were generated.
+
+The initial supported generator is the source's minimal-context random
+walk for unrefined Int, Bool, Float and String. Its ordered closed literal
+productions, CPython integer-seeded MT19937 choice stream (including the
+singleton hole draw), sample count/default, per-argument seed and cached
+corpus are characterized against the **actual source TypeSampler**, not
+arbitrary test values. Verify closed inputs through the ordinary compiler
+and a real native input-evaluation check; a fixed corpus must never
+depend on an unresolved target. Prepare the corpus before searching and
+reuse it for every candidate. A non-scalar, refined/dependent type or
+unimplemented generator is an explicit preparation blocker until its
+actual source behaviour is ported; native resource/timeout guards do
+not mean an empty property corpus passed.
+
+After logical/type/structural and required runtime gates, run each
+actual source-shaped property application on the completed program.
+Prebind the original candidate's static prefix once per property and
+execute the entire suffix for each fixed argument tuple, exactly as
+source property fitness does. Only actual Bool True passes. False and
+non-Boolean values fail; an actual execution exception counts toward
+the source failure score but is retained as an error rather than an
+observed false predicate. Resource/timeout/unsupported is not a
+completed score. Compare actual case values, order, observed outcomes
+and failure counts against source corpus generation and evaluation.
+Scalar numerical rejection and property rejection retain independent
+evidence; requirements short-circuit before property execution. Do not
+interpret a passed sampled property as proof for unsampled inputs or
+a complete native synthesis backend result.

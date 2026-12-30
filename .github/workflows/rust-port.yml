@@ -100,6 +100,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/joint_smt_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native bounded CNF structural contract without Python PATH
         run: .venv/bin/python rust-compiler/tests/bounded_cnf_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native deterministic property corpus sampling without Python PATH
+        run: .venv/bin/python rust-compiler/tests/property_sampling_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native scalar candidate runtime specifications without Python PATH
         run: .venv/bin/python rust-compiler/tests/synthesis_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native theorem completion smoke (Python absent from PATH)

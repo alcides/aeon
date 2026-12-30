@@ -19,6 +19,12 @@ from core_typing_differential import n
 from joint_smt_differential import witness
 from llvm_cpu_differential import request
 from synthesis_problem_differential import oracle as source_problem
+from property_sampling_differential import (
+    property_plan_expected,
+    normalize_plan,
+    check_properties_source,
+    normalize_property_report,
+)
 
 
 def corpus():
@@ -140,6 +146,42 @@ def corpus():
         )
 
     yield q("def f:Int:=?h; @property(4) def related(x:Int):Bool:=f >= 0;", [2], ("f", "related"))
+    for value in (0, 2):
+        yield q(
+            "def f:Int:=?h; @property(5) def p(x:Int)(y:Bool):Bool:= (f+x=x) || y; "
+            "@property(3) def irrelevant(x:Int):Bool:=x=x;",
+            [value],
+            ("f",),
+        )
+    yield q(
+        "def f:Int:=?h; def helper(x:Int):Int:=f+x; @property(4) def law(x:Int):Bool:=helper x=x+2;",
+        [2],
+        ("f", "helper", "law"),
+    )
+    yield q("def f:Int:=?h; @property(3) def law:Bool:= f=1;", [1], ("f",))
+    yield q("def f:Int:=?h; @property(0) def law(x:Bool):Bool:= f >= 0;", [1], ("f",))
+    yield q("def f:Int:=?h; @property(true) def law(x:Bool):Bool:= f >= 0;", [1], ("f",))
+    yield q(
+        "def f:Int:=?h; @property(4) def law(x:Int):Bool:= f+x=x+1; @property(4) def law2(y:Int):Bool:=f+y=y+1;",
+        [1],
+        ("f",),
+    )
+    yield q(
+        "def f:Float:=?hf; def g:Float:=?hg; @property(4) def law(x:Float):Bool:= f+g=0.3;",
+        [ratio(1.0, 10.0), ratio(1.0, 5.0)],
+        ("f", "g"),
+    )
+    yield q(
+        "def f:Float:=?hf; def g:Float:=?hg; @property(4) def law(x:Float):Bool:= f+g=0.5;",
+        [ratio(1.0, 4.0), ratio(1.0, 4.0)],
+        ("f", "g"),
+    )
+    yield q("def f:Int:=?h; @property(4) def law(x:{v:Int|v>=0}):Bool:= f >= 0;", [1], ("f",))
+    yield q("def f:Int:=?h; @property(4) def irrelevant(x:{v:Int|v>=0}):Bool:=x>=0;", [1], ("f",))
+    for value in (0, 1):
+        yield q("@require(f=1) def f:Int:=?h; @property(4) def law(x:Int):Bool:=f>=0;", [value], ("f",))
+    yield q("def f:Int:=?h; @property(-1) def law(x:Int):Bool:=f>=0;", [1], ("f",))
+
     # Source cache must not evaluate an unrelated failing binding on the
     # requirement slice; with no require, the source walks the suffix.
     for value in (0, 1):
@@ -163,41 +205,85 @@ def compare_terms(query, native, encoded_terms):
     def actual(ctx, program, expected, problem, encoded, driver):
         del encoded
         terms = [decode("term", t) for t in encoded_terms]
+        plan, corpora, property_anchor = property_plan_expected(driver, ctx, program)
+
+        def bundle(result, completed=None):
+            verified = result["logical_and_type_checked"] and result["bounded_cnf"] == "passed"
+            if verified and plan["status"] != "ready":
+                props = {"status": plan["status"], "properties": [], "output": ""}
+            elif (
+                verified
+                and completed is not None
+                and (
+                    result["status"] == "passed"
+                    or result["status"] == "rejected"
+                    and not any(k == "require" and v != 0 for k, v in result["observations"])
+                )
+            ):
+                props = (
+                    check_properties_source(driver, completed, corpora, property_anchor)
+                    if corpora
+                    else {"status": "passed", "properties": [], "output": ""}
+                )
+            else:
+                props = {"status": "skipped", "properties": [], "output": ""}
+            return {
+                **result,
+                "property_plan": plan,
+                "property_runtime": props,
+                "satisfaction_checked": verified and result["status"] == "passed" and props["status"] == "passed",
+            }
+
         logical, whole = witness(ctx, program, expected, problem, terms)
         ready = logical and whole
         if not ready:
-            return {
-                "logical_and_type_checked": False,
-                "bounded_cnf": "skipped",
-                "status": "skipped",
-                "observations": [],
-                "binding_counts": {},
-            }
+            return bundle(
+                {
+                    "logical_and_type_checked": False,
+                    "bounded_cnf": "skipped",
+                    "status": "skipped",
+                    "observations": [],
+                    "binding_counts": {},
+                }
+            )
         completed = program
         for hole, candidate in zip(problem.holes, terms, strict=True):
             completed = substitution(completed, candidate, hole.name)
         all_goals = list(dict.fromkeys(g for entry in driver.metadata.values() for g in entry.get("goals", [])))
         goals = [g for g in all_goals if g.kind in ("require", "example", "csv")]
-        defer = any(g.kind not in ("require", "example", "csv") for g in all_goals) or any(
-            "property" in entry for entry in driver.metadata.values()
-        )
+        defer = any(g.kind not in ("require", "example", "csv") for g in all_goals)
         # Actual source structural check before any runtime.
         if not bounded_cnf.check_program(completed, driver.metadata):
-            return {
-                "logical_and_type_checked": True,
-                "bounded_cnf": "rejected",
-                "status": "skipped",
-                "observations": [],
-                "binding_counts": {},
-            }
+            return bundle(
+                {
+                    "logical_and_type_checked": True,
+                    "bounded_cnf": "rejected",
+                    "status": "skipped",
+                    "observations": [],
+                    "binding_counts": {},
+                }
+            )
+        if plan["status"] != "ready":
+            return bundle(
+                {
+                    "logical_and_type_checked": True,
+                    "bounded_cnf": "passed",
+                    "status": "skipped",
+                    "observations": [],
+                    "binding_counts": {},
+                }
+            )
         if not goals:
-            return {
-                "logical_and_type_checked": True,
-                "bounded_cnf": "passed",
-                "status": "unsupported" if defer else "passed",
-                "observations": [],
-                "binding_counts": {},
-            }
+            return bundle(
+                {
+                    "logical_and_type_checked": True,
+                    "bounded_cnf": "passed",
+                    "status": "unsupported" if defer else "passed",
+                    "observations": [],
+                    "binding_counts": {},
+                },
+                completed,
+            )
         driver.prepare_execution()
         targets = incomplete_functions_and_holes(driver.typing_ctx, program)
         anchor = targets[0][0]
@@ -275,7 +361,7 @@ def compare_terms(query, native, encoded_terms):
             result["error_category"] = underlying_errors[-1]
         if query.get("compare_output"):
             result["output"] = output.getvalue()
-        return result
+        return bundle(result, completed)
 
     expected = source_problem(query, actual, include_driver=True)
     if "error" in expected:
@@ -294,6 +380,9 @@ def compare_terms(query, native, encoded_terms):
     observed = {
         "logical_and_type_checked": native["logical_and_type_checked"],
         "bounded_cnf": native["bounded_cnf"]["end"]["status"],
+        "property_plan": normalize_plan(native["property_plan"]),
+        "property_runtime": normalize_property_report(native["property_runtime"]),
+        "satisfaction_checked": native["satisfaction_checked"],
         "status": runtime["end"]["status"],
         "observations": [(o["kind"], raw_value(o["value"])) for o in runtime["observations"]],
         "binding_counts": dict(
@@ -322,6 +411,12 @@ def search_corpus():
         ("@bounded_cnf(1) def f(x:Bool):{v:Bool|v=x}:=?h;", 2, ("f",)),
         (r'@bounded_cnf(1) @csv_data("true,true\nfalse,true") def f(x:Bool):Bool:=?h;', 2, ("f",)),
         (r'@csv_data("1") def f:{v:Int|0<=v && v<=2}:=?h;', 3, ("f",)),
+        ("def f:{v:Int|0<=v && v<=2}:=?h; @property(4) def law(x:Int):Bool:=f>=0;", 3, ("f",)),
+        (
+            "def f(x:Int):Int:=?hf; def g(x:Int):Int:=?hg; @property(4) def related(x:Int):Bool:=f x + g x=x+7;",
+            1,
+            ("f", "g"),
+        ),
         (
             "def a:{v:Int|0<=v && v<=1}:=?ha; def b:{v:Int|0<=v && v<=1}:=?hb; @require(a + b = 1) def score:Int:=a+b;",
             4,
@@ -349,6 +444,9 @@ def compare_search(query, native):
             "logical_and_type_checked": native["logical_and_type_checked"][index],
             "runtime": native["runtime"][index],
             "bounded_cnf": native["bounded_cnf"][index],
+            "property_plan": native["property_plan"],
+            "property_runtime": native["property_runtime"][index],
+            "satisfaction_checked": native["satisfaction_checked"][index],
         }
         a, b = compare_terms(query, result, terms)
         checked.append(a)

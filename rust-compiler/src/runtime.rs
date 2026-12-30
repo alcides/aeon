@@ -25,8 +25,11 @@ mod runtime_native_scalar;
 mod synthesis_runtime;
 pub use runtime_contracts::{Blame, ContractViolation};
 use runtime_contracts::{ContractClosure, ContractState};
-pub(crate) use synthesis_runtime::check_runtime;
-pub use synthesis_runtime::{Observation, RuntimeSpecEnd, RuntimeSpecReport};
+pub use synthesis_runtime::{
+    Observation, PropertyOutcome, PropertyRuntimeReport, PropertyTrial, RuntimeSpecEnd,
+    RuntimeSpecReport,
+};
+pub(crate) use synthesis_runtime::{check_properties, check_runtime};
 
 type Value = Rc<RuntimeValue>;
 type Env = usize;
