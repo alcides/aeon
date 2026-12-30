@@ -28,7 +28,7 @@ fn truth() -> Liquid {
 fn key(l: &Liquid) -> Result<Key> {
     candidate_key(l).map_err(|_| TypingError::ResourceLimit)
 }
-fn prelude() -> Signatures {
+pub(crate) fn prelude() -> Signatures {
     let a = Type::new(
         TypeNode::Var {
             name: Name::unresolved("a"),
@@ -329,6 +329,31 @@ fn possible(
     }
     Ok(result)
 }
+/// Source build_qualifier_candidates: adapt only the supplied finite
+/// atoms to this occurrence's canonical argument slots and sort-check.
+pub(crate) fn search_qualifier_candidates(
+    ctx: &TypingContext,
+    occurrence: &Liquid,
+    atoms: &[Liquid],
+) -> Result<Vec<Liquid>> {
+    let (_, slots) = hole_parts(occurrence)?;
+    let lc = hole_context(Some(ctx), slots)?;
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for q in atoms {
+        if let Some(q) = adapt(slots, q)?
+            && check(&lc, &q, &Type::builtin("Bool"))?
+            && seen.insert(key(&q)?)
+        {
+            if out.len() >= 4096 {
+                return Err(TypingError::ResourceLimit);
+            }
+            out.push(q);
+        }
+    }
+    Ok(out)
+}
+
 pub fn initial_assignment(
     c: &Constraint,
     ctx: Option<&TypingContext>,

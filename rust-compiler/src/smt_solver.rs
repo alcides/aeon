@@ -1292,6 +1292,34 @@ pub(crate) fn model_witnesses(
         })
     })
 }
+/// Translate source Synquid counterexample groups as ORs, sharing one
+/// actual nominal carrier/symbol table within the current Z3 context.
+/// Keep this distinct from joint literal model groups (which use AND).
+pub(crate) fn search_counterexample_disjunctions(
+    groups: &[Vec<Clause>],
+    registry: &ConstructorRegistry,
+) -> Result<Vec<Bool>> {
+    if groups.iter().map(Vec::len).sum::<usize>() > 4096 {
+        return unsupported("search formula resource limit");
+    }
+    let expanded = groups
+        .iter()
+        .map(|g| g.iter().map(expand_clause).collect::<Result<Vec<_>>>())
+        .collect::<Result<Vec<_>>>()?;
+    let empty = Scope::default();
+    let mut t = Translator::new(&empty, registry);
+    expanded
+        .iter()
+        .map(|group| {
+            let formulas = group
+                .iter()
+                .map(|c| counterexample_formula(&mut t, c))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Bool::or(&formulas.iter().collect::<Vec<_>>()))
+        })
+        .collect()
+}
+
 pub fn verify(
     vc: &Constraint,
     scope: Scope,

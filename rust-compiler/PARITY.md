@@ -3200,3 +3200,80 @@ production; the full walk owns those scopes. Linked surrounding-sketch
 QTT callback, property-input lexical filtering/runtime validation,
 retry/fallback policy, remaining synthesis scheduling and full
 backend/CLI integration are still separate tasks.
+
+### Native recursive context, fold production and branch-first IFAB
+
+The TDSyn synthesis context must be prepared from the actual checked
+recursive declaration, not just the printed name of an in-scope
+function. With a real `decreasing_by` metric, align the declaration's
+type/refinement and value formals with the actual body. Freshen callee
+formals and substitute dependent argument and result contracts; attach
+the lexicographic less-than and all nonnegative callee conditions at
+the last admissible scalar/datatype formal when all metric variables
+are in scope. Retain the distinct caller metric identities. Replace
+exact lexical bindings (including mutual siblings) in place, preserving
+trusted context and order; incompatible/missing sibling metrics yield
+Top. Ordinary TDSyn preparation does not open unmeasured recursion;
+explicit source recursive-context fallback erases final return contracts.
+Do not infer a metric by name. This is a new synthesis hypothesis and
+does not discharge ordinary termination obligations.
+
+Generate actual recursive folds before the randomized ordinary
+backward families: use registered constructor and decreasing
+non-eliminator entries from the source-ordered indexed library, reverse
+the first datatype argument's matching variables, avoid reusing a
+datatype variable already supplied, and preserve scalar argument
+reuse and exact dependent substitutions. Bound the source call list at
+four and fold list at eight accepted closed productions. Consume one
+recursive constructor slot and fill other slots from actual lexical
+variables. Evaluate source feasibility before yielding the ordered
+folds; whole-partial QTT still filters each consumed candidate. A fold
+does not make the entire program valid.
+
+The native finite Synquid vocabulary retains all actual source
+harvested typed qualifier atoms and nested Boolean templates,
+substituting out-of-scope placeholders according to their exact sorts
+and visible grammar binders. Condition vocabulary excludes atoms
+mentioning registered datatype values. Ordered relational guard
+descriptions include in-scope direct operands, and template
+instantiation over visible Int variables and 0/1; ordinary pair,
+triple and quadruple conjunction fallback retains source caps and
+order. A logical condition is not an executable guard unless
+realization actually succeeds; measure/addition fallback only compiles
+the already-inferred condition using its actual in-scope signature.
+
+The native weakest-assignment/MUSFIX solver is distinct from ordinary
+verification Horn solving. Start all unknowns at true (or supplied
+seed valuations), apply actual Horn substitutions, require each
+predicate's creation-scope nonemptiness, and on a violated clause
+freeze its head and only strengthen negative occurrences. Use actual
+tracked Z3 selector assumptions, unsat cores, MARCO subset/superset
+blocking and premise consistency so contradiction between individually
+nonempty predicates cannot prove an arbitrary head. Enumerate
+syntactically minimal sufficient sets and discard stronger valuations
+only by actual semantic implication in each predicate's creation
+scope. Preserve incomparable alternatives and exact status;
+partial enumeration is unknown, not exhaustion or a usable guard.
+Source set-valued results are compared without arbitrary solver
+discovery order; generated executable guard/branch order is compared.
+Native concrete validity caching is exact structural and local to the
+solve; source alpha-key/session-wide incremental cache and shared
+translation performance are not claimed. Nominal carriers are shared
+within each actual counterexample formula transaction; distinct solver
+transactions cannot alias duplicate datatype sort declarations.
+
+For branch-first IFAB, choose actual feasible closed source then-arms
+(close, literal and forward application), build the branch-local finite
+predicate and nonempty witness, construct actual native core typing
+VCs under that assumption and use the actual weakest solver, not a
+guessed guard. Minimize conditions semantically, retain realizable
+guards, and explicitly report unsupported logical-only realizations.
+TDSyn's actual eight-arm/one-second subdeadline and source ordinary
+three-hole fallback apply only after real branch inference is
+inconclusive. Inferred branch returns a real else hole under the
+negated guard; QTT rejection of an inferred production is not a reason
+to fabricate a different branch. Bounded timeout/resource outcomes
+are distinct from successful proposals. Context-changing native lazy
+walk now consumes actual folds and abduction; whole-program
+verification and linked sketch QTT still separate, and complete
+eager/native backend scheduling/PBT input validation remain unported.

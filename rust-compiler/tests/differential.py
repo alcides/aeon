@@ -63,6 +63,10 @@ import property_sampling_differential  # noqa: E402
 import search_worklist_differential  # noqa: E402
 import search_components_differential  # noqa: E402
 import search_walk_differential  # noqa: E402
+import search_recursive_differential  # noqa: E402
+import search_guards_differential  # noqa: E402
+import search_weakest_differential  # noqa: E402
+import search_abduction_differential  # noqa: E402
 import tactic_state_differential  # noqa: E402
 import literal_models_differential  # noqa: E402
 import compilation_differential  # noqa: E402
@@ -95,6 +99,14 @@ def oracle(r):
             return search_components_differential.oracle(r)
         if r["request"]["kind"] in ("search_lazy_walk", "search_literal_completions", "search_source_walk"):
             return search_walk_differential.oracle(r)
+        if r["request"]["kind"] in ("search_recursive_fold", "search_recursive_context", "search_recursive_source"):
+            return search_recursive_differential.oracle(r)
+        if r["request"]["kind"] in ("search_guard_terms", "search_guard_vocabulary"):
+            return search_guards_differential.oracle(r)
+        if r["request"]["kind"] == "search_weakest":
+            return search_weakest_differential.oracle(r)
+        if r["request"]["kind"] in ("search_abduction", "search_abduced_branches"):
+            return search_abduction_differential.oracle(r)
         if r["request"]["kind"].startswith("search_"):
             return search_worklist_differential.oracle(r)
         if r["request"]["kind"].startswith("tactic_"):
@@ -292,6 +304,28 @@ def compare_batch(probe, batch):
         ):
             result = search_walk_differential.normalize(result)
             expected = search_walk_differential.oracle(request)
+        elif request["op"] == "verification_driver" and request["request"]["kind"] in (
+            "search_recursive_fold",
+            "search_recursive_context",
+            "search_recursive_source",
+        ):
+            result = search_recursive_differential.normalize(result)
+            expected = search_recursive_differential.oracle(request)
+        elif request["op"] == "verification_driver" and request["request"]["kind"] in (
+            "search_guard_terms",
+            "search_guard_vocabulary",
+        ):
+            result = search_guards_differential.normalize(result)
+            expected = search_guards_differential.oracle(request)
+        elif request["op"] == "verification_driver" and request["request"]["kind"] == "search_weakest":
+            result = search_weakest_differential.normalize(result)
+            expected = search_weakest_differential.oracle(request)
+        elif request["op"] == "verification_driver" and request["request"]["kind"] in (
+            "search_abduction",
+            "search_abduced_branches",
+        ):
+            result = search_abduction_differential.normalize(result)
+            expected = search_abduction_differential.oracle(request)
         elif request["op"] == "verification_driver" and request["request"]["kind"].startswith("search_"):
             result = search_worklist_differential.normalize(result)
             expected = search_worklist_differential.oracle(request)
@@ -487,6 +521,10 @@ def main():
         search_worklist_differential.corpus(),
         search_components_differential.corpus(),
         search_walk_differential.corpus(),
+        search_recursive_differential.corpus(),
+        search_guards_differential.corpus(),
+        search_weakest_differential.corpus(),
+        search_abduction_differential.corpus(),
         synthesis_runtime_differential.corpus(),
         synthesis_runtime_differential.search_corpus(),
         tactic_state_differential.corpus(),

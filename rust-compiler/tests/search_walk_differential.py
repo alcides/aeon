@@ -268,9 +268,10 @@ def source_oracle(r):
             info = get_holes_info(context, program, Y.Top(), targets, refined_types=True)
             sites = []
             for fun, names in targets:
-                skip = make_skip_fn(fun, driver.metadata)
                 for name in names:
                     goal, local = info[name]
+                    local = TDSynSynthesizer().prepare_context(local, program, fun, driver.metadata)
+                    skip = make_skip_fn(fun, driver.metadata)
                     hole = W.TypedHole(name, goal, local)
                     p = W.PartialAST(T.Hole(name), [hole], 0, expected_type=goal, context=local)
                     result = run_walk(p, skip, r["seed"], r["max_depth"], r["eager"])

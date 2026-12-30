@@ -5225,3 +5225,118 @@ synthesis and public LSP/CLI.
 - Full native differential run: **68,077 actual requests, zero
   mismatches**, including all 147 new source lazy walk and joint leaf
   comparisons. Source baseline and default compiler remain unchanged.
+
+### Checkpoint 73: decreasing recursive context and actual branch-first guard inference
+
+- Source `synquid/functions.recursive_context/weaken` and TDSyn
+  `prepare_context` → actual source owner lookup, type/refinement and
+  lambda formal alignment, fresh callee names and dependent substitution,
+  nonnegativity and lexicographic order at the last admissible parameter,
+  distinct caller metrics, mutual sibling metric arity/availability.
+  Exact binding replacement preserves lexical order and trusted context;
+  source explicit no-metric fallback erases return contracts and
+  ordinary TDSyn preparation leaves nonmetric context/skip unchanged.
+  Connected native compiled lazy hole sites now prepare the actual
+  recursive owner when a declared metric exists. Missing comparable
+  companion source value remains unsupported rather than treated as a
+  total recursive hypothesis.
+- Source `tdsyn/actions.recursive_fold_candidates` → actual registered
+  constructor/decreasing non-eliminator selection, source nearest tail
+  first then distinct datatype argument names, scalar reuse, dependent
+  substitutions, four recursive calls/eight feasible fold limit;
+  source eager fold list precedes random general production descriptions.
+  Actual whole-partial QTT filters folds when yielded. Native
+  `search_walk` consumes these rather than gating the family. Direct
+  source comparisons include recursor exclusion, missing vars, excluded
+  function/constructors, eager/deferred feasibility, wrong datatype
+  argument, logical domain, explicit source wellformedness failure
+  and QTT-rejected versus actual chosen fold. Four real lazy selections
+  choose the closed fold; no synthesized proof claim.
+- Source `synquid/qualifiers.vocabulary/condition_vocabulary`,
+  `guards.bool_terms_from_qualifier_atoms`, pair/triple/quad fallback,
+  `realize` and TDSyn `_compile_guard` → actual finite harvested
+  templates and subformula substitution, source sort checking, scoped
+  lexical identities, ordered integer operands/relational templates,
+  registered datatype exclusion from condition vocabulary, real
+  measure signature polymorphic instantiation and integer addition
+  fallback only for an already-inferred condition. Guard vocabulary
+  is a set; actual executable guard and conjunction order compared.
+- Source `synquid/solver.weakest_assignments` and `minimal_subsets`
+  → actual separate native weakest solver, True/seed initial valuations,
+  finite exact canonical qualifiers, creation-scope nonemptiness,
+  source split and frozen head, strengthen only actual negative
+  predicates. Native Z3 tracked assumptions, actual unsat cores,
+  MARCO subset/superset blocking, premise consistency check, semantic
+  minimization of entire conjunctions and partitioned unknowns.
+  Source status preserved independently from solutions: exhausted,
+  unknown, unsupported and valid. Definite concrete validity cache
+  uses exact structure in this solve, not source session alpha-cache
+  or claimed identical solver performance. Shared nominal SMT
+  carriers within actual counterexample formula transactions, fresh
+  solver contexts between transactions. No reuse of an unproved
+  predicate solution for a full verification result.
+- Source `synquid/abduction.abduce/branch_environment` → real
+  branch-local predicate, actual nonempty witness and core checker
+  constraints, weakest assignment inference and semantic guard
+  minimization, executable realization and explicit unsupported
+  logical-only conditions. Source `tdsyn/actions.abduced_if_candidates`
+  consumes actual source close/literal/forward then-arms, max eight
+  distinct branches, actual one-second subdeadline, real else hole
+  and negated guard via typed worklist. Native lazy scheduler now
+  reaches this route; genuine exhausted/inconclusive branch inference
+  enables ordinary three-hole conditional, not a fabricated or skipped
+  abduction. Whole candidate validation remains separate.
+- **157 focused actual source comparisons** (PATH absent on native
+  side): 57 recursive cases (26 fold queries/48 actual folds,
+  two matching explicit errors, 16 lazy selections including four
+  recursive fold selections, 10 direct context queries with mutual
+  and polymorphic binders, five compiled source contexts); 36 guard
+  cases (19 ordered guard queries, 232 singles/264 pairs/176 triples/
+  55 quads, 171 direct/195 compiled guard realizations, 17 actual
+  finite vocabulary queries/89 atoms and 87 condition atoms);
+  23 weakest queries (14 valid, four exhausted, four unknown, one
+  unsupported; 19 exact retained assignments, 72 actual native
+  unsat cores and 247 solver queries). 41 branch/abduction cases
+  (17 direct abductions, 12 actual conditions/10 realized guards,
+  nine valid/two exhausted/two unknown/three unsupported/one
+  inconsistent; eight actual branch production queries/four
+  inferred branches, 13 lazy selections/two abduced conditional
+  selections, three actual checked source maximum sites/three
+  complete proposals). All match source under the documented
+  ordered production/finite set contracts. Existing 147 walk
+  comparisons remain intact. Three new Rust tests check actual
+  weakening identities, visible guard operand order and actual MUS
+  alternatives/budget gates; prior gate test now checks the actual
+  ordinary fallback. 292 native tests pass with required LLVM,
+  38 focused original source tests pass. No Python production
+  changes; no full backend cutover or accepted PBT corpus claim.
+- Original source List-Null and List-Append enumerative regression tests
+  both passed, in addition to the 38 focused abduction, incremental
+  solver, guard and recursive TDSyn source tests. Existing native
+  147 walk/54 components/116 worklist comparisons, 111 scalar
+  sampling/2,231 independently checked values, 96 runtime candidates,
+  13 searches/26 candidates/206 property trials, theorem/tactic,
+  35+73 joint SMT and 185 bounded CNF regressions pass. Previous
+  nonunique model streams remain independently validated rather
+  than claimed identical (two direct streams differing /24 values,
+  two of three property corpora differing /40 values).
+- Final all-target/all-feature build, 292 required-LLVM Rust tests,
+  strict Clippy/fmt and all three generated checks pass. Both
+  installed native LLVM CLI modes: 65 exact results each, one
+  contract guard, three unsupported, three resource guards and
+  three library guards; zero mismatches.
+- Independent PATH-absent LLVM NDArray smoke: 588 actual checked-source
+  machine comparisons, zero mismatches (LLVM 19.1.7). Prior exact
+  checkpoint 72 hosted Docs workflow passed; Python full-suite
+  completed with 7,550 passed, 303 skipped, 30 subtests and the same
+  32 established dependency failures (31 cvc5 construction, one
+  removed sklearn classifier). Optional RL-MCTS repeats the cvc5
+  failure (42 passed, one failed). One extra skip in this hosted
+  run is reported as observed, not counted as a pass. These are
+  preceding-head results.
+- Prior exact checkpoint 72 hosted Rust workflow still in progress
+  when this checkpoint's local validation completed; do not claim
+  a hosted result for either the current head or unfinished run.
+- Full native differential run: **68,234 actual requests, zero
+  mismatches**, including all 157 new recursive/guard/weakest/IFAB
+  requests. Default Python compiler remains authoritative; no cutover.

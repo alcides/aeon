@@ -61,6 +61,71 @@ pub enum Request {
         #[serde(default)]
         registry: ConstructorRegistry,
     },
+    SearchRecursiveFold {
+        entries: Vec<Entry>,
+        hole: aeon_compiler::search_worklist::TypedHole,
+        policy: aeon_compiler::search_components::SkipPolicy,
+        eager: bool,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    SearchRecursiveContext {
+        entries: Vec<Entry>,
+        program: Term,
+        policy: aeon_compiler::search_components::SkipPolicy,
+        names: Vec<aeon_compiler::name::Name>,
+        #[serde(default)]
+        direct: bool,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    SearchRecursiveSource {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+    },
+    SearchGuardTerms {
+        entries: Vec<Entry>,
+        atoms: Vec<Liquid>,
+        guards: Vec<Liquid>,
+        max_terms: Option<usize>,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    SearchGuardVocabulary {
+        entries: Vec<Entry>,
+        goal: Type,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    SearchWeakest {
+        entries: Vec<Entry>,
+        constraints: Vec<aeon_compiler::vcs::Constraint>,
+        predicates: Vec<aeon_compiler::search_weakest::Predicate>,
+        initial: Vec<aeon_compiler::horn_solver::Assignment>,
+        max_checks: Option<usize>,
+        timeout_ms: u32,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    SearchAbduction {
+        entries: Vec<Entry>,
+        branch: Term,
+        goal: Type,
+        qualifiers: Option<Vec<Liquid>>,
+        timeout_ms: u32,
+        max_checks: Option<usize>,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    SearchAbducedBranches {
+        entries: Vec<Entry>,
+        hole: aeon_compiler::search_worklist::TypedHole,
+        policy: aeon_compiler::search_components::SkipPolicy,
+        eager: bool,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
     SearchLiteralCompletions {
         entries: Vec<Entry>,
         partial: aeon_compiler::search_worklist::Partial,
@@ -427,6 +492,235 @@ pub fn run(req: Request) -> Value {
                     json!({"report":walker.sample(&ctx, &partial, &policy, &mut fresh, &registry, options)?})
                 };
                 Ok(json!({"walk":selected,"random_witness":walker.random_witness().to_string()}))
+            })();
+            result.unwrap_or_else(|e| json!({"error":e}))
+        }
+        Request::SearchRecursiveFold {
+            entries,
+            hole,
+            policy,
+            eager,
+            registry,
+        } => {
+            use aeon_compiler::{
+                search_components::LibraryCache, search_recursive::recursive_fold_candidates,
+                search_walk::WalkError,
+            };
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let mut fresh = FreshCounter::default();
+            let result = (|| -> Result<Value, WalkError> {
+                let lib = LibraryCache::default().get(
+                    &ctx,
+                    &hole.hole.expected,
+                    hole.hole.refinement_domain,
+                    &policy,
+                    &mut fresh,
+                    &registry,
+                )?;
+                Ok(
+                    json!({"folds":recursive_fold_candidates(&ctx,&lib,&hole,&policy,&mut fresh,&registry,eager,5000)?}),
+                )
+            })();
+            result.unwrap_or_else(|e| json!({"error":e}))
+        }
+        Request::SearchRecursiveContext {
+            entries,
+            program,
+            policy,
+            names,
+            direct,
+            registry,
+        } => {
+            use aeon_compiler::search_recursive::{prepare_context, recursive_context};
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let mut fresh = FreshCounter::default();
+            let result = if direct {
+                recursive_context(&ctx, &program, &policy.target, &mut fresh, &registry)
+                    .map(|c| (c, policy))
+            } else {
+                prepare_context(&ctx, &program, &policy, &mut fresh, &registry)
+            };
+            match result {
+                Ok((context, policy)) => {
+                    json!({"bindings":names.iter().map(|n|(n,context.scope.type_of(n))).collect::<Vec<_>>(),"policy":policy})
+                }
+                Err(e) => json!({"error":e}),
+            }
+        }
+        Request::SearchRecursiveSource { cwd, package, path } => {
+            use aeon_compiler::{
+                compilation::{CompilationSession, CompileOptions},
+                module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+                search_components::SkipPolicy,
+                search_recursive::prepare_context,
+                search_walk::WalkError,
+            };
+            let mut session = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = session.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(false),
+                    ..Default::default()
+                },
+            );
+            if !outcome.accepted() {
+                return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
+            }
+            let unit = outcome.unit.expect("accepted unit");
+            let result = (|| -> Result<Value, WalkError> {
+                let linked = session.link_unit(&unit).map_err(|e| format!("{e:?}"))?;
+                let top = aeon_compiler::ast::Type::new(
+                    aeon_compiler::ast::TypeNode::Top,
+                    aeon_compiler::ast::default_location(),
+                );
+                let mut fresh = FreshCounter::default();
+                let holes = aeon_compiler::synthesis_problem::hole_specs(
+                    &linked.context,
+                    &linked.core,
+                    &top,
+                    &mut fresh,
+                    &unit.registry,
+                    5000,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+                let mut sites = vec![];
+                for spec in holes {
+                    let policy = SkipPolicy {
+                        target: spec.function.clone(),
+                        recursion: linked
+                            .metadata
+                            .get(&spec.function)
+                            .and_then(|m| m.recursion)
+                            .unwrap_or(false),
+                        unavailable: vec![],
+                    };
+                    let (context, policy) = prepare_context(
+                        &spec.ctx,
+                        &linked.core,
+                        &policy,
+                        &mut fresh,
+                        &unit.registry,
+                    )?;
+                    sites.push(json!({"name":spec.name,"function":spec.function,"goal":spec.ty,"before":spec.ctx.scope.type_of(&spec.function),
+                        "after":context.scope.type_of(&spec.function),"recursion":policy.recursion}));
+                }
+                Ok(json!({"sites":sites}))
+            })();
+            result.unwrap_or_else(|e| json!({"error":e}))
+        }
+        Request::SearchGuardTerms {
+            entries,
+            atoms,
+            guards,
+            max_terms,
+            registry,
+        } => {
+            use aeon_compiler::search_guards::{bool_terms, compile_guard, conjunctions, realize};
+            use aeon_compiler::search_walk::WalkError;
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let result = (|| -> Result<Value, WalkError> {
+                Ok(json!({"terms":bool_terms(&ctx,&atoms,max_terms)?,
+                    "pairs":conjunctions(&ctx,&atoms,12,2,24)?,"triples":conjunctions(&ctx,&atoms,12,3,16)?,
+                    "quads":conjunctions(&ctx,&atoms,12,4,12)?,
+                    "realized":guards.iter().map(|g|realize(&ctx,g,&registry)).collect::<Result<Vec<_>,_>>()?,
+                    "compiled":guards.iter().map(|g|compile_guard(&ctx,g,&registry)).collect::<Result<Vec<_>,_>>()?}))
+            })();
+            result.unwrap_or_else(|e| json!({"error":e}))
+        }
+        Request::SearchGuardVocabulary {
+            entries,
+            goal,
+            registry,
+        } => {
+            use aeon_compiler::search_guards::vocabulary;
+            use aeon_compiler::search_walk::WalkError;
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let result = (|| -> Result<Value, WalkError> {
+                Ok(
+                    json!({"vocabulary":vocabulary(&ctx,&goal,&registry,false)?,"condition":vocabulary(&ctx,&goal,&registry,true)?}),
+                )
+            })();
+            result.unwrap_or_else(|e| json!({"error":e}))
+        }
+        Request::SearchWeakest {
+            entries,
+            constraints,
+            predicates,
+            initial,
+            max_checks,
+            timeout_ms,
+            registry,
+        } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            match aeon_compiler::search_weakest::weakest_assignments(
+                Some(&ctx),
+                &constraints,
+                &predicates,
+                &initial,
+                &mut FreshCounter::default(),
+                &registry,
+                timeout_ms,
+                max_checks,
+            ) {
+                Ok((solutions, stats)) => json!({"solutions":solutions,"stats":stats}),
+                Err(error) => json!({"error":error}),
+            }
+        }
+        Request::SearchAbduction {
+            entries,
+            branch,
+            goal,
+            qualifiers,
+            timeout_ms,
+            max_checks,
+            registry,
+        } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            match aeon_compiler::search_abduction::abduce(
+                &ctx,
+                &branch,
+                &goal,
+                qualifiers.as_deref(),
+                &mut FreshCounter::default(),
+                &registry,
+                timeout_ms,
+                max_checks,
+            ) {
+                Ok(result) => json!({"abduction":result}),
+                Err(error) => json!({"error":error}),
+            }
+        }
+        Request::SearchAbducedBranches {
+            entries,
+            hole,
+            policy,
+            eager,
+            registry,
+        } => {
+            use aeon_compiler::{
+                search_abduction::abduced_if_candidates, search_components::LibraryCache,
+                search_walk::WalkError,
+            };
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let mut fresh = FreshCounter::default();
+            let result = (|| -> Result<Value, WalkError> {
+                let lib = LibraryCache::default().get(
+                    &ctx,
+                    &hole.hole.expected,
+                    hole.hole.refinement_domain,
+                    &policy,
+                    &mut fresh,
+                    &registry,
+                )?;
+                Ok(
+                    json!({"branches":abduced_if_candidates(&ctx,&lib,&hole,&policy,&mut fresh,&registry,eager,5000)?}),
+                )
             })();
             result.unwrap_or_else(|e| json!({"error":e}))
         }

@@ -1,8 +1,7 @@
 //! Native resumable, seeded, demand-driven grammar walk. This implements
-//! the source lazy path with lexical abstraction scopes; it never
-//! replaces an unported recursive-fold/abduction route with a different production.
+//! the source lazy path with lexical scopes and actual branch-first guards.
 use crate::{
-    ast::{Liquid, LiquidNode, Term, TermNode, Type, TypeNode},
+    ast::{Term, TermNode, Type, TypeNode},
     bindings::BinderData,
     core_typing::TypingContext,
     core_value_substitute::substitution_in_type,
@@ -11,10 +10,12 @@ use crate::{
     location::Location,
     name::{FreshCounter, Name},
     property_sampling::{PreparationError, PythonRandom},
+    search_abduction::abduced_if_candidates,
     search_components::{
         ComponentLibrary, LibraryCache, Production, SkipPolicy, application_candidate,
-        close_candidate, concrete_vars, forward_candidate, is_constructor,
+        close_candidate, concrete_vars, forward_candidate,
     },
+    search_recursive::recursive_fold_candidates,
     search_worklist::{
         Partial, TypedHole, candidate_feasible, expand, obligations, scalar_descriptions,
         substitute_holes_map,
@@ -148,10 +149,12 @@ pub enum Family {
     ConstructorClose,
     ConstructorApplication,
     Abstraction,
+    RecursiveFold,
     Literal,
     Close,
     Application,
     Conditional,
+    AbducedConditional,
     Forward,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -405,8 +408,26 @@ impl WalkStep<'_> {
                 Ok(None)
             };
         }
-        if self.fold_may_apply(hole)? {
-            return Err(unsupported("lazy recursive fold production is not ported"));
+        if base_name(&hole.hole.expected).is_some()
+            && !scalar(&hole.hole.expected)
+            && !hole.hole.refinement_domain
+        {
+            let lib = self.library(hole)?;
+            let folds = recursive_fold_candidates(
+                self.ctx,
+                &lib,
+                hole,
+                self.policy,
+                self.fresh,
+                self.registry,
+                self.options.eager,
+                remaining_ms(self.deadline)?,
+            )?;
+            for p in folds {
+                if let Some(selected) = self.accept(partial, hole, p, Family::RecursiveFold)? {
+                    return Ok(Some(selected));
+                }
+            }
         }
         let mut actions = [
             Action::Literal,
@@ -644,7 +665,27 @@ impl WalkStep<'_> {
             }
             Action::Conditional => {
                 if !hole.hole.refinement_domain && has_refinement(&hole.hole.expected) {
-                    return Err(unsupported("lazy refined branch requires guard abduction"));
+                    let lib = self.library(hole)?;
+                    let inferred = abduced_if_candidates(
+                        self.ctx,
+                        &lib,
+                        hole,
+                        self.policy,
+                        self.fresh,
+                        self.registry,
+                        self.options.eager,
+                        remaining_ms(self.deadline)?,
+                    )?;
+                    if !inferred.is_empty() {
+                        for p in inferred {
+                            if let Some(selected) =
+                                self.accept(partial, hole, p, Family::AbducedConditional)?
+                            {
+                                return Ok(Some(selected));
+                            }
+                        }
+                        return Ok(None);
+                    }
                 }
                 let mut children = vec![];
                 let mut new_hole = |ty: Type| {
@@ -704,64 +745,12 @@ impl WalkStep<'_> {
         }
         Ok(None)
     }
-
-    // Only gate when the source recursive-fold preconditions are present.
-    // Do not silently skip a possibly viable fold before the randomized
-    // slice (which would alter both candidate selection and RNG state).
-    fn fold_may_apply(&mut self, hole: &TypedHole) -> Result<bool> {
-        if base_name(&hole.hole.expected).is_none()
-            || scalar(&hole.hole.expected)
-            || hole.hole.refinement_domain
-        {
-            return Ok(false);
-        }
-        let lib = self.library(hole)?;
-        let entries = lib.returning(&hole.hole.expected);
-        Ok(entries
-            .iter()
-            .any(|(t, _)| is_constructor(t, self.registry))
-            && entries.iter().any(|(t, ty)| {
-                !is_constructor(t, self.registry) && !is_eliminator(t) && type_decreases(ty)
-            }))
-    }
-}
-fn is_eliminator(mut t: &Term) -> bool {
-    loop {
-        match &*t.node {
-            TermNode::Var { name } => return name.pretty().ends_with("_rec"),
-            TermNode::Application { fun, .. } => t = fun,
-            TermNode::Annotation { expr, .. } => t = expr,
-            TermNode::TypeApplication { body, .. }
-            | TermNode::RefinementApplication { body, .. } => t = body,
-            _ => return false,
-        }
-    }
-}
-fn liquid_decreases(t: &Liquid) -> bool {
-    match &*t.node {
-        LiquidNode::App { fun, args } => fun.pretty() == "<" || args.iter().any(liquid_decreases),
-        _ => false,
-    }
-}
-fn type_decreases(ty: &Type) -> bool {
-    match &*ty.node {
-        TypeNode::Refined {
-            base, refinement, ..
-        } => liquid_decreases(refinement) || type_decreases(base),
-        TypeNode::Abstraction {
-            var_type, result, ..
-        } => type_decreases(var_type) || type_decreases(result),
-        TypeNode::Polymorphism { body, .. } | TypeNode::RefinementPolymorphism { body, .. } => {
-            type_decreases(body)
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::Literal;
+    use crate::ast::{Liquid, Literal};
 
     fn policy() -> SkipPolicy {
         SkipPolicy {
@@ -786,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn refined_abduction_route_is_not_silently_replaced_by_an_if() {
+    fn exhausted_refined_abduction_uses_actual_three_hole_fallback() {
         let ctx = TypingContext::new(vec![]);
         let mut walker = LazyWalker::new(&0.into()).unwrap();
         let ty = Type::new(
@@ -809,9 +798,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(
-            matches!(res, Err(WalkError::Unsupported{reason}) if reason.contains("guard abduction"))
-        );
+        let selected = res
+            .unwrap()
+            .expect("ordinary conditional after exhausted guard inference");
+        assert!(matches!(selected.family, Family::Conditional));
+        assert_eq!(selected.partial.holes.len(), 3);
     }
 
     #[test]

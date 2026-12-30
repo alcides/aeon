@@ -78,6 +78,32 @@ impl TypingContext {
     pub fn with_var(&self, name: Name, ty: Type) -> Self {
         self.with_binding(name, BinderData::Variable(ty))
     }
+    /// Source synthesis replaces the exact recursive declaration in its
+    /// existing lexical position, retaining every other binder and the
+    /// context's established trusted names. This is a new grammar scope.
+    pub(crate) fn replace_recursive_binding(&self, target: &Name, hypothesis: &Type) -> Self {
+        Self {
+            scope: Scope::new(
+                self.scope
+                    .entries()
+                    .into_iter()
+                    .map(|b| {
+                        if b.name().value() == *target {
+                            Binder::new(
+                                SharedName::new(target.clone()),
+                                BinderData::Variable(hypothesis.clone()),
+                            )
+                        } else {
+                            b
+                        }
+                    })
+                    .collect(),
+            ),
+            trusted_names: self.trusted_names.clone(),
+            identity: Rc::new(()),
+        }
+    }
+
     /// Predicate arguments are erased; logical parameters may be used there,
     /// not in executable terms.
     pub fn predicate_context(&self) -> Self {

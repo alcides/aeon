@@ -640,13 +640,20 @@ impl CompilationSession {
                     .unwrap_or(false),
                 unavailable: vec![],
             };
+            let (context, policy) = crate::search_recursive::prepare_context(
+                &spec.ctx,
+                &linked.core,
+                &policy,
+                &mut self.fresh,
+                &unit.registry,
+            )?;
             let root = Partial::leaf(crate::literal_models::LiteralHole::new(
                 spec.name.clone(),
                 spec.ty.clone(),
             ));
             let mut walker = LazyWalker::new(seed)?;
             let report = walker.sample(
-                &spec.ctx,
+                &context,
                 &root,
                 &policy,
                 &mut self.fresh,
