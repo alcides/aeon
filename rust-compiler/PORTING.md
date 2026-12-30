@@ -5646,3 +5646,102 @@ synthesis and public LSP/CLI.
   bounds; the two prior independently validated nonunique
   streams retain their distinct sequences. No default compiler
   change, release, or merge.
+
+## Checkpoint 77 — named one-step actions, PBT continuations and checked linked selection
+
+- Port all twelve source named productions (`backward` plus the
+  eleven source PBT action IDs) instead of aliasing the combined
+  TDSyn list. Individual backward literal/close/app/abs/ordinary
+  conditional and forward close reuse the actual shared family
+  generation without allocating unrelated candidates. Forward
+  let app/if/tapp/abs/tabs produce typed nonrecursive Rec bindings
+  with the source multiplicity, original goal constraints and
+  value-then-goal child order. Let-app ascribes the goal type,
+  not an open formal result type. Separate lexical scope for the
+  abstraction/type-abstraction value hole and the renewed goal
+  keeps value formals out of the goal and the let variable out of
+  the value. Reuse collision-safe GrammarScope binding; use
+  exact Python 3.12 Unicode 15 identifier and source infix-name
+  selection for forward type-application, instantiate each
+  selected polymorphic declaration with existing concrete type
+  universe/restricted prelude/retained-predicate logic. No
+  unrelated full-library allocation or fallback.
+- Native PBT `OneStepInputStream` consumes the source's one eagerly
+  generated list in order. Raw initial hole for backward_abs,
+  leading abstracts preopened otherwise. Expand each sibling
+  only after the previous bounded TDSyn continuation is exhausted;
+  preserve initial action depth, exact scopes and constraints,
+  independent per-sibling dedup and pop/worklist bounds, and one
+  native hard deadline. All eleven named input backends have
+  independent persistent streams under the same argument
+  specialization, rotation, attempt budget and actual whole-type
+  and executable dependency-slice acceptance gate. Exhausted
+  directions, including scalar context with no usable values,
+  cannot silently switch backend or accept a partial input.
+- Separate the public demonstrative one-step consumer. Check the
+  surrounding/root ownership gate, scan the action's actual ordered
+  list for a validated complete candidate, otherwise retain the first
+  feasible partial and rename its remaining holes in source order
+  to `<function>_goal_<index>` using identity zero. Do not start
+  any continuation for that public operation. The native
+  `CompilationSession::synthesis_one_step_site` seam validates the
+  actual single linked ordinary hole through whole enclosing QTT,
+  bounded CNF and whole-program checking. The full public product
+  still needs typeclass component expansion, validation constructor
+  sharing, optimization/fitness and CLI/LSP orchestration; this
+  single-site seam is not a claim of full backend cutover.
+- Focused PATH-absent search/walk/joint differential: **551 requests**
+  (404 previous + 99 exact named continuations + 39 distinct public
+  single-step selections + 9 actual linked single-site selections).
+  The named streams emitted 147 candidate terms, with positive
+  output in every named family. Public direct: 11 complete, 20
+  renamed partial, eight no-candidate outcomes. Linked single site:
+  four complete, three partial, two no-candidate outcomes. Total
+  input candidate terms 733, 73 observable failed random pulls,
+  215 stopped streams; existing eight real joint products requests
+  still yield 38 products/39 attempts. Previous nonunique SMT
+  comparison (two streams, 17 native versus 12 source terms)
+  retains independent source type/runtime checks, not exact order
+  equality.
+- **56 actual linked property plans** (23 new, 45 ready, 246
+  independently checked argument values, 11 explicit unsupported/
+  exhausted results). New actual source-backed cases include
+  function-valued backward_abs, forward let type application on
+  real ADT inputs, alias/mixed-backend rotation, and the explicit
+  bounded exhaustion of backward_lit on a refinement outside the
+  literal family and forward_let_app in tested ADT contexts.
+  Retain earlier 111 scalar queries/2,231 values and independent
+  nonunique scalar/property evidence. All 23 new plans compare
+  the actual source result, not a substituted backend. Both final
+  PATH-absent smoke scripts pass.
+- **305 required-LLVM Rust tests** pass (four additional tests:
+  value/goal scope separation, independent per-production count,
+  actual public validator selection, and partial renaming without
+  continuation plus printable identifier filtering). All-target/
+  all-feature build, strict Clippy/fmt pass. 235 focused independent
+  frozen-source Python tests pass (enumerative/random, native QTT,
+  PBT validation/backends, TDSyn direction/expansion/dedup).
+- Independent native checked-source LLVM NDArray smoke: 588 actual
+  machine comparisons, zero mismatches (LLVM 19.1.7). Both installed
+  LLVM CLI modes: 65 exact results each, one contract guard, three
+  unsupported, three resource guards and three library guards, zero
+  mismatches under the declared contracts. All three native generated
+  table checks pass, including the expanded Unicode identifier table.
+  Pre-commit passes on the final code, differential fixtures and
+  documentation.
+- Exact hosted checkpoint 76 Rust and Docs workflows succeeded. Python run 52851802785
+  completed with the same 32 failures, 7,550 passes, 303 skips and
+  30 subtests: 31 cvc5 1.5.0 construction failures and one
+  scikit-learn 1.10.0 removed classifier import, plus the separate
+  optional RL-MCTS job (same cvc5 failure, 42 passes). All source
+  example shards succeeded, including the shard that previously
+  timed out on wordsquare.ae; the earlier timeout cause is still
+  unverified. These remain source CI issues separate from the
+  migration. Checkpoint 77 changes no Python production implementation,
+  default compiler, dependency lock, or source examples.
+- Final full native differential regression: **68,702 requests,
+  zero mismatches under the declared comparison contracts** (+170
+  actual requests). The two previously separately characterized
+  nonunique sequences retain their distinct model choices, not
+  ordered model equality. All original corpus entries and unchanged
+  solver bounds are retained. The draft stays nondefault and unmerged.

@@ -6,8 +6,10 @@ use crate::{
     core_typing::TypingContext,
     core_value_substitute::substitution_in_type,
     inductives::ConstructorRegistry,
+    kind::Kind,
     literal_models::{self, LiteralHole, base_name, has_refinement},
     location::Location,
+    multiplicity::Multiplicity,
     name::{FreshCounter, Name},
     property_sampling::{PreparationError, PythonRandom},
     search_abduction::abduced_if_candidates,
@@ -20,7 +22,9 @@ use crate::{
         Child, Partial, TypedHole, candidate_feasible, expand, obligations, scalar_descriptions,
         substitute_holes_map, term_at,
     },
-    theorem_completion::{get_holes, search_shapes_match},
+    theorem_completion::{
+        get_holes, search_bindings, search_declaration_instances, search_shapes_match,
+    },
 };
 use num_bigint::BigInt;
 use serde::Serialize;
@@ -238,14 +242,12 @@ impl Default for WalkOptions {
     }
 }
 
-fn open_abstraction(
+fn bind_grammar(
     ctx: &TypingContext,
-    var_name: &Name,
-    var_type: &Type,
-    result: &Type,
+    hint: &str,
+    ty: &Type,
     fresh: &mut FreshCounter,
-    registry: &ConstructorRegistry,
-) -> Result<(Name, Type, TypingContext)> {
+) -> (Name, TypingContext) {
     // Same grammar binder-level scope and printed-name collision
     // rule as bindings.GrammarScope.bind/open_abstraction.
     let bindings: Vec<_> = ctx
@@ -263,12 +265,24 @@ fn open_abstraction(
         })
         .map(|b| b.name().value())
         .collect();
-    let mut name = Name::new(var_name.pretty(), fresh.fresh());
+    let mut name = Name::new(hint, fresh.fresh());
     while bindings.iter().any(|b| b.pretty() == name.pretty()) {
-        let hint = format!("{}_{}_{}", var_name.pretty(), bindings.len(), fresh.fresh());
-        name = Name::new(&hint, fresh.fresh());
+        let collision = format!("{}_{}_{}", hint, bindings.len(), fresh.fresh());
+        name = Name::new(&collision, fresh.fresh());
     }
-    let context = ctx.with_var(name.clone(), var_type.clone());
+    let context = ctx.with_var(name.clone(), ty.clone());
+    (name, context)
+}
+
+fn open_abstraction(
+    ctx: &TypingContext,
+    var_name: &Name,
+    var_type: &Type,
+    result: &Type,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Result<(Name, Type, TypingContext)> {
+    let (name, context) = bind_grammar(ctx, var_name.pretty(), var_type, fresh);
     let body = substitution_in_type(
         result,
         &term(TermNode::Var { name: name.clone() }),
@@ -320,6 +334,16 @@ impl WalkInitial {
         child_scope: Option<(Name, TypingContext)>,
         root: &TypingContext,
     ) {
+        self.accept_scopes(index, next, child_scope.into_iter().collect(), root);
+    }
+
+    fn accept_scopes(
+        &mut self,
+        index: usize,
+        next: Partial,
+        child_scopes: Vec<(Name, TypingContext)>,
+        root: &TypingContext,
+    ) {
         let inherited = self.context_for(root, index).snapshot();
         self.scopes.remove(&self.partial.holes[index].hole.name);
         for child in &next.holes {
@@ -329,9 +353,9 @@ impl WalkInitial {
                 .iter()
                 .any(|old| old.hole.name == child.hole.name)
             {
-                let scope = child_scope
-                    .as_ref()
-                    .filter(|(name, _)| name == &child.hole.name)
+                let scope = child_scopes
+                    .iter()
+                    .find(|(name, _)| name == &child.hole.name)
                     .map(|(_, c)| c.snapshot())
                     .unwrap_or_else(|| inherited.snapshot());
                 self.scopes.insert(child.hole.name.clone(), scope);
@@ -1181,6 +1205,289 @@ impl TdInputStream {
     }
 }
 
+/// Source ONE_STEP_ACTIONS. The public demonstrative action and the PBT
+/// continuation use the same eager production list but different consumers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OneStepAction {
+    Backward,
+    BackwardAbs,
+    BackwardLit,
+    BackwardClose,
+    BackwardApp,
+    BackwardIf,
+    ForwardClose,
+    ForwardLetApp,
+    ForwardLetIf,
+    ForwardLetTapp,
+    ForwardLetAbs,
+    ForwardLetTabs,
+}
+impl OneStepAction {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "backward" => Self::Backward,
+            "backward_abs" => Self::BackwardAbs,
+            "backward_lit" => Self::BackwardLit,
+            "backward_close" => Self::BackwardClose,
+            "backward_app" => Self::BackwardApp,
+            "backward_if" => Self::BackwardIf,
+            "forward_close" => Self::ForwardClose,
+            "forward_let_app" => Self::ForwardLetApp,
+            "forward_let_if" => Self::ForwardLetIf,
+            "forward_let_tapp" => Self::ForwardLetTapp,
+            "forward_let_abs" => Self::ForwardLetAbs,
+            "forward_let_tabs" => Self::ForwardLetTabs,
+            _ => return None,
+        })
+    }
+}
+type NamedProduction = (Production, Vec<(Name, TypingContext)>);
+fn printable_binding(name: &str) -> bool {
+    crate::vcs::source_identifier(name)
+        || matches!(
+            name,
+            "*" | "/"
+                | "%"
+                | "*."
+                | "/."
+                | "%."
+                | "+"
+                | "-"
+                | "+."
+                | "-."
+                | "<"
+                | "<="
+                | ">"
+                | ">="
+                | "=="
+                | "!="
+                | "&&"
+                | "||"
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_named(
+    engine: &mut LazyWalker,
+    ctx: &TypingContext,
+    target: &Type,
+    policy: &SkipPolicy,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    action: OneStepAction,
+    deadline: Instant,
+) -> Result<(WalkInitial, Vec<NamedProduction>)> {
+    let initial = if action == OneStepAction::BackwardAbs {
+        WalkInitial::from_partial(Partial::leaf(LiteralHole::new(
+            Name::new("tdsyn_hole", fresh.fresh()),
+            target.clone(),
+        )))
+    } else {
+        initial_partial(ctx, target, false, fresh, registry)?
+    };
+    let hole = &initial.partial.holes[0];
+    let mut step = WalkStep {
+        engine,
+        ctx: initial.context_for(ctx, 0),
+        root_ctx: ctx,
+        child_scope: None,
+        policy,
+        fresh,
+        registry,
+        check: None,
+        options: WalkOptions {
+            eager: true,
+            both: true,
+            max_depth: 128,
+            timeout_ms: remaining_ms(deadline)?,
+        },
+        deadline,
+    };
+    let productions = step.named_productions(hole, action)?;
+    Ok((initial, productions))
+}
+
+/// The demonstrative source one-step backend returns a complete validated
+/// term, the first feasible partial with readable named goals, or no
+/// candidate. It never searches the newly introduced subgoals.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum OneStepOutcome {
+    Complete { term: Term },
+    Partial { term: Term },
+    NoCandidate,
+}
+#[derive(Debug, Serialize)]
+pub struct OneStepSite {
+    pub name: Name,
+    pub function: Name,
+    pub goal: Type,
+    pub outcome: OneStepOutcome,
+}
+pub type CandidateCheck<'a> =
+    dyn FnMut(&Term, &mut FreshCounter, &ConstructorRegistry, u32) -> Result<bool> + 'a;
+
+#[allow(clippy::too_many_arguments)]
+pub fn one_step_action(
+    engine: &mut LazyWalker,
+    ctx: &TypingContext,
+    target: &Type,
+    policy: &SkipPolicy,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    action: OneStepAction,
+    timeout_ms: u32,
+    check: Option<&SketchCheck<'_>>,
+    validate: &mut CandidateCheck<'_>,
+) -> Result<OneStepOutcome> {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.into());
+    let (initial, productions) = prepare_named(
+        engine, ctx, target, policy, fresh, registry, action, deadline,
+    )?;
+    let hole = &initial.partial.holes[0].hole.name;
+    let mut first_partial = None;
+    for (production, _) in productions {
+        remaining_ms(deadline)?;
+        let result = substitute_holes_map(
+            &initial.partial.term,
+            &HashMap::from([(hole.clone(), production.replacement)]),
+        )?;
+        let partial = Partial {
+            term: result.clone(),
+            holes: production.children,
+            depth: 0,
+            constraints: vec![],
+            expected_type: Some(target.clone()),
+        };
+        if !feasible(&partial, ctx, check)? {
+            continue;
+        }
+        if partial.holes.is_empty() {
+            match validate(&result, fresh, registry, remaining_ms(deadline)?) {
+                Ok(true) => return Ok(OneStepOutcome::Complete { term: result }),
+                Ok(false) | Err(WalkError::Unsupported { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        } else if first_partial.is_none() {
+            first_partial = Some(result);
+        }
+    }
+    if let Some(mut term) = first_partial {
+        for (i, name) in get_holes(&term)
+            .map_err(|_| WalkError::ResourceLimit)?
+            .into_iter()
+            .enumerate()
+        {
+            let replacement = Term::new(
+                TermNode::Hole {
+                    name: Name::new(&format!("{}_goal_{}", policy.target.pretty(), i + 1), 0),
+                },
+                Location::Synthesized {
+                    reason: "tdsyn".into(),
+                },
+            );
+            term = substitute_holes_map(&term, &HashMap::from([(name, replacement)]))?;
+        }
+        Ok(OneStepOutcome::Partial { term })
+    } else {
+        Ok(OneStepOutcome::NoCandidate)
+    }
+}
+
+pub struct OneStepInputStream {
+    initial: WalkInitial,
+    productions: VecDeque<NamedProduction>,
+    continuation: Option<TdInputStream>,
+    options: EnumerationOptions,
+    deadline: Instant,
+    pub end: Option<SearchEnd>,
+}
+impl OneStepInputStream {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        engine: &mut LazyWalker,
+        ctx: &TypingContext,
+        target: &Type,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        action: OneStepAction,
+        options: EnumerationOptions,
+    ) -> Result<Self> {
+        if options.max_depth > 128 {
+            return Err(WalkError::ResourceLimit);
+        }
+        if options.budget.is_some() {
+            return Err(unsupported("one-step input streams use count bounds"));
+        }
+        let deadline = Instant::now() + Duration::from_millis(options.timeout_ms.into());
+        let (initial, productions) = prepare_named(
+            engine, ctx, target, policy, fresh, registry, action, deadline,
+        )?;
+        Ok(Self {
+            initial,
+            productions: productions.into(),
+            continuation: None,
+            options,
+            deadline,
+            end: None,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn next_candidate(
+        &mut self,
+        engine: &mut LazyWalker,
+        ctx: &TypingContext,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        check: Option<&SketchCheck<'_>>,
+    ) -> Result<InputPull> {
+        while self.end.is_none() {
+            remaining_ms(self.deadline)?;
+            if let Some(stream) = &mut self.continuation {
+                match stream.next_candidate(engine, ctx, policy, fresh, registry, check)? {
+                    InputPull::End => self.continuation = None,
+                    pull => return Ok(pull),
+                }
+                continue;
+            }
+            let Some((p, scopes)) = self.productions.pop_front() else {
+                self.end = Some(SearchEnd::Exhausted);
+                break;
+            };
+            // Source expands a sibling only after the previous continuation
+            // ends; the initial production list itself was eager.
+            let hole = &self.initial.partial.holes[0];
+            let next = expand(
+                self.initial.context_for(ctx, 0),
+                &self.initial.partial,
+                hole,
+                &p.replacement,
+                &p.children,
+                usize::from(!p.children.is_empty()),
+                fresh,
+                registry,
+            )?;
+            let mut state = self.initial.snapshot();
+            state.accept_scopes(0, next, scopes, ctx);
+            self.continuation = Some(TdInputStream::new(
+                ctx,
+                state,
+                TdInputMode::Both,
+                EnumerationOptions {
+                    timeout_ms: remaining_ms(self.deadline)?,
+                    ..self.options
+                },
+                check,
+            )?);
+        }
+        Ok(InputPull::End)
+    }
+}
+
 fn bound_eliminator(mut term: &Term, goal: &Type) -> bool {
     let mut first = None;
     while let TermNode::Application { fun, arg } = &*term.node {
@@ -1707,6 +2014,214 @@ impl WalkStep<'_> {
         Ok(None)
     }
 
+    fn let_production(
+        &mut self,
+        hole: &TypedHole,
+        value: Production,
+        value_type: Type,
+        mut scopes: Vec<(Name, TypingContext)>,
+    ) -> NamedProduction {
+        let (var_name, ctx) = bind_grammar(self.ctx, "v", &value_type, self.fresh);
+        let name = Name::new("tdsyn_hole", self.fresh.fresh());
+        let mut goal = LiteralHole::new(name.clone(), hole.hole.expected.clone());
+        goal.constraints = hole.hole.constraints.clone();
+        goal.refinement_domain = hole.hole.refinement_domain;
+        let mut children = value.children;
+        children.push(TypedHole {
+            hole: goal,
+            path: vec![],
+        });
+        scopes.push((name.clone(), ctx));
+        (
+            Production {
+                replacement: term(TermNode::Rec {
+                    var_name,
+                    var_type: value_type,
+                    var_value: value.replacement,
+                    body: term(TermNode::Hole { name }),
+                    decreasing_by: vec![],
+                    multiplicity: Multiplicity::Omega,
+                    mutual_group_id: None,
+                    companions: vec![],
+                }),
+                children,
+            },
+            scopes,
+        )
+    }
+
+    fn named_productions(
+        &mut self,
+        hole: &TypedHole,
+        action: OneStepAction,
+    ) -> Result<Vec<NamedProduction>> {
+        let plain =
+            |productions: Vec<Production>| productions.into_iter().map(|p| (p, vec![])).collect();
+        match action {
+            OneStepAction::Backward => Ok(self
+                .ordered_backward(hole)?
+                .into_iter()
+                .map(|(p, _, scope)| (p, scope.into_iter().collect()))
+                .collect()),
+            OneStepAction::BackwardAbs => Ok(self
+                .abstraction_production(hole)?
+                .into_iter()
+                .map(|(p, scope)| (p, vec![scope]))
+                .collect()),
+            OneStepAction::BackwardLit => Ok(plain(self.ordered_literals(hole)?)),
+            OneStepAction::BackwardClose | OneStepAction::ForwardClose => {
+                Ok(plain(self.ordered_components(hole, true)?))
+            }
+            OneStepAction::BackwardApp => Ok(plain(self.ordered_components(hole, false)?)),
+            OneStepAction::BackwardIf => Ok(plain(vec![self.ordinary_conditional(hole)])),
+            _ if hole.hole.refinement_domain => Ok(vec![]),
+            OneStepAction::ForwardLetApp => {
+                let values = self.ordered_forward(hole)?;
+                Ok(values
+                    .into_iter()
+                    .map(|p| self.let_production(hole, p, hole.hole.expected.clone(), vec![]))
+                    .collect())
+            }
+            OneStepAction::ForwardLetIf => {
+                let p = self.ordinary_conditional(hole);
+                Ok(vec![self.let_production(
+                    hole,
+                    p,
+                    hole.hole.expected.clone(),
+                    vec![],
+                )])
+            }
+            OneStepAction::ForwardLetTapp => {
+                let mut found = vec![];
+                for (n, ty) in search_bindings(self.ctx, false) {
+                    remaining_ms(self.deadline)?;
+                    if self.policy.skip(&n)
+                        || !printable_binding(n.pretty())
+                        || !matches!(
+                            &*ty.node,
+                            TypeNode::Polymorphism { .. } | TypeNode::RefinementPolymorphism { .. }
+                        )
+                    {
+                        continue;
+                    }
+                    let entries = search_declaration_instances(
+                        self.ctx,
+                        &n,
+                        &ty,
+                        &hole.hole.expected,
+                        self.fresh,
+                        self.registry,
+                    )
+                    .map_err(|e| format!("{e:?}"))?;
+                    for (replacement, value_type) in entries {
+                        found.push(self.let_production(
+                            hole,
+                            Production {
+                                replacement,
+                                children: vec![],
+                            },
+                            value_type,
+                            vec![],
+                        ));
+                    }
+                }
+                Ok(found)
+            }
+            OneStepAction::ForwardLetAbs => {
+                let mut found = vec![];
+                for domain in ["Int", "Bool", "Float"] {
+                    let domain = Type::builtin(domain);
+                    let (x, ctx) = bind_grammar(self.ctx, "x", &domain, self.fresh);
+                    let name = Name::new("tdsyn_hole", self.fresh.fresh());
+                    let child = LiteralHole::new(name.clone(), hole.hole.expected.clone());
+                    let value = Production {
+                        replacement: term(TermNode::Abstraction {
+                            var_name: x.clone(),
+                            body: term(TermNode::Hole { name: name.clone() }),
+                        }),
+                        children: vec![TypedHole {
+                            hole: child,
+                            path: vec![],
+                        }],
+                    };
+                    let ty = Type::new(
+                        TypeNode::Abstraction {
+                            var_name: x,
+                            var_type: domain,
+                            result: hole.hole.expected.clone(),
+                            multiplicity: Multiplicity::Omega,
+                        },
+                        crate::ast::default_location(),
+                    );
+                    found.push(self.let_production(hole, value, ty, vec![(name, ctx)]));
+                }
+                Ok(found)
+            }
+            OneStepAction::ForwardLetTabs => {
+                let a = Name::new("a", self.fresh.fresh());
+                let ctx = self
+                    .ctx
+                    .with_binding(a.clone(), BinderData::TypeVariable(Kind::Base));
+                let name = Name::new("tdsyn_hole", self.fresh.fresh());
+                let child = LiteralHole::new(name.clone(), hole.hole.expected.clone());
+                let value = Production {
+                    replacement: term(TermNode::TypeAbstraction {
+                        name: a.clone(),
+                        kind: Kind::Base,
+                        body: term(TermNode::Hole { name: name.clone() }),
+                    }),
+                    children: vec![TypedHole {
+                        hole: child,
+                        path: vec![],
+                    }],
+                };
+                let ty = Type::new(
+                    TypeNode::Polymorphism {
+                        name: a,
+                        kind: Kind::Base,
+                        body: hole.hole.expected.clone(),
+                    },
+                    crate::ast::default_location(),
+                );
+                Ok(vec![self.let_production(
+                    hole,
+                    value,
+                    ty,
+                    vec![(name, ctx)],
+                )])
+            }
+        }
+    }
+
+    fn ordered_literals(&mut self, hole: &TypedHole) -> Result<Vec<Production>> {
+        let mut found = vec![];
+        for replacement in scalar_descriptions(hole) {
+            let o = obligations(
+                self.ctx,
+                hole,
+                &replacement,
+                &[],
+                None,
+                self.fresh,
+                self.registry,
+            )?;
+            if candidate_feasible(
+                self.ctx,
+                &o,
+                self.options.eager,
+                self.fresh,
+                self.registry,
+                remaining_ms(self.deadline)?,
+            )? {
+                found.push(Production {
+                    replacement,
+                    children: vec![],
+                });
+            }
+        }
+        Ok(found)
+    }
+
     /// Generate the actual source backward list before expanding any
     /// partial. In particular a refined goal allocates applications
     /// before the scrutinee, folds, literals, close and branch slices.
@@ -1742,34 +2257,11 @@ impl WalkStep<'_> {
             )?;
             found.extend(folds.into_iter().map(|p| (p, Family::RecursiveFold, None)));
         }
-        for replacement in scalar_descriptions(hole) {
-            let o = obligations(
-                self.ctx,
-                hole,
-                &replacement,
-                &[],
-                None,
-                self.fresh,
-                self.registry,
-            )?;
-            if candidate_feasible(
-                self.ctx,
-                &o,
-                self.options.eager,
-                self.fresh,
-                self.registry,
-                remaining_ms(self.deadline)?,
-            )? {
-                found.push((
-                    Production {
-                        replacement,
-                        children: vec![],
-                    },
-                    Family::Literal,
-                    None,
-                ));
-            }
-        }
+        found.extend(
+            self.ordered_literals(hole)?
+                .into_iter()
+                .map(|p| (p, Family::Literal, None)),
+        );
         found.extend(
             self.ordered_components(hole, true)?
                 .into_iter()
@@ -2022,6 +2514,188 @@ mod tests {
     }
     fn root(ty: Type) -> Partial {
         Partial::leaf(LiteralHole::new(Name::new("h", 701), ty))
+    }
+
+    #[test]
+    fn named_let_abs_child_scopes_keep_value_and_goal_binders_separate() {
+        let ctx = TypingContext::new(vec![])
+            .with_var(Name::new("x", 909), Type::builtin("Bool"))
+            .with_var(Name::new("v", 910), Type::builtin("Int"));
+        let goal = Type::builtin("Bool");
+        let reg = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut walker = LazyWalker::new(&0.into()).unwrap();
+        let (initial, productions) = prepare_named(
+            &mut walker,
+            &ctx,
+            &goal,
+            &policy(),
+            &mut fresh,
+            &reg,
+            OneStepAction::ForwardLetAbs,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(productions.len(), 3);
+        for (production, scopes) in productions {
+            let TermNode::Rec {
+                var_name: binding,
+                var_value,
+                ..
+            } = &*production.replacement.node
+            else {
+                panic!("typed Rec expected")
+            };
+            let TermNode::Abstraction {
+                var_name: formal, ..
+            } = &*var_value.node
+            else {
+                panic!("abstraction expected")
+            };
+            assert_ne!(binding.pretty(), "v");
+            assert_ne!(formal.pretty(), "x");
+            let scope_has = |scope: &TypingContext, name: &Name| {
+                scope
+                    .scope
+                    .entries()
+                    .iter()
+                    .any(|b| b.name().value() == *name)
+            };
+            let next = expand(
+                &ctx,
+                &initial.partial,
+                &initial.partial.holes[0],
+                &production.replacement,
+                &production.children,
+                1,
+                &mut fresh,
+                &reg,
+            )
+            .unwrap();
+            let mut state = initial.snapshot();
+            state.accept_scopes(0, next, scopes, &ctx);
+            assert!(scope_has(state.context_for(&ctx, 0), formal));
+            assert!(!scope_has(state.context_for(&ctx, 0), binding));
+            assert!(scope_has(state.context_for(&ctx, 1), binding));
+            assert!(!scope_has(state.context_for(&ctx, 1), formal));
+        }
+    }
+
+    #[test]
+    fn named_input_continuation_restarts_count_for_each_source_production() {
+        let ctx = TypingContext::new(vec![]);
+        let reg = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut walker = LazyWalker::new(&0.into()).unwrap();
+        let options = EnumerationOptions {
+            max_depth: 0,
+            max_expansions: Some(1),
+            max_worklist: Some(8),
+            budget: None,
+            timeout_ms: 5000,
+        };
+        let mut stream = OneStepInputStream::new(
+            &mut walker,
+            &ctx,
+            &Type::builtin("Bool"),
+            &policy(),
+            &mut fresh,
+            &reg,
+            OneStepAction::BackwardLit,
+            options,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                stream
+                    .next_candidate(&mut walker, &ctx, &policy(), &mut fresh, &reg, None)
+                    .unwrap(),
+                InputPull::Candidate(Some(_))
+            ));
+        }
+        assert!(matches!(
+            stream
+                .next_candidate(&mut walker, &ctx, &policy(), &mut fresh, &reg, None)
+                .unwrap(),
+            InputPull::End
+        ));
+    }
+
+    #[test]
+    fn public_one_step_scans_complete_candidates_until_actual_validator_accepts() {
+        let ctx = TypingContext::new(vec![]);
+        let reg = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut walker = LazyWalker::new(&0.into()).unwrap();
+        let mut assessed = 0;
+        let result = one_step_action(
+            &mut walker,
+            &ctx,
+            &Type::builtin("Bool"),
+            &policy(),
+            &mut fresh,
+            &reg,
+            OneStepAction::BackwardLit,
+            5000,
+            None,
+            &mut |_, _, _, _| {
+                assessed += 1;
+                Ok(assessed == 2)
+            },
+        )
+        .unwrap();
+        assert_eq!(assessed, 2);
+        let OneStepOutcome::Complete { term } = result else {
+            panic!("complete expected")
+        };
+        assert!(matches!(
+            &*term.node,
+            TermNode::Literal {
+                literal: crate::ast::CoreValue::Bool(false),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn public_one_step_renames_holes_without_running_a_continuation() {
+        let ctx = TypingContext::new(vec![]);
+        let reg = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut walker = LazyWalker::new(&0.into()).unwrap();
+        let mut assessments = 0;
+        let result = one_step_action(
+            &mut walker,
+            &ctx,
+            &Type::builtin("Bool"),
+            &policy(),
+            &mut fresh,
+            &reg,
+            OneStepAction::BackwardIf,
+            5000,
+            None,
+            &mut |_, _, _, _| {
+                assessments += 1;
+                Ok(true)
+            },
+        )
+        .unwrap();
+        let OneStepOutcome::Partial { term } = result else {
+            panic!("partial expected")
+        };
+        assert_eq!(assessments, 0);
+        let holes = get_holes(&term).unwrap();
+        assert_eq!(
+            holes,
+            (1..=3)
+                .map(|i| Name::new(&format!("target_goal_{i}"), 0))
+                .collect::<Vec<_>>()
+        );
+        assert!(printable_binding("α"));
+        assert!(printable_binding("á"));
+        assert!(printable_binding("+."));
+        assert!(!printable_binding("bad.name"));
+        assert!(!printable_binding("⊕"));
     }
 
     #[test]

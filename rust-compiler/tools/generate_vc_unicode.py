@@ -1,4 +1,4 @@
-"""Generate Python 3.12 Unicode classification ranges for native VC keys."""
+"""Generate Python 3.12 Unicode classification ranges for native VC keys and identifiers."""
 
 import argparse
 from pathlib import Path
@@ -32,6 +32,8 @@ def main():
         ("ALNUM", str.isalnum),
         ("LOWER", str.islower),
         ("UPPER", str.isupper),
+        ("IDENT_START", str.isidentifier),
+        ("IDENT_CONTINUE", lambda c: ("A" + c).isidentifier()),
     ):
         text += f"pub const {label}: &[(u32, u32)] = &[\n"
         text += "".join(f"    (0x{a:x}, 0x{b:x}),\n" for a, b in ranges(fn))

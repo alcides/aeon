@@ -33,17 +33,26 @@ def main():
     )
     lines = proc.stdout.splitlines()
     assert len(lines) == len(requests)
-    counts, families = Counter(), Counter()
+    counts, families, named_terms = Counter(), Counter(), Counter()
     for q, line in zip(requests, lines, strict=True):
         actual = json.loads(line)
         observed, expected = fixture.compare(q, actual)
         assert observed == expected, (q, observed, expected)
         kind = q["request"]["kind"]
         if kind == "search_candidate_stream":
+            if "one_step" in actual:
+                counts["public_one_step_" + actual["one_step"]["status"]] += 1
+                continue
             counts[q["request"]["mode"] + "_streams"] += 1
-            counts["candidate_stream_terms"] += sum(term is not None for term in actual["terms"])
+            terms = sum(term is not None for term in actual["terms"])
+            counts["candidate_stream_terms"] += terms
+            if q["request"]["mode"].startswith(("backward", "forward")):
+                named_terms[q["request"]["mode"]] += terms
             counts["candidate_stream_failed_walks"] += sum(term is None for term in actual["terms"])
             counts["stream_stopped"] += actual["stopped"]
+            continue
+        if kind == "search_source_one_step":
+            counts["linked_one_step_" + actual["site"]["outcome"]["status"]] += 1
             continue
         if kind == "search_source_joint_random":
             counts["joint_streams"] += 1
@@ -77,6 +86,8 @@ def main():
     print(
         f"Native source lazy/eager walks and candidate streams: {len(requests)} comparisons, {dict(counts)}, {dict(families)}; zero mismatches"
     )
+    assert all(named_terms.values()), named_terms
+    print(f"Named action continuation terms: {dict(named_terms)}")
     print(f"Nonunique stream model choices: {dict(fixture.STREAM_MODELS)}")
 
 

@@ -3444,3 +3444,70 @@ these new deterministic cases. Named individual one-step PBT actions,
 lazy TDSyn input configuration outside the PBT modes, full synthesis
 fair constructor lanes/recursive guidance across iterations, and
 optimization and product CLI/LSP integration remain separate stages.
+
+### Named one-action input continuations and public one-step selection
+
+The source PBT `input_candidates` named-action path is separate from
+the general TDSyn input backend. Generate the action's actual ordered
+candidate list once (not a filtered combined backward search). A
+`backward_abs` root is a raw goal hole; the other actions preopen leading
+abstractions, as the source does. The individual backward literals,
+variable closes, applications and ordinary conditional preserve their
+own production families; `backward_if` does not run conditional
+abduction. `forward_close` and `backward_close` are equivalent
+productions but distinct persistent input backend names. Generic
+`backward` is exposed in the public one-step action list, not the
+source PBT input-synthesizer list.
+
+The forward let actions introduce a typed `Rec` with the source
+default unrestricted multiplicity and no recursion metric or mutual
+companions. `forward_let_app` wraps the actual ordered forward
+applications and ascribes the original goal type, not an open return
+type. `forward_let_if` binds an ordinary three-hole conditional.
+`forward_let_abs` creates the source ordered Int/Bool/Float abstraction
+values; `forward_let_tabs` introduces a fresh base-kind type binder.
+Both preserve separate lexical contexts for the value's hole and the
+renewed goal: the goal sees the let binder but not the value's formal.
+`forward_let_tapp` scans available polymorphic declarations in source
+order, applies the source identifier or infix-section condition, and
+instantiates that specific declaration using the source concrete type
+universe, numeric/equality/set restrictions and retained predicates.
+The printable-identifier judgment uses Python 3.12 Unicode 15.0's
+generated exact start/continue ranges. It does not accept unprintable
+operators, approximate all non-ASCII names, or materialize unrelated
+library members before instantiating the selected declaration. The
+renewed goal copies the original constraints. All productions use
+the actual source-shaped zipper/obligation/guard expansion and
+fresh collision-safe grammar binding.
+
+PBT consumes each eager initial production's continuation before
+expanding the next one. Its initial named production has depth one
+if it has subgoals, zero otherwise, irrespective of the subsequent
+input depth bound. Each sibling gets its own TDSyn BFS worklist,
+source comparison set, pop allowance and worklist bound; it may
+produce the same candidate as another sibling. There is one native
+hard deadline for the whole stream. The source trial rotation,
+per-specialised-type stream identity, bounded attempts, independent
+type check and dependency-sliced executable input gate are unchanged.
+Some named actions have no viable initial production in the minimal
+scalar context or exhaust after validation: this is an explicit
+failure to produce a corpus, not a reason to run another backend
+or insert literals. Eleven named input modes are added to the six
+previous modes.
+
+The public demonstrative one-step consumer does **not** enter this
+continuation. Apply the same named action once, scan the actual
+ordered productions, whole-root/linked ownership gate each,
+return the first complete term accepted by the supplied validator,
+or retain the first feasible partial if no complete term validates.
+Rename all remaining explicit holes to `<function>_goal_<index>`
+with source traversal order and identity zero; do not solve those
+newly named holes. Return no candidate if neither outcome is
+available. Validation rejection is distinct from a native
+resource/time failure. The linked single ordinary site seam uses
+the actual compiled and linked program's exact site, root ownership,
+bounded-CNF and whole-program checker; it deliberately does not
+claim the full product's typeclass-component expansion, constructor
+sharing, fitness or CLI scheduling. Actual source public one-step
+results and source PBT continuations are compared separately, with
+a separate actual linked-source validator corpus.

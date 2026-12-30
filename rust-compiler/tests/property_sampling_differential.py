@@ -489,6 +489,75 @@ def backend_corpus():
         q["request"].update(kind="property_source_plan", timeout_ms=15000, backends=list(backends))
         yield q
 
+    # Real source linked input plans with named actions. Scalar input
+    # generation intentionally has an empty executable context.
+    scalar_source = "def f:Int:=?h; @property(2) def law(x:Bool):Bool:=f=1;"
+    adt_source = (
+        "inductive Choice | a : Choice | b : Choice\n"
+        "def choose(x:Choice):Choice:=x; def seed:Choice:=Choice.a; "
+        "def f:Int:=?h; @property(2) def law(x:Choice):Bool:=f=1;"
+    )
+    for mode, source, exhausted in (
+        ("backward_lit", scalar_source, False),
+        ("backward_if", scalar_source, False),
+        ("backward_abs", scalar_source, True),
+        ("backward_app", scalar_source, True),
+        ("backward_close", scalar_source, True),
+        ("forward_close", scalar_source, True),
+        ("forward_let_app", scalar_source, True),
+        ("forward_let_tapp", scalar_source, True),
+        ("forward_let_if", scalar_source, False),
+        ("forward_let_abs", scalar_source, False),
+        ("forward_let_tabs", scalar_source, False),
+        ("backward_app", adt_source, False),
+        ("backward_close", adt_source, False),
+        ("forward_close", adt_source, False),
+        ("forward_let_app", adt_source, True),
+        ("forward_let_app", adt_source.replace("@property(2)", "@property(1)"), True),
+    ):
+        q = request(source)
+        q["op"] = "verification_driver"
+        q["request"].update(kind="property_source_plan", timeout_ms=15000, backends=[mode])
+        if exhausted:
+            q["named_exhausted"] = mode
+        yield q
+    q = request("def f:Int:=?h; @property(6) def law(x:Bool):Bool:=f=1;")
+    q["op"] = "verification_driver"
+    q["request"].update(
+        kind="property_source_plan", timeout_ms=15000, backends=["backward_lit", "tdsyn", "backward_if"]
+    )
+    yield q
+
+    for backend, source in (
+        ("backward_abs", "def f:Int:=?h; @property(2) def law(g:(x:Int)->Int):Bool:=f=1;"),
+        ("forward_let_tapp", "inductive Box | box(v:Int):Box\ndef f:Int:=?h; @property(1) def law(x:Box):Bool:=f=1;"),
+        (
+            "forward_let_tapp",
+            "inductive Choice | a : Choice | b : Choice\ndef f:Int:=?h; @property(1) def law(x:Choice):Bool:=f=1;",
+        ),
+    ):
+        q = request(source)
+        q["op"] = "verification_driver"
+        q["request"].update(kind="property_source_plan", timeout_ms=15000, backends=[backend])
+        yield q
+
+    for source, modes in (
+        (
+            "def f:Int:=?h; @property(10) def law(x:Bool):Bool:=f=1;",
+            ["backward_lit", "forward_let_abs", "forward_let_tabs", "forward_let_if", "tdsyn"],
+        ),
+        (adt_source.replace("@property(2)", "@property(4)"), ["backward_close", "forward_close"]),
+    ):
+        q = request(source)
+        q["op"] = "verification_driver"
+        q["request"].update(kind="property_source_plan", timeout_ms=15000, backends=modes)
+        yield q
+    q = request("def f:Int:=?h; @property(1) def law(x:{v:Int|v=37}):Bool:=f=1;")
+    q["op"] = "verification_driver"
+    q["request"].update(kind="property_source_plan", timeout_ms=15000, backends=["backward_lit"])
+    q["named_exhausted"] = "backward_lit"
+    yield q
+
     # Distinct bounded stream: an uninhabited domain must report
     # exhaustion rather than passing an empty corpus.
     q = request("type Empty; def f:Int:=?h; @property(1) def law(x:Empty):Bool:=f=1;")
@@ -530,6 +599,9 @@ def compare_adt(q, native):
                 if q.get("enum_exhausted"):
                     assert "exhausted its bounded candidate stream" in str(error)
                     assert "enumerative exhausted" in native.get("property_plan", {}).get("reason", "")
+                elif q.get("named_exhausted"):
+                    assert "exhausted its bounded candidate stream" in str(error)
+                    assert q["named_exhausted"] + " exhausted" in native.get("property_plan", {}).get("reason", "")
                 elif q.get("empty_adt_domain"):
                     assert "within 128 attempts" in str(error)
                     assert "128 checked ADT attempts" in native.get("property_plan", {}).get("reason", "")

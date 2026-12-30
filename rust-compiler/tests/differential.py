@@ -103,6 +103,7 @@ def oracle(r):
             "search_source_walk",
             "search_candidate_stream",
             "search_source_joint_random",
+            "search_source_one_step",
         ):
             return search_walk_differential.oracle(r)
         if r["request"]["kind"] in ("search_recursive_fold", "search_recursive_context", "search_recursive_source"):
@@ -309,6 +310,7 @@ def compare_batch(probe, batch):
             "search_source_walk",
             "search_candidate_stream",
             "search_source_joint_random",
+            "search_source_one_step",
         ):
             result, expected = search_walk_differential.compare(request, result)
         elif request["op"] == "verification_driver" and request["request"]["kind"] in (

@@ -695,6 +695,104 @@ impl CompilationSession {
         Ok(result)
     }
 
+    /// One named action at an actual single linked ordinary hole. Check
+    /// ownership in the enclosing sketch; complete choices must pass the
+    /// original whole program verifier and bounded-CNF gate. Public typeclass
+    /// component expansion/fitness orchestration is a separate seam.
+    pub fn synthesis_one_step_site(
+        &mut self,
+        unit: &CompiledUnit,
+        action: crate::search_walk::OneStepAction,
+        timeout_ms: u32,
+    ) -> Result<crate::search_walk::OneStepSite, crate::search_walk::WalkError> {
+        use crate::search_components::SkipPolicy;
+        use crate::search_walk::{LazyWalker, OneStepSite, linked_feasible, one_step_action};
+        use crate::search_worklist::substitute_holes_map;
+        use std::collections::HashMap;
+        if !unit.is_main || unit.remaining_holes.len() != 1 || !unit.deferred.is_empty() {
+            return Err(
+                "single-step checked seam requires one ordinary hole and no deferred work"
+                    .to_string()
+                    .into(),
+            );
+        }
+        let linked = self.link_unit(unit).map_err(|e| format!("{e:?}"))?;
+        let program = crate::synthesis_problem::without_main_placeholder(&linked.core)
+            .map_err(|e| format!("{e:?}"))?;
+        let top = crate::ast::Type::new(crate::ast::TypeNode::Top, crate::ast::default_location());
+        let mut holes = crate::synthesis_problem::hole_specs(
+            &linked.context,
+            &program,
+            &top,
+            &mut self.fresh,
+            &unit.registry,
+            timeout_ms,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        if holes.len() != 1 {
+            return Err("single-step checked seam requires exactly one linked site"
+                .to_string()
+                .into());
+        }
+        let spec = holes.pop().expect("single checked site");
+        let policy = SkipPolicy {
+            target: spec.function.clone(),
+            recursion: linked
+                .metadata
+                .get(&spec.function)
+                .and_then(|m| m.recursion)
+                .unwrap_or(false),
+            unavailable: vec![],
+        };
+        let gate = |candidate: &crate::ast::Term| {
+            linked_feasible(
+                &program,
+                &linked.context,
+                &HashMap::from([(spec.name.clone(), candidate.clone())]),
+            )
+        };
+        let mut walker = LazyWalker::new(&0.into())?;
+        let outcome = one_step_action(
+            &mut walker,
+            &spec.ctx,
+            &spec.ty,
+            &policy,
+            &mut self.fresh,
+            &unit.registry,
+            action,
+            timeout_ms,
+            Some(&gate),
+            &mut |candidate, fresh, registry, ms| {
+                let completed = substitute_holes_map(
+                    &program,
+                    &HashMap::from([(spec.name.clone(), candidate.clone())]),
+                )?;
+                if !crate::bounded_cnf::check_program(&completed, &linked.metadata).passed() {
+                    return Ok(false);
+                }
+                Ok(crate::verification_driver::CheckedCore::check(
+                    &linked.context,
+                    &completed,
+                    &top,
+                    fresh,
+                    registry,
+                    crate::verification_driver::CheckOptions {
+                        timeout_ms: ms,
+                        source_path: None,
+                        strict_decidable: false,
+                    },
+                )
+                .accepted())
+            },
+        )?;
+        Ok(OneStepSite {
+            name: spec.name,
+            function: spec.function,
+            goal: spec.ty,
+            outcome,
+        })
+    }
+
     /// Native random product proposals over the actual linked source
     /// program. All sites share the surrounding ownership gate and one
     /// RNG; this does not evaluate fitness or assert full type validity.

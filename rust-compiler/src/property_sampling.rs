@@ -12,8 +12,9 @@ use crate::{
     name::{FreshCounter, Name},
     search_components::SkipPolicy,
     search_walk::{
-        self, EnumerationOptions, EnumerativeStream, InputPull, LazyWalker, TdInputMode,
-        TdInputStream, WalkError, WalkInitial, WalkOptions, WalkOutcome,
+        self, EnumerationOptions, EnumerativeStream, InputPull, LazyWalker, OneStepAction,
+        OneStepInputStream, TdInputMode, TdInputStream, WalkError, WalkInitial, WalkOptions,
+        WalkOutcome,
     },
     search_worklist::{Partial, closed_scalar_expansions},
     theorem_completion::get_holes,
@@ -500,6 +501,17 @@ pub enum InputBackend {
     TdSynRandom,
     #[serde(rename = "tdsyn_backward")]
     TdSynBackward,
+    BackwardAbs,
+    BackwardLit,
+    BackwardClose,
+    BackwardApp,
+    BackwardIf,
+    ForwardClose,
+    ForwardLetApp,
+    ForwardLetIf,
+    ForwardLetTapp,
+    ForwardLetAbs,
+    ForwardLetTabs,
 }
 impl InputBackend {
     fn source_name(self) -> &'static str {
@@ -510,12 +522,24 @@ impl InputBackend {
             Self::TdSynEnumerative => "tdsyn_enumerative",
             Self::TdSynRandom => "tdsyn_random",
             Self::TdSynBackward => "tdsyn_backward",
+            Self::BackwardAbs => "backward_abs",
+            Self::BackwardLit => "backward_lit",
+            Self::BackwardClose => "backward_close",
+            Self::BackwardApp => "backward_app",
+            Self::BackwardIf => "backward_if",
+            Self::ForwardClose => "forward_close",
+            Self::ForwardLetApp => "forward_let_app",
+            Self::ForwardLetIf => "forward_let_if",
+            Self::ForwardLetTapp => "forward_let_tapp",
+            Self::ForwardLetAbs => "forward_let_abs",
+            Self::ForwardLetTabs => "forward_let_tabs",
         }
     }
 }
 enum BackendStream {
     Enumerative(Box<EnumerativeStream>),
     TdSyn(Box<TdInputStream>),
+    OneStep(Box<OneStepInputStream>),
 }
 struct StreamSampler {
     engine: LazyWalker,
@@ -539,7 +563,7 @@ impl StreamSampler {
         backend: InputBackend,
     ) -> Result<Self> {
         let context = ctx.property_context(&HashSet::new(), &[]);
-        let initial = search_walk::initial_partial(&context, ty, false, fresh, registry)?;
+        let mut engine = LazyWalker::new(seed)?;
         let options = EnumerationOptions {
             max_depth: 5,
             max_expansions: Some(4096),
@@ -548,9 +572,12 @@ impl StreamSampler {
             timeout_ms: remaining_ms(deadline)?,
         };
         let stream = match backend {
-            InputBackend::Enumerative => BackendStream::Enumerative(Box::new(
-                EnumerativeStream::new(&context, initial, options, None)?,
-            )),
+            InputBackend::Enumerative => {
+                let initial = search_walk::initial_partial(&context, ty, false, fresh, registry)?;
+                BackendStream::Enumerative(Box::new(EnumerativeStream::new(
+                    &context, initial, options, None,
+                )?))
+            }
             InputBackend::TdSyn
             | InputBackend::TdSynEnumerative
             | InputBackend::TdSynRandom
@@ -560,6 +587,7 @@ impl StreamSampler {
                     InputBackend::TdSynBackward => TdInputMode::Backward,
                     _ => TdInputMode::Both,
                 };
+                let initial = search_walk::initial_partial(&context, ty, false, fresh, registry)?;
                 BackendStream::TdSyn(Box::new(TdInputStream::new(
                     &context, initial, mode, options, None,
                 )?))
@@ -567,9 +595,20 @@ impl StreamSampler {
             InputBackend::RandomSearch => {
                 return Err(unsupported("random search uses its own sampler"));
             }
+            action => BackendStream::OneStep(Box::new(OneStepInputStream::new(
+                &mut engine,
+                &context,
+                ty,
+                policy,
+                fresh,
+                registry,
+                OneStepAction::from_name(action.source_name())
+                    .ok_or_else(|| unsupported("unknown named input action"))?,
+                options,
+            )?)),
         };
         Ok(Self {
-            engine: LazyWalker::new(seed)?,
+            engine,
             stream,
             context,
             ty: ty.clone(),
@@ -605,6 +644,14 @@ impl StreamSampler {
                     Some(term) => InputPull::Candidate(Some(term)),
                     None => InputPull::End,
                 },
+                BackendStream::OneStep(stream) => stream.next_candidate(
+                    &mut self.engine,
+                    &self.context,
+                    &self.policy,
+                    fresh,
+                    registry,
+                    None,
+                )?,
                 BackendStream::TdSyn(stream) => stream.next_candidate(
                     &mut self.engine,
                     &self.context,

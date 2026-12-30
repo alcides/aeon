@@ -183,6 +183,16 @@ pub(crate) fn search_components(
 ) -> Result<Vec<(Term, Type)>> {
     fresh_proofs(fresh, registry, 1000).build_components(ctx, goal, logical, skip)
 }
+pub(crate) fn search_declaration_instances(
+    ctx: &TypingContext,
+    name: &Name,
+    ty: &Type,
+    goal: &Type,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Result<Vec<(Term, Type)>> {
+    fresh_proofs(fresh, registry, 1000).declaration_instances(name, ty, ctx, Some(goal))
+}
 pub(crate) fn search_goal_key(goal: &Type) -> Result<Option<Type>> {
     let mut work = WORK;
     tactic_components::base(goal)

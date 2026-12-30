@@ -162,6 +162,12 @@ pub enum Request {
         #[serde(default)]
         registry: ConstructorRegistry,
     },
+    SearchSourceOneStep {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+        action: aeon_compiler::search_walk::OneStepAction,
+    },
     SearchSourceWalk {
         cwd: std::path::PathBuf,
         package: std::path::PathBuf,
@@ -634,16 +640,15 @@ pub fn run(req: Request) -> Value {
             registry,
         } => {
             use aeon_compiler::search_walk::{
-                self, EnumerationOptions, EnumerativeStream, InputPull, LazyWalker, RandomStream,
-                SketchCheck, TdInputMode, TdInputStream, WalkError, WalkOptions,
+                self, EnumerationOptions, EnumerativeStream, InputPull, LazyWalker, OneStepAction,
+                OneStepInputStream, RandomStream, SketchCheck, TdInputMode, TdInputStream,
+                WalkError, WalkOptions,
             };
             use std::{collections::HashMap, time::Duration};
             let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
             let mut fresh = FreshCounter::default();
             let result = (|| -> Result<_, WalkError> {
                 let mut walker = LazyWalker::new(&seed.0)?;
-                let initial =
-                    search_walk::initial_partial(&ctx, &goal, false, &mut fresh, &registry)?;
                 let check = |term: &Term| {
                     search_walk::linked_feasible(
                         sketch.as_ref().expect("checked sketch present"),
@@ -666,6 +671,77 @@ pub fn run(req: Request) -> Value {
                 if limit > 4096 {
                     return Err(WalkError::ResourceLimit);
                 }
+                if let Some(action) = mode
+                    .strip_prefix("public:")
+                    .and_then(OneStepAction::from_name)
+                {
+                    let result = search_walk::one_step_action(
+                        &mut walker,
+                        &ctx,
+                        &goal,
+                        &policy,
+                        &mut fresh,
+                        &registry,
+                        action,
+                        10_000,
+                        gate,
+                        &mut |candidate, fresh, registry, timeout_ms| {
+                            Ok(aeon_compiler::verification_driver::CheckedCore::check(
+                                &ctx,
+                                candidate,
+                                &goal,
+                                fresh,
+                                registry,
+                                aeon_compiler::verification_driver::CheckOptions {
+                                    timeout_ms,
+                                    source_path: None,
+                                    strict_decidable: false,
+                                },
+                            )
+                            .accepted())
+                        },
+                    )?;
+                    return Ok(
+                        json!({"one_step": result, "random_witness": walker.random_witness().to_string()}),
+                    );
+                }
+                if let Some(action) = OneStepAction::from_name(&mode) {
+                    let mut stream = OneStepInputStream::new(
+                        &mut walker,
+                        &ctx,
+                        &goal,
+                        &policy,
+                        &mut fresh,
+                        &registry,
+                        action,
+                        EnumerationOptions {
+                            max_depth,
+                            max_expansions,
+                            max_worklist,
+                            budget: None,
+                            timeout_ms: 10_000,
+                        },
+                    )?;
+                    let mut pulls = vec![];
+                    for _ in 0..limit {
+                        match stream.next_candidate(
+                            &mut walker,
+                            &ctx,
+                            &policy,
+                            &mut fresh,
+                            &registry,
+                            gate,
+                        )? {
+                            InputPull::Candidate(candidate) => pulls.push(candidate),
+                            InputPull::End => break,
+                        }
+                    }
+                    return Ok(
+                        json!({"terms": pulls, "stopped": stream.end.is_some(), "random_witness": walker.random_witness().to_string(), "stats": null}),
+                    );
+                }
+                let initial =
+                    search_walk::initial_partial(&ctx, &goal, false, &mut fresh, &registry)?;
                 let mut terms = vec![];
                 let end;
                 let mut stats = None;
@@ -1025,6 +1101,42 @@ pub fn run(req: Request) -> Value {
             ) {
                 Ok(terms) => json!({"terms":terms}),
                 Err(e) => json!({"error":e}),
+            }
+        }
+        Request::SearchSourceOneStep {
+            cwd,
+            package,
+            path,
+            action,
+        } => {
+            use aeon_compiler::{
+                compilation::{CompilationSession, CompileOptions},
+                module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+            };
+            let mut session = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = session.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(false),
+                    ..CompileOptions::default()
+                },
+            );
+            if !outcome.accepted() {
+                return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
+            }
+            match session.synthesis_one_step_site(
+                &outcome.unit.expect("accepted unit"),
+                action,
+                10_000,
+            ) {
+                Ok(site) => json!({"site":site}),
+                Err(error) => json!({"error":error}),
             }
         }
         Request::SearchSourceWalk {

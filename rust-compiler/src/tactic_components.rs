@@ -657,6 +657,69 @@ impl Proofs<'_> {
         });
         Ok(components)
     }
+    pub(super) fn declaration_instances(
+        &mut self,
+        n: &Name,
+        ty: &Type,
+        ctx: &TypingContext,
+        goal: Option<&Type>,
+    ) -> Result<Vec<(Term, Type)>> {
+        let parameter_types = ctx
+            .typevars()
+            .into_iter()
+            .map(|(name, _)| Type::new(TypeNode::Var { name }, default_location()))
+            .chain(concrete_types(ctx))
+            .collect::<Vec<_>>();
+        let mut out = vec![];
+        self.monomorphize_declaration(n, ty, ctx, goal, &parameter_types, &mut out)?;
+        Ok(out)
+    }
+
+    fn monomorphize_declaration(
+        &mut self,
+        n: &Name,
+        ty: &Type,
+        ctx: &TypingContext,
+        goal: Option<&Type>,
+        parameter_types: &[Type],
+        out: &mut Vec<(Term, Type)>,
+    ) -> Result<()> {
+        let numeric = matches!(
+            n.pretty(),
+            "+" | "-" | "*" | "/" | "%" | "<" | ">" | "<=" | ">="
+        );
+        let equality = matches!(n.pretty(), "==" | "!=");
+        let sets = matches!(
+            n.pretty(),
+            "Set_empty" | "Set_sng" | "Set_cup" | "Set_cap" | "Set_dif" | "Set_mem" | "Set_sub"
+        );
+        let choices = if numeric {
+            Some(vec![Type::builtin("Int"), Type::builtin("Float")])
+        } else if equality {
+            Some(vec![
+                Type::builtin("Int"),
+                Type::builtin("Float"),
+                Type::builtin("Bool"),
+                Type::builtin("String"),
+            ])
+        } else if sets {
+            Some(vec![Type::builtin("Int"), Type::builtin("Bool")])
+        } else {
+            None
+        };
+        let term = component(TermNode::Var { name: n.clone() });
+        self.monomorphize(
+            &term,
+            ty,
+            ctx,
+            choices.as_deref().unwrap_or(parameter_types),
+            if numeric || equality { None } else { goal },
+            out,
+            0,
+        )?;
+        Ok(())
+    }
+
     pub(super) fn build_components(
         &mut self,
         hole_ctx: &TypingContext,
@@ -705,38 +768,13 @@ impl Proofs<'_> {
             {
                 continue;
             }
-            let numeric = matches!(
-                n.pretty(),
-                "+" | "-" | "*" | "/" | "%" | "<" | ">" | "<=" | ">="
-            );
-            let equality = matches!(n.pretty(), "==" | "!=");
-            let sets = matches!(
-                n.pretty(),
-                "Set_empty" | "Set_sng" | "Set_cup" | "Set_cap" | "Set_dif" | "Set_mem" | "Set_sub"
-            );
-            let choices = if numeric {
-                Some(vec![Type::builtin("Int"), Type::builtin("Float")])
-            } else if equality {
-                Some(vec![
-                    Type::builtin("Int"),
-                    Type::builtin("Float"),
-                    Type::builtin("Bool"),
-                    Type::builtin("String"),
-                ])
-            } else if sets {
-                Some(vec![Type::builtin("Int"), Type::builtin("Bool")])
-            } else {
-                None
-            };
-            let term = component(TermNode::Var { name: n });
-            self.monomorphize(
-                &term,
+            self.monomorphize_declaration(
+                &n,
                 &ty,
                 hole_ctx,
-                choices.as_deref().unwrap_or(&parameter_types),
-                if numeric || equality { None } else { mono_goal },
+                mono_goal,
+                &parameter_types,
                 &mut components,
-                0,
             )?;
         }
 

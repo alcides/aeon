@@ -290,6 +290,14 @@ impl Alpha {
         })
     }
 }
+/// Python's identifier test used by the source forward type-application tactic.
+pub(crate) fn source_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| in_ranges(c, unicode::IDENT_START))
+        && chars.all(|c| in_ranges(c, unicode::IDENT_CONTINUE))
+}
 fn in_ranges(c: char, ranges: &[(u32, u32)]) -> bool {
     let cp = c as u32;
     ranges

@@ -444,6 +444,105 @@ def stream_corpus():
                 seed=seed,
             )
 
+    # Each named action creates the actual source list once and starts a
+    # fresh bounded TDSyn continuation per replacement. No cross-action dedup.
+    av = n("a", 890)
+    poly = Y.TypePolymorphism(av, Y.Kind.BASE, ab(Y.TypeVar(av), Y.TypeVar(av)))
+    named_entries = [
+        var_entry(n("x", 891), B),
+        var_entry(n("v", 892), I),
+        var_entry(n("id", 893), poly),
+        var_entry(n("negate", 894), ab(B, B)),
+    ]
+    for mode in (
+        "backward",
+        "backward_lit",
+        "backward_close",
+        "backward_app",
+        "backward_if",
+        "forward_close",
+        "forward_let_app",
+        "forward_let_if",
+        "forward_let_tapp",
+        "forward_let_abs",
+        "forward_let_tabs",
+    ):
+        for entries, goal in (([], B), (named_entries, B)):
+            for depth, pops, limit in ((0, 0, 3), (1, 2, 4), (2, 3, 5)):
+                yield stream(entries, goal, mode=mode, depth=depth, expansions=pops, limit=limit)
+    for goal in (I, ab(I, I, x), ab(I, B, x), ab(I, ab(B, B), x)):
+        for depth in (0, 1, 2):
+            yield stream([], goal, mode="backward_abs", depth=depth, expansions=3, limit=6)
+    # Conditional continuations need enough pop slots to close all
+    # their branch and renewed-goal holes, unlike shallow failure controls.
+    for mode in ("backward_if", "forward_let_if"):
+        yield stream([], B, mode=mode, depth=1, expansions=64, worklist=256, limit=3)
+    # Named application and close over actual constructors; no scalar fallback.
+    for mode in (
+        "backward_app",
+        "backward_close",
+        "forward_close",
+        "forward_let_app",
+        "forward_let_abs",
+        "forward_let_tabs",
+    ):
+        yield stream(box_entries, box, mode=mode, depth=1, expansions=3, limit=6, registry=reg)
+    # Exact Python identifier selection, including non-ASCII and operators.
+    for name in ("id", "α", "á", "𝒙", "bad.name", "a-b", "$", "+", "⊕"):
+        yield stream([var_entry(n(name, 899), poly)], B, mode="forward_let_tapp", depth=1, expansions=2, limit=4)
+    for mode in ("backward_close", "forward_close", "backward_if", "forward_let_if"):
+        yield stream(
+            [var_entry(x, I), var_entry(pair, pair_ty)],
+            I,
+            mode=mode,
+            depth=1,
+            sketch=single,
+            site=H,
+            expansions=2,
+            limit=3,
+        )
+
+    # Public one-step action: first validated complete, otherwise exactly
+    # one partial renamed for further authored steps, not PBT continuation.
+    for mode in (
+        "backward",
+        "backward_abs",
+        "backward_lit",
+        "backward_close",
+        "backward_app",
+        "backward_if",
+        "forward_close",
+        "forward_let_app",
+        "forward_let_if",
+        "forward_let_tapp",
+        "forward_let_abs",
+        "forward_let_tabs",
+    ):
+        for entries, goal in (([], B), (named_entries, B), (named_entries, ab(B, B))):
+            yield stream(entries, goal, mode="public:" + mode, depth=0, expansions=0, limit=1)
+    for mode in ("public:backward_close", "public:backward_lit", "public:backward_if"):
+        yield stream([var_entry(x, I), var_entry(pair, pair_ty)], I, mode=mode, sketch=single, site=H, limit=1)
+
+    # Actual compiled, linked single site; source validator checks the whole
+    # replacement, not just the fragment in the focal typing context.
+    from llvm_cpu_differential import request as source_request
+
+    for source, action in (
+        ("def f:Bool:=?body;", "backward_lit"),
+        ("def f:Bool:=?body;", "backward_if"),
+        ("def f(x:Int):Int:=?body;", "backward_close"),
+        ("def f(1 x:Int):Int:=?body;", "backward_close"),
+        ("def f(1 x:Int):Int:=?body;", "backward_lit"),
+        ("def f:{v:Int|v=37}:=?body;", "backward_lit"),
+        ("inductive Choice | a : Choice | b : Choice\ndef f:Choice:=?body;", "backward_close"),
+        ("def f:Bool:=?body;", "forward_let_abs"),
+        ("def f:Bool:=?body;", "forward_let_tabs"),
+    ):
+        q = source_request(source)
+        q["op"] = "verification_driver"
+        q["request"].update(kind="search_source_one_step", action=action)
+        yield q
+
 
 def joint_stream_corpus():
     from llvm_cpu_differential import request as source_request
@@ -487,6 +586,30 @@ def stream_oracle(r, context, skip, name, raw=False):
         ).feasible
     rng = random.Random(int(r["seed"]))
     stats = None
+    if r["mode"].startswith("public:"):
+        from aeon.synthesis.modules.tdsyn.synthesizer import TDSynOneStepSynthesizer
+        from aeon.synthesis.api import SynthesisNotSuccessful
+        from aeon.synthesis.uis.api import SilentSynthesisUI
+        from aeon.typechecking.typeinfer import check_type
+        from aeon.synthesis.identification import get_holes
+
+        def validate(candidate):
+            return check_type(context, candidate, goal)
+
+        validator = validate
+        if check is not None:
+            validator = QTTValidator(
+                validate, lambda candidate: W.substitute_holes_map(sketch, {site: candidate}), context
+            )
+        search = TDSynOneStepSynthesizer(r["mode"].removeprefix("public:"))
+        # Supply exact source skip policy, including explicit unavailable names.
+        with patch("aeon.synthesis.modules.tdsyn.synthesizer.make_skip_fn", return_value=skip):
+            try:
+                term = search.synthesize(context, goal, validator, lambda _: [], name, metadata, ui=SilentSynthesisUI())
+                result = {"status": "partial" if get_holes(term) else "complete", "term": encode("term", term)}
+            except SynthesisNotSuccessful:
+                result = {"status": "no_candidate"}
+        return normalize({"one_step": result, "random_witness": rng_witness(rng)})
     if r["mode"] == "enumerative":
         from aeon.synthesis.modules import enumerative
 
@@ -537,6 +660,33 @@ def stream_oracle(r, context, skip, name, raw=False):
             initial=initial,
         )
         terms = list(islice(it, r["limit"]))
+    elif r["mode"] != "random":
+        from dataclasses import replace
+        from aeon.synthesis.modules.tdsyn.synthesizer import ONE_STEP_ACTIONS
+
+        search = TDSynSynthesizer("enumerative", int(r["seed"]))
+        rng = search._rng
+        if r["mode"] == "backward_abs":
+            term, hole = W.fresh_hole(goal, context)
+            initial = W.PartialAST(term, [hole], 0, check_sketch=check)
+        else:
+            initial = S.initial_partial(context, goal, check_sketch=check)
+            hole = initial.holes[0]
+
+        def named():
+            for replacement, holes in ONE_STEP_ACTIONS[r["mode"]](hole, skip):
+                partial = W.expand_at_hole(initial, hole, replacement, holes, 1 if holes else 0)
+                yield from search.iter_input_candidates(
+                    context,
+                    goal,
+                    skip,
+                    r["max_depth"],
+                    max_expansions=r["max_expansions"],
+                    max_worklist=r["max_worklist"],
+                    initial=replace(partial, expected_type=goal, context=context),
+                )
+
+        terms = list(islice(named(), r["limit"]))
     else:
         it = iter_random_candidates(
             context, goal, name, metadata, rng, r["max_depth"], max_attempts=r["max_attempts"], check_sketch=check
@@ -652,6 +802,37 @@ def source_oracle(r):
             context = driver.typing_ctx
             targets = incomplete_functions_and_holes(context, program)
             info = get_holes_info(context, program, Y.Top(), targets, refined_types=True)
+            if r["kind"] == "search_source_one_step":
+                from aeon.synthesis.entrypoint import make_validator
+                from aeon.synthesis.qtt import QTTValidator
+                from aeon.synthesis.modules.tdsyn.synthesizer import TDSynOneStepSynthesizer
+                from aeon.synthesis.api import SynthesisNotSuccessful
+                from aeon.synthesis.identification import get_holes
+
+                [(fun, [name])] = targets
+                goal, local = info[name]
+
+                def replace(candidate):
+                    return W.substitute_holes_map(program, {name: candidate})
+
+                validator = QTTValidator(make_validator(context, replace, driver.metadata), replace, context)
+                try:
+                    term = TDSynOneStepSynthesizer(r["action"]).synthesize(
+                        local, goal, validator, lambda _: [], fun, driver.metadata, ui=SilentSynthesisUI()
+                    )
+                    report = {"status": "partial" if get_holes(term) else "complete", "term": encode("term", term)}
+                except SynthesisNotSuccessful:
+                    report = {"status": "no_candidate"}
+                return normalize(
+                    {
+                        "site": {
+                            "name": encode("name", name),
+                            "function": encode("name", fun),
+                            "goal": encode("type", goal),
+                            "outcome": report,
+                        }
+                    }
+                )
             if r["kind"] == "search_source_joint_random":
                 from itertools import islice
                 from aeon.synthesis.joint import HoleSpec
@@ -736,7 +917,7 @@ def source_oracle(r):
 
 def oracle(query, raw_stream=False):
     r = query["request"]
-    if r["kind"] in ("search_source_walk", "search_source_joint_random"):
+    if r["kind"] in ("search_source_walk", "search_source_joint_random", "search_source_one_step"):
         return source_oracle(r)
     old = fresh_counter.counter
     fresh_counter.counter = 0
