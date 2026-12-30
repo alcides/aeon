@@ -5129,3 +5129,99 @@ synthesis and public LSP/CLI.
   compiled-site comparisons. Original focused Python suites passed
   (13 library/constructor/existential, 15 joint synthesis and nine
   property-fitness tests). No cutover: Python remains the reference.
+
+### Checkpoint 72: actual seeded lazy grammar walk and joint leaf completion
+
+- Source `native_search.literal_completions` → actual scalar term-only
+  leaf eligibility check, shared `solve_literals` over the ordered
+  pending holes and joint guards/bindings/constraints, exact
+  `substitute_holes_map`, whole-partial root QTT filter. Query uses
+  the first hole's actual lexical context, not a flattened or
+  unrelated scope. The source's no-query/no-model fallback remains;
+  do not call failed decoding a proof.
+- Source `TDSynSynthesizer._walk_expansions/_iter_expansions`,
+  `actions.iter_backward_candidates`, `iter_forward_candidates`,
+  `native_search.sample_one(lazy=True)` → native `search_walk`.
+  Preserve source 53-bit MT random probability, Fisher–Yates
+  getrandbits rejection sampling, shuffle of two constructor
+  generator descriptions (including empty buckets), then shuffle
+  actual full indexed buckets before constructor/shape filtering.
+  The consumer stops at the first viable expansion; later sibling
+  descriptions do not allocate holes, ask SMT or consume RNG.
+  General route opens the actual abstraction first, or shuffles
+  literal/close/application/conditional generator descriptions,
+  and only then the actual variable list and each accepting bucket
+  for independent forward search. Source literal descriptions are
+  shared with the existing ordered scalar path, whose RNG/behavior
+  is unchanged. Unrefined three-hole conditional uses previous
+  typed worklist guards; forward application at the depth bound
+  can close with a supplied variable. Optional eager/deferred
+  feasibility keeps source candidate checks distinct from proof.
+- Source `GrammarScope.bind/open_abstraction` → actual fresh
+  lexical binder and dependent result substitution. Match the
+  ordered binder level and distinct printable name rule; retain
+  per-hole scope across new children and sibling selections.
+  Whole-partial QTT uses the original root context; joint literal
+  solve uses first pending hole's scope. Repeated walks start from
+  the original partial but retain RNG/cache, even after genuine
+  failed attempts. Unported potential recursive folds and
+  refined branch abduction stop explicitly rather than
+  disappearing from the search. No linked sketch callback or
+  accepted PBT generation claim yet.
+- Actual connected `CompilationSession::synthesis_lazy_walk_sites`
+  compiles and links the source, uses ordinary hole judgments
+  and metadata, executes the typed native walk, and returns
+  proposals or genuine stuck outcomes. Seven source-compiled
+  sites in ordinary Box, Choice and recursive Nat declarations;
+  seven completed including constructed scalar payloads, nullary
+  constructors and recursive successor spines. Actual independent
+  source `sample_one` and `_walk_expansions` are the oracle;
+  instrument only the selected yields, never reproduce the
+  source search algorithm in the Python harness.
+- PATH-absent smoke **147 comparisons**: 46 focal expansions,
+  114 complete walk attempts (94 completed proposals and 20
+  stuck; includes 30 repeated attempts on continuing streams),
+  246 selected worklist steps, 12 joint leaf-completion queries
+  with seven nonempty completions, seven compiled source sites.
+  Eight real production families: 56 ordinary conditionals,
+  96 literals, 50 constructor closes, 27 constructor applications,
+  23 general closes, two general applications, eight forward
+  applications and 30 abstractions. Compare actual ordered
+  paths/slot/binding/guard state and final candidate plus the
+  next random value (nonconsuming witness); preserve actual
+  lexical and fresh generated lambda binder identities; normalize
+  only synthetic internal hole/guard/predicate IDs. Includes
+  exact unique dependent scalar models, rejected literal
+  completion that drops a linear binder, linear/erased
+  abstraction ownership, nested/shadowing binders, mixed
+  constructor/nonconstructor buckets and no-viable depth
+  controls. All 147 compared successfully.
+- Four new Rust tests: exact mixed Python random/shuffle stream;
+  guard abduction explicitly unsupported; timeout/resource gates;
+  persistent RNG across attempts. Native 289 Rust tests passed
+  (required LLVM), all-target/all-feature build, strict Clippy/fmt
+  and focused original Python tests (44) passed. This is native
+  proposal generation in supported source grammar routes, not
+  whole-program validation, complete backend parity or cutover.
+- Prior exact checkpoint 71 hosted Rust and Docs workflows passed.
+  Hosted Python full-suite again reports 7,551 passed, 302 skipped,
+  30 subtests and the same 32 dependency failures (31 cvc5
+  construction failures, one removed sklearn classifier); optional
+  RL-MCTS repeats the cvc5 failure (42 passed, one failed). The
+  actual native code and original Python application are distinct;
+  these are preceding-checkpoint hosted results, not current-head CI.
+- Prior native source production/worklist, scalar sampling, runtime
+  specification, theorem/tactic, joint SMT and CNF focused regressions
+  remain passing. The nonunique-model stream comparison remains the
+  documented independent validation contract, not exact equality:
+  two direct streams differ (24 values) and two of three property
+  corpora differ (40 native values), with same-corpus source runtime
+  comparisons and 206 actual property trials.
+- Independent PATH-absent LLVM NDArray smoke: 588 actual checked-source
+  machine comparisons, zero mismatches (LLVM 19.1.7). Both installed
+  native LLVM CLI modes: 65 exact results each, one contract guard,
+  three unsupported, three resource guards and three library guards;
+  zero mismatches. All focused source and native checks unchanged.
+- Full native differential run: **68,077 actual requests, zero
+  mismatches**, including all 147 new source lazy walk and joint leaf
+  comparisons. Source baseline and default compiler remain unchanged.

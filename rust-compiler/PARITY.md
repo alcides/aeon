@@ -3153,3 +3153,50 @@ obligations; closure of a production is not an accepted synthesis
 candidate. This is the component/production seam, not yet full seeded
 lazy walk scheduling, context-changing lambda expansion, linked QTT
 callback, ADT input validation, candidate archive or public synthesis.
+
+### Native demand-driven typed random walk
+
+The source lazy TDSyn route uses the actual CPython integer-seeded MT19937
+stream for both the 53-bit `random()` probability and `randbelow`/Fisher–
+Yates shuffle. Consume exactly the source random operations: try joint
+leaf completions first, choose a hole only when no completion exists,
+then draw the constructor-priority probability. Shuffle the two
+constructor generator descriptions, and shuffle each full indexed
+bucket before filtering nonconstructors. Do not construct, allocate or
+check unconsumed siblings. On the general route open an abstraction
+first, retain its fresh lexical child scope (including the source
+binder-level printed-name collision rule), and otherwise shuffle
+literal, close, application and branch families before constructing
+individual productions. The actual unrefined ordinary conditional opens
+three typed holes and guards both arms. Forward search is separate and
+shuffles the actual concrete variables and then their accepting bucket;
+it may close a goal at the depth bound with a supplied argument.
+Depth increments only for a production that adds children and the
+source lazy walk tries at most twice its depth budget.
+
+For leaf completion, every pending hole must be a scalar term-domain
+hole; jointly solve actual ordered previous bindings, dependent
+constraints and guards. Replace exact hole identities, then filter
+completed whole-partial terms through root QTT before a single choice
+from the actual model list. The query uses the first pending hole's
+lexical context; root ownership checks use the original root context,
+not a recently opened argument scope. Preserve contexts of siblings
+and propagate only the selected production's scope to its children.
+The walker preserves RNG and cache across fresh attempts, including
+genuine failed walks. Compare each actual selected partial (including
+path, guards, constraints and exact lexical binder identities), final
+proposal or stuck status, and a non-consuming witness of the following
+random value. For source-compiled sites, the context and goal come from
+actual linking and ordinary hole judgments. A complete walk is a
+proposal only, not a fully validated synthesized program or input.
+
+Explicit gates remain for potential recursive-fold production and
+refined branch guard abduction: do not skip them to claim a complete
+random search. Unknown/unsupported solver encodings retain source
+fallback behavior; elapsed budget and native resource limits are
+reported separately, not as successful completion. The focal
+single-step trace is not a resumable state after a scope-changing
+production; the full walk owns those scopes. Linked surrounding-sketch
+QTT callback, property-input lexical filtering/runtime validation,
+retry/fallback policy, remaining synthesis scheduling and full
+backend/CLI integration are still separate tasks.

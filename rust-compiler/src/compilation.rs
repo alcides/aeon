@@ -600,6 +600,70 @@ impl CompilationSession {
         Ok(result)
     }
 
+    /// Sample the actual compiled source site's lexical grammar. Samples
+    /// are proposals only; linked whole-program validation is separate.
+    pub fn synthesis_lazy_walk_sites(
+        &mut self,
+        unit: &CompiledUnit,
+        seed: &num_bigint::BigInt,
+        options: crate::search_walk::WalkOptions,
+    ) -> Result<Vec<crate::search_walk::WalkSite>, crate::search_walk::WalkError> {
+        use crate::search_components::SkipPolicy;
+        use crate::search_walk::{LazyWalker, WalkSite};
+        use crate::search_worklist::Partial;
+        if !unit.is_main || unit.remaining_holes.is_empty() || !unit.deferred.is_empty() {
+            return Err(
+                "synthesis requires a main unit with ordinary holes and no deferred work"
+                    .to_string()
+                    .into(),
+            );
+        }
+        let linked = self.link_unit(unit).map_err(|e| format!("{e:?}"))?;
+        let top = crate::ast::Type::new(crate::ast::TypeNode::Top, crate::ast::default_location());
+        let holes = crate::synthesis_problem::hole_specs(
+            &linked.context,
+            &linked.core,
+            &top,
+            &mut self.fresh,
+            &unit.registry,
+            options.timeout_ms,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let mut result = vec![];
+        for spec in holes {
+            let policy = SkipPolicy {
+                target: spec.function.clone(),
+                recursion: linked
+                    .metadata
+                    .get(&spec.function)
+                    .and_then(|m| m.recursion)
+                    .unwrap_or(false),
+                unavailable: vec![],
+            };
+            let root = Partial::leaf(crate::literal_models::LiteralHole::new(
+                spec.name.clone(),
+                spec.ty.clone(),
+            ));
+            let mut walker = LazyWalker::new(seed)?;
+            let report = walker.sample(
+                &spec.ctx,
+                &root,
+                &policy,
+                &mut self.fresh,
+                &unit.registry,
+                options,
+            )?;
+            result.push(WalkSite {
+                name: spec.name,
+                function: spec.function,
+                goal: spec.ty,
+                report,
+                random_witness: walker.random_witness(),
+            });
+        }
+        Ok(result)
+    }
+
     /// Search actual shared models and independently check each decoded
     /// program. Neither a model nor a successful refinement/ownership check
     /// is a runtime specification or fitness result.

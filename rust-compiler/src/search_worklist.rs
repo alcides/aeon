@@ -595,17 +595,11 @@ pub fn candidate_feasible(
             )))
 }
 
-/// Ordered terminal expansions of the source's backward_lit_candidates,
-/// including deferred (non-SMT) feasibility and whole partial QTT.
-pub fn closed_scalar_expansions(
-    ctx: &TypingContext,
-    partial: &Partial,
-    hole: &TypedHole,
-    fresh: &mut FreshCounter,
-    registry: &ConstructorRegistry,
-) -> Result<Vec<Partial>> {
+/// Cheap source literal descriptions; callers decide whether and when to
+/// shuffle and prove them.
+pub(crate) fn scalar_descriptions(hole: &TypedHole) -> Vec<Term> {
     let Some(base) = literal_models::base_name(&hole.hole.expected) else {
-        return Ok(vec![]);
+        return vec![];
     };
     let values = match base.as_str() {
         "Int" => (-2..=10)
@@ -620,14 +614,30 @@ pub fn closed_scalar_expansions(
             .into_iter()
             .map(|s| CoreValue::String(s.into()))
             .collect(),
-        _ => return Ok(vec![]),
+        _ => return vec![],
     };
+    values
+        .into_iter()
+        .map(|literal| {
+            term(TermNode::Literal {
+                literal,
+                ty: Type::builtin(&base),
+            })
+        })
+        .collect()
+}
+
+/// Ordered terminal expansions of the source's backward_lit_candidates,
+/// including deferred (non-SMT) feasibility and whole partial QTT.
+pub fn closed_scalar_expansions(
+    ctx: &TypingContext,
+    partial: &Partial,
+    hole: &TypedHole,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Result<Vec<Partial>> {
     let mut out = vec![];
-    for literal in values {
-        let replacement = term(TermNode::Literal {
-            literal,
-            ty: Type::builtin(&base),
-        });
+    for replacement in scalar_descriptions(hole) {
         let o = obligations(ctx, hole, &replacement, &[], None, fresh, registry)?;
         if !cheap_feasible(&o)? {
             continue;

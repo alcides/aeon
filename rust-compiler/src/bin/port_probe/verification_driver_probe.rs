@@ -47,6 +47,34 @@ pub enum Request {
         #[serde(default)]
         eager: bool,
     },
+    SearchLazyWalk {
+        entries: Vec<Entry>,
+        partial: aeon_compiler::search_worklist::Partial,
+        policy: aeon_compiler::search_components::SkipPolicy,
+        seed: aeon_compiler::ast::DecimalInt,
+        max_depth: usize,
+        eager: bool,
+        #[serde(default)]
+        first_index: Option<usize>,
+        #[serde(default)]
+        attempts: Option<usize>,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    SearchLiteralCompletions {
+        entries: Vec<Entry>,
+        partial: aeon_compiler::search_worklist::Partial,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    SearchSourceWalk {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+        seed: aeon_compiler::ast::DecimalInt,
+        max_depth: usize,
+        eager: bool,
+    },
     SearchLibrary {
         entries: Vec<Entry>,
         goal: Type,
@@ -354,6 +382,110 @@ pub fn run(req: Request) -> Value {
                 &outcome.unit.expect("accepted unit"),
                 eager,
                 1000,
+            ) {
+                Ok(sites) => json!({"sites":sites}),
+                Err(error) => json!({"error":error}),
+            }
+        }
+        Request::SearchLazyWalk {
+            entries,
+            partial,
+            policy,
+            seed,
+            max_depth,
+            eager,
+            first_index,
+            attempts,
+            registry,
+        } => {
+            use aeon_compiler::search_walk::{LazyWalker, WalkError, WalkOptions};
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let mut fresh = FreshCounter::default();
+            let result = (|| -> Result<Value, WalkError> {
+                let mut walker = LazyWalker::new(&seed.0)?;
+                let options = WalkOptions {
+                    max_depth,
+                    eager,
+                    timeout_ms: 5000,
+                    ..Default::default()
+                };
+                let selected = if let Some(index) = first_index {
+                    json!({"selected":walker.first_expansion(&ctx, &partial, index, &policy, &mut fresh, &registry, options)?})
+                } else if let Some(attempts) = attempts {
+                    if attempts > 64 {
+                        return Err(WalkError::ResourceLimit);
+                    }
+                    let mut reports = vec![];
+                    for _ in 0..attempts {
+                        reports.push(
+                            walker
+                                .sample(&ctx, &partial, &policy, &mut fresh, &registry, options)?,
+                        );
+                    }
+                    json!({"reports":reports})
+                } else {
+                    json!({"report":walker.sample(&ctx, &partial, &policy, &mut fresh, &registry, options)?})
+                };
+                Ok(json!({"walk":selected,"random_witness":walker.random_witness().to_string()}))
+            })();
+            result.unwrap_or_else(|e| json!({"error":e}))
+        }
+        Request::SearchLiteralCompletions {
+            entries,
+            partial,
+            registry,
+        } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            match aeon_compiler::search_walk::literal_completions(
+                &ctx,
+                &partial,
+                &mut FreshCounter::default(),
+                &registry,
+                5000,
+            ) {
+                Ok(terms) => json!({"terms":terms}),
+                Err(e) => json!({"error":e}),
+            }
+        }
+        Request::SearchSourceWalk {
+            cwd,
+            package,
+            path,
+            seed,
+            max_depth,
+            eager,
+        } => {
+            use aeon_compiler::{
+                compilation::{CompilationSession, CompileOptions},
+                module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+                search_walk::WalkOptions,
+            };
+            let mut session = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = session.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(false),
+                    ..CompileOptions::default()
+                },
+            );
+            if !outcome.accepted() {
+                return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
+            }
+            match session.synthesis_lazy_walk_sites(
+                &outcome.unit.expect("accepted unit"),
+                &seed.0,
+                WalkOptions {
+                    max_depth,
+                    eager,
+                    timeout_ms: 5000,
+                    ..Default::default()
+                },
             ) {
                 Ok(sites) => json!({"sites":sites}),
                 Err(error) => json!({"error":error}),

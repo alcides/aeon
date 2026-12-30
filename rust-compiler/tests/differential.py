@@ -62,6 +62,7 @@ import bounded_cnf_differential  # noqa: E402
 import property_sampling_differential  # noqa: E402
 import search_worklist_differential  # noqa: E402
 import search_components_differential  # noqa: E402
+import search_walk_differential  # noqa: E402
 import tactic_state_differential  # noqa: E402
 import literal_models_differential  # noqa: E402
 import compilation_differential  # noqa: E402
@@ -92,6 +93,8 @@ def oracle(r):
             return literal_models_differential.oracle(r)
         if r["request"]["kind"] in ("search_library", "search_productions", "search_source_constructors"):
             return search_components_differential.oracle(r)
+        if r["request"]["kind"] in ("search_lazy_walk", "search_literal_completions", "search_source_walk"):
+            return search_walk_differential.oracle(r)
         if r["request"]["kind"].startswith("search_"):
             return search_worklist_differential.oracle(r)
         if r["request"]["kind"].startswith("tactic_"):
@@ -282,6 +285,13 @@ def compare_batch(probe, batch):
         ):
             result = search_components_differential.normalize(result)
             expected = search_components_differential.oracle(request)
+        elif request["op"] == "verification_driver" and request["request"]["kind"] in (
+            "search_lazy_walk",
+            "search_literal_completions",
+            "search_source_walk",
+        ):
+            result = search_walk_differential.normalize(result)
+            expected = search_walk_differential.oracle(request)
         elif request["op"] == "verification_driver" and request["request"]["kind"].startswith("search_"):
             result = search_worklist_differential.normalize(result)
             expected = search_worklist_differential.oracle(request)
@@ -476,6 +486,7 @@ def main():
         property_sampling_differential.scalar_corpus(),
         search_worklist_differential.corpus(),
         search_components_differential.corpus(),
+        search_walk_differential.corpus(),
         synthesis_runtime_differential.corpus(),
         synthesis_runtime_differential.search_corpus(),
         tactic_state_differential.corpus(),

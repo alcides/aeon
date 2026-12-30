@@ -47,12 +47,13 @@ fn check_time(deadline: Instant) -> Result<()> {
 
 // CPython random.Random integer-seed MT19937. This is the deterministic
 // sampling stream, not a random Rust replacement with different choices.
-struct PythonRandom {
+#[derive(Clone)]
+pub(crate) struct PythonRandom {
     state: [u32; 624],
     index: usize,
 }
 impl PythonRandom {
-    fn new(seed: &BigInt) -> Result<Self> {
+    pub(crate) fn new(seed: &BigInt) -> Result<Self> {
         let (_, mut words) = seed.to_u32_digits();
         if words.len() > 4096 {
             return Err(PreparationError::ResourceLimit);
@@ -112,7 +113,7 @@ impl PythonRandom {
         y ^= y >> 18;
         y
     }
-    fn randbelow(&mut self, n: u32) -> Result<usize> {
+    pub(crate) fn randbelow(&mut self, n: u32) -> Result<usize> {
         if n == 0 {
             return Err(unsupported("empty property input production list"));
         }
@@ -124,6 +125,22 @@ impl PythonRandom {
             }
         }
         Err(PreparationError::ResourceLimit)
+    }
+    /// The exact 53-bit CPython random() stream; two MT words, not
+    /// integer selection rescaled to a float.
+    pub(crate) fn random(&mut self) -> f64 {
+        let a = u64::from(self.next() >> 5);
+        let b = u64::from(self.next() >> 6);
+        ((a << 26) + b) as f64 / 9_007_199_254_740_992.0
+    }
+
+    pub(crate) fn shuffle<T>(&mut self, items: &mut [T]) -> Result<()> {
+        for i in (1..items.len()).rev() {
+            let n = u32::try_from(i + 1).map_err(|_| PreparationError::ResourceLimit)?;
+            let j = self.randbelow(n)?;
+            items.swap(i, j);
+        }
+        Ok(())
     }
 }
 fn scalar_domain(ty: &Type) -> Result<()> {

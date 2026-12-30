@@ -1,0 +1,341 @@
+"""Actual source lazy walk and shared leaf completion, including RNG continuation."""
+
+import random
+import struct
+from unittest.mock import patch
+
+from aeon.compilation.session import CompilationSession
+from aeon.core import types as Y, terms as T
+from aeon.synthesis.modules import native_search as S
+from aeon.synthesis.modules.tdsyn import constraints as C, worklist as W
+from aeon.synthesis.modules.tdsyn.helpers import make_skip_fn
+from aeon.synthesis.modules.tdsyn.library import clear_component_library_cache
+from aeon.synthesis.modules.tdsyn.synthesizer import TDSynSynthesizer
+from aeon.utils.name import fresh_counter
+from aeon.verification.constructor_registry import register_constructors, register_measures
+from ast_differential import encode, decode
+from core_typing_differential import ctx, n, var_entry, ref, lit, vr, ab, ctor_entry, t
+from literal_models_differential import eq
+from search_components_differential import normalize as normalize_grammar, policy, request
+from search_worklist_differential import typed, decode_hole, encode_partial, partial
+
+I, B, F, SType = Y.t_int, Y.t_bool, Y.t_float, Y.t_string
+H, J, K = n("h", 701), n("j", 702), n("k", 703)
+V = vr("v", 133)
+EMPTY: dict[str, dict] = {"groups": {}, "parameter_counts": {}, "fields": {}, "measures": {}, "structural_measures": {}}
+
+
+def root(goal):
+    return partial(T.Hole(H), [typed(H, goal)], goal)
+
+
+def walk(entries, p, seed, max_depth=5, eager=False, first_index=None, registry=None, skip=None, attempts=None):
+    return request(
+        "search_lazy_walk",
+        entries,
+        partial=p,
+        seed=str(seed),
+        max_depth=max_depth,
+        eager=eager,
+        first_index=first_index,
+        attempts=attempts,
+        registry=registry or EMPTY,
+        policy=skip or policy(),
+    )
+
+
+def completions(entries, p, registry=None):
+    return request("search_literal_completions", entries, partial=p, registry=registry or EMPTY)
+
+
+def corpus():
+    # Fixed scalar/no-component grammar, includes actual RNG shuffles of all
+    # scalar descriptions, empty constructor buckets and conditional route.
+    for seed in range(12):
+        yield walk([], root(I), seed, first_index=0)
+    for ty in (I, B, F, SType):
+        for seed in (0, 1, 7, -13, 2**100 + 7):
+            yield walk([], root(ty), seed, max_depth=2)
+    # Two real constructors plus unrelated entries in both indexed buckets.
+    # Constructor-only search must shuffle them BEFORE filtering. Ordinary
+    # fallback explores nonconstructor entries in the same fixed scope.
+    box = t("Box", ident=710)
+    box_decl = ctor_entry(n("Box", 710))
+    make, empty, another = n("Box_make", 711), n("Box_empty", 712), n("other", 713)
+    entries = [
+        box_decl,
+        var_entry(make, ab(I, box, n("payload", 714))),
+        var_entry(empty, box),
+        var_entry(another, box),
+        var_entry(n("produce", 715), ab(B, box, n("flag", 716))),
+        var_entry(n("scalar", 717), I),
+    ]
+    reg = {
+        **EMPTY,
+        "groups": {"Box": ["Box_make", "Box_empty"]},
+        "parameter_counts": {"Box": 0},
+        "fields": {"Box_make": ["Int"]},
+    }
+    for seed in range(16):
+        yield walk(entries, root(box), seed, first_index=0, registry=reg)
+    for seed in range(12):
+        yield walk(entries, root(box), seed, max_depth=3, registry=reg)
+    # Remaining-depth control and exact unavailable constructor names.
+    for seed in (0, 1, 2, 5, 17):
+        yield walk(entries, root(box), seed, max_depth=0, first_index=0, registry=reg)
+        yield walk(entries, root(box), seed, registry=reg, first_index=0, skip=policy(unavailable=(empty, make)))
+    # At the depth bound ordinary backward application is too deep but
+    # a real forward application can close the goal with an in-scope
+    # supplied argument; constructor/ordinary close buckets are empty.
+    forward_entries = [box_decl, var_entry(make, ab(I, box, n("payload", 714))), var_entry(n("scalar", 717), I)]
+    at_bound = root(box)
+    at_bound["depth"] = 1
+    for seed in range(8):
+        yield walk(forward_entries, at_bound, seed, max_depth=1, first_index=0, registry=reg, eager=True)
+    # Recursive data spines: a real registered constructor can introduce
+    # another hole of the same datatype, or finish at a nullary leaf.
+    nat = t("Nat", ident=730)
+    nat_entries = [
+        ctor_entry(n("Nat", 730)),
+        var_entry(n("Nat_zero", 731), nat),
+        var_entry(n("Nat_succ", 732), ab(nat, nat, n("prev", 733))),
+    ]
+    nr = {
+        **EMPTY,
+        "groups": {"Nat": ["Nat_zero", "Nat_succ"]},
+        "parameter_counts": {"Nat": 0},
+        "fields": {"Nat_succ": ["Nat"]},
+    }
+    for seed in range(12):
+        yield walk(nat_entries, root(nat), seed, max_depth=3, registry=nr, eager=True)
+    # Reuse the same RNG and sampler context over several attempts, even
+    # after genuine failed walks. No reset or skipping the failed draws.
+    for seed in (0, 7, 17):
+        yield walk(nat_entries, root(nat), seed, max_depth=3, registry=nr, eager=True, attempts=6)
+    for seed in (1, 7):
+        yield walk([], root(I), seed, max_depth=2, attempts=6)
+    # Function-typed subgoal: actual source opens a fresh lexical binder
+    # and later searches in that child context, with shadowing avoided.
+    arrow = ab(I, I, n("local", 723))
+    for seed in range(10):
+        yield walk([], root(arrow), seed, max_depth=3)
+    nested = ab(I, ab(I, I, n("nested", 726)), n("outer", 725))
+    for seed in (0, 3, 5, 7):
+        yield walk([], root(nested), seed, max_depth=3)
+    # Binder hint collides with an existing printed name; the actual
+    # opened binder has a distinct printable spelling as well as an ID.
+    for seed in (0, 3):
+        yield walk([var_entry(n("local", 727), I)], root(arrow), seed, max_depth=3)
+    # Actual root ownership gate: a complete synthesized function must
+    # consume a linear binder, and must not consume an erased one.
+    from aeon.core.multiplicity import M0, M1
+
+    for mult in (M0, M1):
+        goal = Y.AbstractionType(n("linear", 740), I, I, multiplicity=mult)
+        for seed in range(5):
+            yield walk([], root(goal), seed, max_depth=3)
+    # The source joint leaf solver can produce a literal, but completed
+    # root QTT rejects it if it would drop an obligated parameter.
+    x = n("bound", 741)
+    goal = Y.AbstractionType(x, I, I, multiplicity=M1)
+    p = partial(T.Abstraction(x, T.Hole(H)), [typed(H, ref(I, eq(V, lit(37))), ("body",))], goal)
+    yield completions([var_entry(x, I)], p)
+    # Source model completion, exact unique typed dependent leaves; also
+    # unrefined, no holes, logical domain, and nonleaf cases.
+    pair = n("pair", 718)
+    pair_ty = ab(I, ab(I, I, n("b", 719)), n("a", 720))
+    spine = T.Application(T.Application(T.Var(pair), T.Hole(H)), T.Hole(J))
+    e = [var_entry(pair, pair_ty)]
+    hh = vr("h", 701)
+    for val in (0, 7, -3):
+        p = partial(
+            spine,
+            [
+                typed(H, ref(I, eq(V, lit(val))), ("fun", "arg")),
+                typed(J, ref(I, eq(V, hh)), ("arg",)),
+            ],
+            I,
+            depth=1,
+        )
+        yield completions(e, p)
+        yield walk(e, p, val, eager=True)
+    for ty in (
+        ref(I, eq(V, lit(37))),
+        ref(B, eq(V, lit(False))),
+        ref(SType, eq(V, lit("olá😀"))),
+        ref(F, eq(V, lit(0.5))),
+    ):
+        yield completions([], root(ty))
+        yield walk([], root(ty), -7, eager=True)
+    for p in (
+        root(I),
+        root(box),
+        partial(T.Literal(1, I), [], I),
+        partial(T.Hole(H), [typed(H, ref(I, eq(V, lit(3))), domain=True)], None),
+    ):
+        yield completions([], p, reg)
+    # Actual source-compiled sites. These fixtures exercise real linked
+    # constructor signatures and real lexical typing judgments.
+    from llvm_cpu_differential import request as source_request
+
+    for source, seed, depth in [
+        ("inductive Box | box (x:Int) : Box\ndef f:Box := ?body;", 1, 1),
+        ("inductive Box | box (x:Int) : Box\ndef f:Box := ?body;", 3, 1),
+        ("inductive Choice | a : Choice | b : Choice\ndef f:Choice := ?body;", 7, 2),
+        ("inductive Choice | a : Choice | b : Choice\ndef f:Choice := ?body;", 9, 2),
+        ("inductive Nat | zero : Nat | succ (prev:Nat) : Nat\ndef f:Nat := ?body;", 1, 3),
+        ("inductive Nat | zero : Nat | succ (prev:Nat) : Nat\ndef f:Nat := ?body;", 3, 3),
+        ("inductive Nat | zero : Nat | succ (prev:Nat) : Nat\ndef f:Nat := ?body;", 9, 3),
+    ]:
+        q = source_request(source)
+        q["op"] = "verification_driver"
+        q["request"].update(kind="search_source_walk", seed=str(seed), max_depth=depth, eager=False)
+        yield q
+
+
+def decode_partial(raw, context):
+    return W.PartialAST(
+        decode("term", raw["term"]),
+        [decode_hole(h, context) for h in raw["holes"]],
+        raw["depth"],
+        constraints=[decode("liquid", c) for c in raw["constraints"]],
+        expected_type=decode("type", raw["expected_type"]) if raw["expected_type"] is not None else None,
+        context=context,
+    )
+
+
+def rng_witness(rng):
+    # The source stream is not consumed by reporting the witness.
+    state = rng.getstate()
+    try:
+        return str(struct.unpack(">Q", struct.pack(">d", rng.random()))[0])
+    finally:
+        rng.setstate(state)
+
+
+def run_walk(p, skip, seed, depth, eager, first_index=None, rng=None):
+    if rng is None:
+        rng = random.Random(int(seed))
+    token = C.eager_pruning.set(eager)
+    try:
+        search = TDSynSynthesizer(mode="random", expansion="lazy")
+        if first_index is not None:
+            selected = next(search._walk_expansions(p, p.holes[first_index], skip, rng, depth), None)
+            return {
+                "walk": {"selected": None if selected is None else {"partial": encode_partial(selected)}},
+                "random_witness": rng_witness(rng),
+            }
+        steps = []
+        original = TDSynSynthesizer._walk_expansions
+
+        def traced(self, partial, hole, skip, rng, max_depth=None):
+            for selected in original(self, partial, hole, skip, rng, max_depth):
+                # sample_one consumes only the first yield of each generator.
+                index = next(i for i, h in enumerate(partial.holes) if h.name == hole.name)
+                steps.append({"index": index, "selection": {"partial": encode_partial(selected)}})
+                yield selected
+
+        # Actual source implementation drives the walk, selecting the
+        # actual hole, trying complete literal models, and managing depth.
+        with patch.object(TDSynSynthesizer, "_walk_expansions", traced):
+            proposal = S.sample_one(p, skip, rng, depth, prefer_closed=False, lazy=True)
+        outcome = {"status": "stuck"} if proposal is None else {"status": "complete", "term": encode("term", proposal)}
+        return {"walk": {"report": {"outcome": outcome, "steps": steps}}, "random_witness": rng_witness(rng)}
+    finally:
+        C.eager_pruning.reset(token)
+
+
+def source_oracle(r):
+    import os
+    from aeon.facade.driver import AeonConfig, AeonDriver
+    from aeon.synthesis.uis.api import SilentSynthesisUI
+    from aeon.synthesis.identification import incomplete_functions_and_holes, get_holes_info
+    from aeon.synthesis.fitness_eval import without_main_placeholder
+
+    old, cwd = fresh_counter.counter, os.getcwd()
+    fresh_counter.counter = 0
+    try:
+        os.chdir(r["cwd"])
+        driver = AeonDriver(AeonConfig("none", SilentSynthesisUI(), 0, no_main=True, check_only=True))
+        errors = driver.parse(r["path"])
+        if errors:
+            return {"error": "SourceRejected", "reason": str(errors)}
+        with driver.session.activate():
+            clear_component_library_cache()
+            program = without_main_placeholder(driver.core)
+            context = driver.typing_ctx
+            targets = incomplete_functions_and_holes(context, program)
+            info = get_holes_info(context, program, Y.Top(), targets, refined_types=True)
+            sites = []
+            for fun, names in targets:
+                skip = make_skip_fn(fun, driver.metadata)
+                for name in names:
+                    goal, local = info[name]
+                    hole = W.TypedHole(name, goal, local)
+                    p = W.PartialAST(T.Hole(name), [hole], 0, expected_type=goal, context=local)
+                    result = run_walk(p, skip, r["seed"], r["max_depth"], r["eager"])
+                    result["random_witness"] = int(result["random_witness"])
+                    sites.append(
+                        {
+                            "name": encode("name", name),
+                            "function": encode("name", fun),
+                            "goal": encode("type", goal),
+                            "report": result["walk"]["report"],
+                            "random_witness": result["random_witness"],
+                        }
+                    )
+            return normalize({"sites": sites})
+    finally:
+        os.chdir(cwd)
+        fresh_counter.counter = old
+
+
+def oracle(query):
+    r = query["request"]
+    if r["kind"] == "search_source_walk":
+        return source_oracle(r)
+    old = fresh_counter.counter
+    fresh_counter.counter = 0
+    try:
+        with CompilationSession().activate():
+            clear_component_library_cache()
+            reg = r["registry"]
+            for name, cs in reg.get("groups", {}).items():
+                register_constructors(name, cs, reg.get("parameter_counts", {}).get(name, 0), reg.get("fields", {}))
+            for name, ms in reg.get("measures", {}).items():
+                register_measures(name, ms, structural=reg.get("structural_measures", {}).get(name, []))
+            context = ctx(r["entries"])
+            p = decode_partial(r["partial"], context)
+            if r["kind"] == "search_literal_completions":
+                return normalize({"terms": [encode("term", term) for term in S.literal_completions(p)]})
+            pol = r["policy"]
+            name = decode("name", pol["target"])
+            excluded = {decode("name", name) for name in pol["unavailable"]}
+            base = make_skip_fn(name, {name: {"recursion": pol["recursion"]}})
+
+            def skip(name):
+                return name in excluded or base(name)
+
+            if r.get("attempts") is not None:
+                rng = random.Random(int(r["seed"]))
+                reports = [
+                    run_walk(p, skip, r["seed"], r["max_depth"], r["eager"], rng=rng)["walk"]["report"]
+                    for _ in range(r["attempts"])
+                ]
+                return normalize({"walk": {"reports": reports}, "random_witness": rng_witness(rng)})
+            return normalize(run_walk(p, skip, r["seed"], r["max_depth"], r["eager"], r.get("first_index")))
+    finally:
+        fresh_counter.counter = old
+
+
+def normalize(value):
+    # Production family is native-side observability. Compare actual
+    # selected partials and the continuation of the actual RNG stream.
+    def strip(v):
+        if isinstance(v, dict):
+            return {k: strip(x) for k, x in v.items() if k != "family"}
+        if isinstance(v, list):
+            return [strip(x) for x in v]
+        return v
+
+    return normalize_grammar(strip(value))

@@ -125,6 +125,7 @@ pub mod property_sampling;
 pub mod refinement_exec;
 pub mod refinement_warnings;
 pub mod search_components;
+pub mod search_walk;
 pub mod search_worklist;
 pub mod synthesis_problem;
 pub mod theorem_completion;
