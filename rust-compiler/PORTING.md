@@ -6259,3 +6259,76 @@ synthesis and public LSP/CLI.
   suite had the same 32 dependency API failures (31 cvc5 construction
   and one removed scikit-learn class; 7,551 passed/302 skipped/30 subtests).
   Optional RL MCTS had the same cvc5 failure and 42 passing tests.
+
+### Checkpoint 85 — native source scope preprocessing and joint typeclass proposals
+
+- Ported `aeon/synthesis/scope.py` in `synthesis_scope.rs`. All non-size
+  goal function names, example helpers and cluster names contribute by
+  source spelling, deduplicated and sorted; only present variable,
+  uninterpreted and reflected bindings receive ordinary appended
+  zero-ID `Unit` shadows (no fresh allocations). Excluded executable
+  names are exactly `native`, `native_import`, `print`, `$`, and
+  `__index__`, only for the same three binder categories. Logical
+  refinement/typevar/constructor entries and original scope remain
+  intact. Unchanged context retains cache identity, changed scope preserves
+  trusted names. Applied scope preprocessing to linked single-site
+  fixed candidate assessment and full search before typeclass preparation;
+  validation and fitness still use the original whole linked context.
+- Added 30 actual source scope requests (10 cases in shadow/exclusion/
+  combined modes), comparing exact sorted helper sets, original
+  and derived ordered context rows including reflection bodies, constructor
+  flags and arguments/kinds/refinement foralls, ordinary concrete and
+  variable ordering. 615 original and 574 resulting rows matched, including
+  hidden/absent/size-only helpers, mixed metadata, Unicode sorting, duplicate
+  source spellings, and logical/type binders sharing intrinsic spellings.
+  Dedicated PATH-absent typeclass/scope smoke **140 comparisons, zero
+  mismatches** (110 + 30). The eight linked single-site typeclass
+  fixtures now explicitly invoke source shadowing/filtering too; complete
+  518-request PATH-absent assessment/search smoke still matches.
+- Joint random products: all actual linked hole specs prepared in source
+  target order, using all open owners as the exclusion set, explicit
+  per-hole owner, original source scope preprocessing, single preparation
+  deadline and fresh allocator, before recursive backend context prep.
+  Preparation charges the proposal seam's separate hard timeout. Each
+  partial and complete product expands every sibling using its own
+  definition set, then sequentially substitutes in original program order
+  and runs whole-program QTT. Returned `products` are expanded ownership-
+  feasible proposals; `raw_products` are the original grammar trace.
+  Wrong arity is explicit failure. Failed walks still restart the entire
+  product, not reuse failed siblings.
+- Four new actual compiled linked source joint requests (two seeds for
+  generic Convert, linear Combine and two Consume holes sharing one
+  linear argument); independent source actual typeclass preparation and
+  joint random iterator, exact expanded and raw terms, lexical/alias IDs
+  and attempts. 16 products, 32 terms, 24 raw alias occurrences; all
+  products have no aliases, Convert and Combine use the distinct local
+  dictionaries, shared Consume products use exactly one linear `x` over
+  both holes. All 12 joint streams (54 products/55 attempts) and entire
+  PATH-absent walk/stream smoke **555 comparisons, zero mismatches**.
+  322 required LLVM Rust tests and 131 focused original Python tests passed.
+- Joint proposal scope/QTT is not a final joint solution or score: source
+  derived joint property-goal metadata (including its helper shadowing),
+  complete atomic whole validator, typed-program cache, bundled
+  joint/runtime/Pareto driver and result revalidation are next. Other
+  backend scheduling/product deterministic-budget mode and public
+  entrypoint/CLI/LSP/GPU/output/PBE remain separate. No Python production
+  or dependency edits.
+- Final full differential: **69,364 actual requests, zero comparison-
+  contract mismatches** (69,330 + 34: 30 source scope plus four linked
+  joint typeclass streams). Two pre-existing nonunique SMT sequences
+  independently validated (17 native / 12 source terms). Finalized
+  PATH-absent typeclass/scope, walk/stream, and assessment smokes 140,
+  555 and 518 respectively, zero mismatches; explicit raw-alias and
+  expanded/no-alias/local-evidence/linear-use assertions on all four
+  new joint streams. Normal installed CLI: 49 exact, one error class,
+  five guard, two cache; both LLVM CLI modes: 65 exact results each plus
+  contract/unsupported/resource/library guards. Independent LLVM machine
+  smoke: 588 actual checked-source NDArray calls, zero mismatches,
+  LLVM 19.1.7. Strict all-target and all-feature build, required LLVM
+  tests, Clippy, formatting, generated tables and final pre-commit
+  passed. Full aggregate completed 07:01 UTC.
+- Checkpoint 84 hosted Rust and Docs succeeded. Hosted Python: all 16
+  example shards and 28/30 jobs successful; actual full suite logs
+  confirm same 32 dependency API failures (31 cvc5 construction, one
+  removed scikit-learn class; 7,551 passed/302 skipped/30 subtests).
+  Optional RL MCTS had same cvc5 failure and 42 passing tests.

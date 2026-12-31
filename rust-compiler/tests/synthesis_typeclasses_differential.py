@@ -15,6 +15,7 @@ KINDS = (
     "synthesis_type_match",
     "synthesis_dictionary_resolve",
     "synthesis_typeclass_prepare",
+    "synthesis_scope",
 )
 I, B, F, S = Y.t_int, Y.t_bool, Y.t_float, Y.t_string
 BASE, STAR = Y.Kind.BASE, Y.Kind.STAR
@@ -166,7 +167,145 @@ def prepare_corpus():
     yield prepare(concrete + [method_entry, global_entry, var_entry(n("global", 451), B), var_entry(arg, I)], I)
 
 
+def scope_corpus():
+    from aeon.synthesis.decorators import Goal, Example
+    from decorator_differential import metadata_wire
+
+    hidden, size, cluster, other = (n("hidden", 501), n("size", 502), n("cluster", 503), n("other", 504))
+    names = [hidden, size, cluster, other, n("á", 505), n("a", 506), n("Ω", 507)]
+    excluded = [n(text, 600 + j) for j, text in enumerate(("native", "native_import", "print", "$", "__index__"))]
+    reflected = {
+        "name": encode("name", hidden),
+        "data": {
+            "category": "reflected",
+            "ty": encode("type", ab(I, I, x)),
+            "params": [encode("name", x)],
+            "body": encode("liquid", vr("x", 103)),
+        },
+    }
+    categories = [
+        var_entry(hidden, I),
+        var_entry(hidden, B, "uninterpreted"),
+        reflected,
+        type_entry(n("hidden", 509), BASE),
+        var_entry(n("hidden", 510), I, "refinement"),
+        ctor_entry(n("hidden", 511)),
+        var_entry(size, I),
+        var_entry(cluster, B),
+    ]
+    all_values = [var_entry(name, I) for name in names + excluded]
+    all_categories = (
+        all_values
+        + categories
+        + [var_entry(name, I, "uninterpreted") for name in excluded]
+        + [var_entry(n(name.name, 800 + j), B, "refinement") for j, name in enumerate(excluded)]
+        + [type_entry(n("native", 820), BASE), ctor_entry(n("print", 821))]
+    )
+    empty = {}
+    meta = {
+        other: {
+            "goals": [Goal(True, 1, hidden, "expression"), Goal(True, 1, size, "size")],
+            "examples": [Example(other, "test")],
+            "cluster": cluster,
+        }
+    }
+    multi = {
+        size: {
+            "goals": [
+                Goal(True, 1, nm, kind)
+                for nm, kind in zip(
+                    names, ("expression", "size", "cputime", "energy", "property", "example", "require"), strict=True
+                )
+            ]
+        },
+        hidden: {
+            "examples": [Example(n("absent", 999), "absent"), Example(n("native", 999), "intrinsic")],
+            "cluster": n("print", 9999),
+        },
+    }
+    for entries, metadata in (
+        ([], empty),
+        (all_categories, empty),
+        (all_categories, meta),
+        (all_categories, multi),
+        (categories, meta),
+        (all_values, multi),
+        (all_values, {other: {"goals": [Goal(True, 1, size, "size")]}}),
+        ([type_entry(hidden, BASE), ctor_entry(hidden), var_entry(hidden, I, "refinement")], meta),
+        ([var_entry(hidden, I), var_entry(n("hidden", 522), B)], meta),
+        ([var_entry(n("native", 650), I), var_entry(n("native", 651), B, "refinement")], multi),
+    ):
+        for mode in ("shadow", "excluded", "both"):
+            yield req(KINDS[4], entries, metadata=metadata_wire(metadata), mode=mode)
+
+
+def scope_oracle(r, context):
+    from aeon.typechecking import context as C
+    from aeon.synthesis.decorators import Goal, Example
+    from aeon.synthesis.scope import shadow_fitness_helpers, without_excluded_names, fitness_relevant_names
+
+    metadata = {}
+    for name, data in r["metadata"]["functions"]:
+        md = {}
+        if "goals" in data:
+            md["goals"] = [
+                Goal(g["minimize"], int(g["length"]), decode("name", g["function"]), g["kind"]) for g in data["goals"]
+            ]
+        if "examples" in data:
+            md["examples"] = [Example(decode("name", e["function"]), e["text"]) for e in data["examples"]]
+        if "cluster" in data:
+            md["cluster"] = decode("name", data["cluster"])
+        metadata[decode("name", name)] = md
+
+    def wire(ctx):
+        out = []
+        for entry in ctx.entries:
+            if isinstance(entry, C.TypeBinder):
+                out.append(type_entry(entry.type_name, entry.type_kind))
+            elif isinstance(entry, C.TypeConstructorBinder):
+                value = ctor_entry(entry.name, entry.args, entry.arg_kinds, entry.rforalls)
+                value["data"]["linear"] = entry.linear
+                value["data"]["is_typeclass"] = entry.is_typeclass
+                out.append(value)
+            elif isinstance(entry, C.ReflectedBinder):
+                out.append(
+                    {
+                        "name": encode("name", entry.name),
+                        "data": {
+                            "category": "reflected",
+                            "ty": encode("type", entry.type),
+                            "params": encode("names", entry.params),
+                            "body": encode("liquid", entry.body),
+                        },
+                    }
+                )
+            else:
+                category = {
+                    C.VariableBinder: "variable",
+                    C.UninterpretedBinder: "uninterpreted",
+                    C.RefinementBinder: "refinement",
+                }[type(entry)]
+                out.append(var_entry(entry.name, entry.type, category))
+        return out
+
+    original = wire(context)
+    prepared = context
+    if r["mode"] in ("shadow", "both"):
+        prepared = shadow_fitness_helpers(prepared, metadata)
+    if r["mode"] in ("excluded", "both"):
+        prepared = without_excluded_names(prepared)
+    assert wire(context) == original
+    return {
+        "hidden": sorted(fitness_relevant_names(metadata)),
+        "original": original,
+        "prepared": wire(prepared),
+        "concrete": [[encode("name", n), encode("type", t)] for n, t in prepared.concrete_vars()],
+        "vars": [[encode("name", n), encode("type", t)] for n, t in prepared.vars()],
+    }
+
+
 def corpus():
+    yield from scope_corpus()
     yield from prepare_corpus()
     constructors = [
         ctor_entry(PAIR, [a, b]),
@@ -319,6 +458,8 @@ def oracle(query):
 
 def _oracle(r):
     context = ctx(r["entries"])
+    if r["kind"] == KINDS[4]:
+        return scope_oracle(r, context)
     if r["kind"] == KINDS[0]:
         return {"types": [encode("type", ty) for ty in type_universe(context, decode("type", r["goal"]))]}
     if r["kind"] == KINDS[1]:

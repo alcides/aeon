@@ -78,6 +78,16 @@ impl TypingContext {
     pub fn with_var(&self, name: Name, ty: Type) -> Self {
         self.with_binding(name, BinderData::Variable(ty))
     }
+    /// Rebuild a derived lexical scope without changing the verifier's
+    /// trusted-name set. With unchanged entries callers use snapshot instead.
+    pub(crate) fn with_scope_entries(&self, entries: Vec<Binder<Type>>) -> Self {
+        Self {
+            scope: Scope::new(entries),
+            trusted_names: self.trusted_names.clone(),
+            identity: Rc::new(()),
+        }
+    }
+
     /// Keep the exact trusted signature set while deriving a new source
     /// PBT generation/validation context. Only unavailable executable
     /// declarations are removed; logical declarations remain visible.

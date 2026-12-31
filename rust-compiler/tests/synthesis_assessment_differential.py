@@ -104,6 +104,9 @@ def source_alias_candidates(request, method):
             targets = incomplete_functions_and_holes(driver.typing_ctx, program)
             [(fun, [name])] = targets
             goal, local = get_holes_info(driver.typing_ctx, program, Y.Top(), targets, refined_types=True)[name]
+            from aeon.synthesis.scope import shadow_fitness_helpers, without_excluded_names
+
+            local = without_excluded_names(shadow_fitness_helpers(local, driver.metadata))
             components = prepare_typeclass_components(local, goal, exclude=frozenset({fun}))
             from aeon.core.equality import core_type_equality
             from aeon.synthesis.typeclasses import _shape
@@ -906,6 +909,9 @@ def oracle(q):
                             from aeon.synthesis.typeclasses import prepare_typeclass_components
                             from aeon.optimization.normal_form import simplify_boolean_conditionals
 
+                            from aeon.synthesis.scope import shadow_fitness_helpers, without_excluded_names
+
+                            local = without_excluded_names(shadow_fitness_helpers(local, driver.metadata))
                             prepared_at = monotonic()
                             components = prepare_typeclass_components(
                                 local,
@@ -980,6 +986,9 @@ def oracle(q):
                         from aeon.synthesis.typeclasses import prepare_typeclass_components
                         from aeon.optimization.normal_form import simplify_boolean_conditionals
 
+                        from aeon.synthesis.scope import shadow_fitness_helpers, without_excluded_names
+
+                        local = without_excluded_names(shadow_fitness_helpers(local, driver.metadata))
                         components = prepare_typeclass_components(local, goal, exclude=frozenset({fun}))
                         local = components.context
                         actual_validate = validator.validate

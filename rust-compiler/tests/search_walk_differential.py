@@ -556,6 +556,35 @@ def joint_stream_corpus():
         ("def consume(1 x:Int)(1 y:Int):Int := x+y; def pair(1 n:Int):Int := consume ?a ?b;", 7, 3),
         ("def f(0 x:Int):Int := ?a; def g:{v:Int|v=8} := ?b;", 1, 3),
         (
+            "class Convert (a:B) (b:B) where convert : (x:a) -> b; "
+            "instance : Convert Int Bool where convert x := x>0; "
+            "def f [Convert a b] (x:a) : b := ?first; "
+            "def g [Convert a b] (y:a) : b := ?second;",
+            7,
+            3,
+        ),
+        (
+            "class Convert (a:B) (b:B) where convert : (x:a) -> b; "
+            "instance : Convert Int Bool where convert x := x>0; "
+            "def f [Convert a b] (x:a) : b := ?first; "
+            "def g [Convert a b] (y:a) : b := ?second;",
+            3,
+            3,
+        ),
+        (
+            "class Combine (a:B) (b:B) where combine : (1 x:a) -> (1 y:a) -> b; "
+            "def result [Combine a b] (1 x:a) (1 y:a) : b := ?first; "
+            "def other [Combine a b] (1 x:a) (1 y:a) : b := ?second;",
+            7,
+            2,
+        ),
+        (
+            "class Consume (a:B) where consume : (1 x:a) -> Int; "
+            "def result [Consume a] (1 x:a) : Int := (?first:Int)+(?second:Int);",
+            7,
+            8,
+        ),
+        (
             'linear type Res\ndef use_res (1 r:Res):Int := native "0"; '
             "def f (1 r:Res):Int := (?a : Int) + use_res (?b : Res);",
             7,
@@ -567,6 +596,9 @@ def joint_stream_corpus():
         q["request"].update(
             kind="search_source_joint_random", seed=str(seed), max_depth=5, max_attempts=128, limit=limit
         )
+        for class_name in ("Convert", "Combine", "Consume"):
+            if f"class {class_name}" in source:
+                q["joint_typeclass"] = class_name.lower()
         yield q
 
 
@@ -840,19 +872,48 @@ def source_oracle(r):
                 from aeon.synthesis.qtt import QTTValidator
                 from aeon.synthesis.modules import random_search
 
+                from aeon.synthesis.scope import shadow_fitness_helpers, without_excluded_names
+                from aeon.synthesis.typeclasses import prepare_typeclass_components
+                from aeon.core.substitutions import substitution
+                from time import monotonic
+
                 specs = []
+                components = {}
+                exclude = frozenset(fun for fun, _ in targets)
+                prepared_at = monotonic()
                 for fun, names in targets:
                     for name in names:
                         goal, local = info[name]
-                        local = TDSynSynthesizer().prepare_context(local, program, fun, driver.metadata)
+                        scope = without_excluded_names(shadow_fitness_helpers(local, driver.metadata))
+                        components[name] = prepare_typeclass_components(
+                            scope,
+                            goal,
+                            exclude=exclude,
+                            owner=fun,
+                            deadline=prepared_at + 10,
+                        )
+                remaining = max(0, 10 - (monotonic() - prepared_at))
+                for fun, names in targets:
+                    for name in names:
+                        goal, _ = info[name]
+                        local = TDSynSynthesizer().prepare_context(
+                            components[name].context, program, fun, driver.metadata
+                        )
                         specs.append(HoleSpec(name, fun, goal, local))
 
+                def expand(candidate):
+                    return [
+                        components[spec.name].expand(term) for spec, term in zip(specs, candidate.terms, strict=True)
+                    ]
+
                 def replace(candidate):
-                    return W.substitute_holes_map(
-                        program, dict(zip((spec.name for spec in specs), candidate.terms, strict=True))
-                    )
+                    result = program
+                    for spec, term in zip(specs, expand(candidate), strict=True):
+                        result = substitution(result, term, spec.name)
+                    return result
 
                 products = []
+                raw_products = []
                 attempts = 0
                 position = 0
                 original = random_search.iter_random_candidates
@@ -870,7 +931,8 @@ def source_oracle(r):
 
                 def observe(candidates, *_args, **_kwargs):
                     for candidate in islice(candidates, r["limit"]):
-                        products.append([encode("term", term) for term in candidate.terms])
+                        raw_products.append([encode("term", term) for term in candidate.terms])
+                        products.append([encode("term", term) for term in expand(candidate)])
                     return None
 
                 # Observe the actual candidate iterator inside the real
@@ -885,9 +947,9 @@ def source_oracle(r):
                         lambda _: [],
                         specs[0].function,
                         driver.metadata,
-                        budget=10,
+                        budget=remaining,
                     )
-                return normalize({"products": products, "attempts": attempts})
+                return normalize({"products": products, "raw_products": raw_products, "attempts": attempts})
             sites = []
             for fun, names in targets:
                 for name in names:
@@ -973,6 +1035,35 @@ def oracle(query, raw_stream=False):
 
 
 def compare(query, native):
+    if method := query.get("joint_typeclass"):
+
+        def variable_names(term):
+            if isinstance(term, dict):
+                if term.get("tag") == "var":
+                    yield term["name"]["text"], term["name"]["id"]
+                for value in term.values():
+                    yield from variable_names(value)
+            elif isinstance(term, list):
+                for value in term:
+                    yield from variable_names(value)
+
+        assert len(native["products"]) == query["request"]["limit"], native
+        assert any(n.startswith("_method_") for n, _ in variable_names(native["raw_products"])), native
+        assert "_method_" not in repr(native["products"]), native
+        for product in native["products"]:
+            assert len(product) == 2
+            left, right = ([n for n, _ in variable_names(term)] for term in product)
+            if method == "consume":
+                # Both holes share one linear x: no product consumes it
+                # twice, even if raw aliases look like ordinary variables.
+                assert (left + right).count("x") == 1 and (left + right).count("consume") == 1, product
+            else:
+                assert method in left and method in right, product
+                assert "_inst1" in left and "_inst2" in right, product
+                if method == "combine":
+                    assert left.count("x") == left.count("y") == right.count("x") == right.count("y") == 1, product
+                else:
+                    assert "x" in left and "y" in right, product
     model_choice = bool(query.get("stream_model_choice"))
     raw_expected = oracle(query, raw_stream=model_choice)
     observed, expected = normalize(native), normalize(raw_expected) if model_choice else raw_expected

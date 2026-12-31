@@ -862,8 +862,9 @@ impl CompilationSession {
         use crate::synthesis_assessment::{AssessmentFault, AssessmentOutcome, AssessmentState};
         use crate::synthesis_typeclasses::{PreparationOptions, prepare_typeclass_components};
         let site = self.linked_assessment(unit, timeout_ms)?;
+        let synthesis_scope = crate::synthesis_scope::prepare_scope(&site.site.ctx, &site.metadata);
         let components = prepare_typeclass_components(
-            &site.site.ctx,
+            &synthesis_scope,
             &site.site.ty,
             &unit.registry,
             &mut self.fresh,
@@ -977,8 +978,9 @@ impl CompilationSession {
         let deadline = prepared_at
             .checked_add(options.budget)
             .ok_or(WalkError::ResourceLimit)?;
+        let synthesis_scope = crate::synthesis_scope::prepare_scope(&site.site.ctx, &site.metadata);
         let components = prepare_typeclass_components(
-            &site.site.ctx,
+            &synthesis_scope,
             &site.site.ty,
             &unit.registry,
             &mut self.fresh,
@@ -1072,7 +1074,7 @@ impl CompilationSession {
         &mut self,
         unit: &CompiledUnit,
         seed: &num_bigint::BigInt,
-        options: crate::search_walk::WalkOptions,
+        mut options: crate::search_walk::WalkOptions,
         max_attempts: usize,
         limit: usize,
     ) -> Result<crate::search_walk::JointWalkReport, crate::search_walk::WalkError> {
@@ -1101,8 +1103,41 @@ impl CompilationSession {
             options.timeout_ms,
         )
         .map_err(|e| format!("{e:?}"))?;
-        let mut sites = vec![];
+        use crate::synthesis_typeclasses::{PreparationOptions, prepare_typeclass_components};
+        let exclude = holes
+            .iter()
+            .map(|spec| spec.function.clone())
+            .collect::<std::collections::HashSet<_>>();
+        let prepared_at = std::time::Instant::now();
+        let prep_deadline =
+            prepared_at + std::time::Duration::from_millis(options.timeout_ms.into());
+        // All sites are prepared in source target order before backend-specific
+        // recursive context preparation; they share one deadline and allocator.
+        let mut prepared = Vec::with_capacity(holes.len());
         for spec in holes {
+            let scope = crate::synthesis_scope::prepare_scope(&spec.ctx, &linked.metadata);
+            let components = prepare_typeclass_components(
+                &scope,
+                &spec.ty,
+                &unit.registry,
+                &mut self.fresh,
+                PreparationOptions {
+                    exclude: &exclude,
+                    owner: Some(&spec.function),
+                    deadline: Some(prep_deadline),
+                    timeout_ms: options.timeout_ms,
+                },
+            )?;
+            prepared.push((spec, components));
+        }
+        let remaining = prep_deadline.saturating_duration_since(std::time::Instant::now());
+        options.timeout_ms =
+            u32::try_from(remaining.as_millis()).map_err(|_| WalkError::ResourceLimit)?;
+        if options.timeout_ms == 0 {
+            return Err(WalkError::Timeout);
+        }
+        let mut sites = vec![];
+        for (spec, components) in prepared {
             let policy = SkipPolicy {
                 target: spec.function.clone(),
                 recursion: linked
@@ -1113,7 +1148,7 @@ impl CompilationSession {
                 unavailable: vec![],
             };
             let (context, policy) = crate::search_recursive::prepare_context(
-                &spec.ctx,
+                &components.context,
                 &program,
                 &policy,
                 &mut self.fresh,
@@ -1124,6 +1159,7 @@ impl CompilationSession {
                 goal: spec.ty,
                 context,
                 policy,
+                components,
             });
         }
         let mut stream = JointRandomStream::new(
@@ -1137,16 +1173,19 @@ impl CompilationSession {
         )?;
         let mut walker = LazyWalker::new(seed)?;
         let mut result = vec![];
+        let mut raw = vec![];
         for _ in 0..limit {
             let Some(terms) =
                 stream.next_candidate(&mut walker, &mut self.fresh, &unit.registry)?
             else {
                 break;
             };
-            result.push(terms);
+            result.push(stream.expanded_product(&terms)?);
+            raw.push(terms);
         }
         Ok(crate::search_walk::JointWalkReport {
             products: result,
+            raw_products: raw,
             attempts: stream.attempted(),
         })
     }

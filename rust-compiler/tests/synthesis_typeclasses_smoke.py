@@ -35,6 +35,9 @@ def main():
         actual = json.loads(line)
         assert actual == expected, (q, actual, expected)
         counts[q["request"]["kind"]] += 1
+        if q["request"]["kind"] == "synthesis_scope":
+            counts["scope_entries"] += len(actual["prepared"])
+            counts["original_scope_entries"] += len(actual["original"])
         counts["aliases"] += len(actual.get("definitions", []))
         counts["expansions"] += len(actual.get("expanded", []))
         counts["simplified"] += len(actual.get("simplified", []))

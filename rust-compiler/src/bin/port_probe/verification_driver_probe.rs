@@ -21,6 +21,11 @@ pub struct SurroundingSketch {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
+    SynthesisScope {
+        entries: Vec<Entry>,
+        metadata: aeon_compiler::decorators::Metadata,
+        mode: String,
+    },
     SynthesisTypeclassPrepare {
         entries: Vec<Entry>,
         goal: Type,
@@ -386,6 +391,40 @@ pub fn run(req: Request) -> Value {
     };
     use aeon_compiler::theorem_completion::{get_holes, identify_holes, run_explicit_tactics};
     match req {
+        Request::SynthesisScope {
+            entries,
+            metadata,
+            mode,
+        } => {
+            use aeon_compiler::{
+                bindings::BinderData,
+                synthesis_scope::{
+                    fitness_relevant_names, prepare_scope, shadow_fitness_helpers,
+                    without_excluded_names,
+                },
+            };
+            let context = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let prepared = match mode.as_str() {
+                "shadow" => shadow_fitness_helpers(&context, &metadata),
+                "excluded" => without_excluded_names(&context),
+                "both" => prepare_scope(&context, &metadata),
+                _ => return json!({"error":"unknown scope mode"}),
+            };
+            let wire = |ctx: &TypingContext| {
+                ctx.scope.entries().iter().map(|e| {
+                    let data = match e.data() {
+                        BinderData::Variable(ty) => json!({"category":"variable","ty":ty}),
+                        BinderData::Uninterpreted(ty) => json!({"category":"uninterpreted","ty":ty}),
+                        BinderData::Refinement(ty) => json!({"category":"refinement","ty":ty}),
+                        BinderData::Reflected { ty, params, body } => json!({"category":"reflected","ty":ty,"params":params.iter().map(|n|n.value()).collect::<Vec<_>>(),"body":body}),
+                        BinderData::TypeVariable(kind) => json!({"category":"type_variable","kind":kind}),
+                        BinderData::TypeConstructor { args,rforalls,linear,arg_kinds,is_typeclass } => json!({"category":"constructor","args":args.iter().map(|n|n.value()).collect::<Vec<_>>(),"rforalls":rforalls.iter().map(|(n,t)|(n.value(),t)).collect::<Vec<_>>(),"linear":linear,"arg_kinds":arg_kinds,"is_typeclass":is_typeclass}),
+                    };
+                    json!({"name":e.name().value(),"data":data})
+                }).collect::<Vec<_>>()
+            };
+            json!({"hidden":fitness_relevant_names(&metadata),"original":wire(&context),"prepared":wire(&prepared),"concrete":prepared.concrete_vars(),"vars":prepared.vars()})
+        }
         Request::SynthesisTypeclassPrepare {
             entries,
             goal,

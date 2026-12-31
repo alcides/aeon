@@ -58,6 +58,9 @@ def main():
             counts["joint_streams"] += 1
             counts["joint_products"] += len(actual["products"])
             counts["joint_attempts"] += actual["attempts"]
+            if q.get("joint_typeclass"):
+                counts["joint_typeclass_streams"] += 1
+                counts["joint_typeclass_products"] += len(actual["products"])
             continue
         if "terms" in actual:
             counts["leaf_queries"] += 1

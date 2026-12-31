@@ -3759,3 +3759,34 @@ This is not yet a full product entrypoint comparison: source
 fitness-helper shadowing/excluded-name scope preprocessing, joint per-hole
 scope/expansion, external backend dispatch, output/PBE wrappers and
 product deterministic-budget mode remain to be integrated.
+
+## Source synthesis scope filtering and joint typeclass products
+
+Compare the source fitness-helper name set and the exact ordered original and
+derived typing entries (including all constructor metadata, reflection bodies,
+refinement and type-variable categories), concrete binding order and value
+lookups. Non-size objectives, examples and cluster names contribute by source
+spelling; only present executable/value categories get sorted zero-ID Unit
+shadows. Exclude the exact five source intrinsic spellings only from variable,
+uninterpreted and reflected entries; the logical/type declarations and original
+program remain untouched. Unchanged contexts retain their lexical cache
+identity, and new scope entries retain the trusted-name set, not fresh IDs.
+Native linked single-site grammar uses the prepared scope while the original
+program is still the actual validator and fitness context.
+
+For linked joint random proposals, prepare all hole component scopes in source
+target order before backend recursion preparation, excluding all open owners
+from method specialization and respecting each explicit owner/local evidence.
+Use the same fresh allocator and one bounded preparation deadline. On every
+partial-product and final QTT gate, expand each hole with its own definitions
+and substitute sequentially into the original program in site order. A failed
+walk restarts the entire product. Compare raw grammar products, expanded
+proposal terms, exact lexical/alias IDs and attempts independently with actual
+Python preparation and the actual joint random iterator. The exposed proposal
+does not retain an internal alias. Compare two generic Convert holes with
+distinct local dictionaries, two linear Combine holes, and a shared single
+linear argument across two Consume holes (every product consumes it exactly
+once after expansion). This is a whole-program ownership-feasible **proposal**,
+not a complete joint typechecked solution, runtime fitness report, or product
+budget parity; joint derived property-helper metadata and final joint
+assessment/selection/return contracts remain separate work.

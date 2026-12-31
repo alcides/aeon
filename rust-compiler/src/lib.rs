@@ -134,6 +134,7 @@ pub mod search_weakest;
 pub mod search_worklist;
 pub mod synthesis_assessment;
 pub mod synthesis_problem;
+pub mod synthesis_scope;
 pub mod synthesis_typeclasses;
 pub mod theorem_completion;
 pub mod verification_driver;

@@ -2375,7 +2375,10 @@ impl RandomStream {
 /// ownership allocation.
 #[derive(Debug, Serialize)]
 pub struct JointWalkReport {
+    /// QTT-feasible proposals in their original hole scopes, not final checked solutions.
     pub products: Vec<Vec<Term>>,
+    /// Raw grammar trace, separately retained for source schedule comparison.
+    pub raw_products: Vec<Vec<Term>>,
     pub attempts: usize,
 }
 
@@ -2384,6 +2387,7 @@ pub struct JointSite {
     pub goal: Type,
     pub context: TypingContext,
     pub policy: SkipPolicy,
+    pub components: crate::synthesis_typeclasses::TypeclassComponents,
 }
 
 pub struct JointRandomStream<'a> {
@@ -2435,12 +2439,31 @@ impl<'a> JointRandomStream<'a> {
         self.attempted
     }
 
-    fn replacements(&self, terms: &[Term]) -> HashMap<Name, Term> {
+    pub fn expanded_product(&self, terms: &[Term]) -> Result<Vec<Term>> {
+        if terms.len() != self.sites.len() {
+            return Err(unsupported("joint product arity does not match sites"));
+        }
         self.sites
             .iter()
             .zip(terms)
-            .map(|(site, term)| (site.name.clone(), term.clone()))
+            .map(|(site, term)| site.components.expand(term).map_err(Into::into))
             .collect()
+    }
+
+    /// Keep a distinct component environment for each hole. Replacing the
+    /// entire original program in site order matches the source joint gate.
+    fn feasible(&self, terms: &[Term]) -> Result<bool> {
+        let expanded = self.expanded_product(terms)?;
+        let mut program = self.program.clone();
+        for (site, term) in self.sites.iter().zip(&expanded) {
+            program = crate::core_liquid::substitute_term(&program, term, &site.name)
+                .map_err(|e| format!("joint product substitution: {e:?}"))?;
+        }
+        Ok(
+            crate::linearity::check_linearity(&program, Some(self.root_context))
+                .map_err(|e| format!("{e:?}"))?
+                .is_empty(),
+        )
     }
 
     pub fn next_candidate(
@@ -2460,9 +2483,9 @@ impl<'a> JointRandomStream<'a> {
             for (i, site) in self.sites.iter().enumerate() {
                 let initial = initial_partial(&site.context, &site.goal, false, fresh, registry)?;
                 let check = |term: &Term| {
-                    let mut mapping = self.replacements(&terms);
-                    mapping.insert(site.name.clone(), term.clone());
-                    linked_feasible(self.program, self.root_context, &mapping)
+                    let mut partial = terms.clone();
+                    partial[i] = term.clone();
+                    self.feasible(&partial)
                 };
                 let report = walker.sample_checked(
                     &site.context,
@@ -2483,9 +2506,7 @@ impl<'a> JointRandomStream<'a> {
                 };
                 terms[i] = term;
             }
-            if !failed
-                && linked_feasible(self.program, self.root_context, &self.replacements(&terms))?
-            {
+            if !failed && self.feasible(&terms)? {
                 return Ok(Some(terms));
             }
         }
