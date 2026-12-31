@@ -3677,9 +3677,34 @@ ordinary case exceptions) counts as a finite failure, not a verifier
 rejection. Prefix errors invalidate a candidate; hard native unsupported,
 timeout or resource failures never become scores. The strict property
 satisfaction gate still distinguishes ordinary case exceptions from
-observed false outcomes. CPU/energy objectives, typeclass component
-expansion, joint candidate products/backend scheduling and product
-CLI/LSP/GPU/public integration remain explicitly separate stages.
+observed false outcomes.
+
+Native single-site resource fitness uses the real process CPU clock
+(Linux and macOS POSIX clock, Linux verified) around the actual suffix
+thunk, not wall time or static counts. Energy chooses once per process:
+readable Linux powercap intel-rapl:* energy_uj counters, or the source's
+15-W CPU-time proxy (estimated joules, not measured energy). Powercap
+reenumerates before each measurement, reads the same paths before and
+after one actual thunk, sums per-counter nonnegative microjoule deltas
+and clamps wrap/reset to zero, exactly as the source does. A later
+counter read failure does not produce a score or execute the candidate
+again; unsupported CPU clocks remain explicit (other target OSs are
+not yet validated/ported). No RAPL access assumption, no elevation, no
+per-process attribution of package energy. The single linked-site
+scorer includes non-size goals of separate benchmark functions in
+source metadata order with exact deduplication. Resource goals use the
+full fresh suffix around actual measurement after mandatory and numeric
+collection, in metadata order; numeric helper cache never substitutes
+a saved value for this measurement. Real CPU/energy values are inherently
+nondeterministic: compare exact other score bits, effect/binding order,
+dimension and rejection class, and independently require finite
+nonnegative actual measurements; do not claim ordered Pareto equivalence
+on noisy timing. Controlled counter fixtures compare actual read/write/
+read source behavior exactly, without changing or faking host counters.
+The existing native search entry takes only a wall budget; full
+deterministic-budget product mode (source rejects resource objectives),
+typeclass component expansion, joint candidate products/backend
+scheduling and product CLI/LSP/GPU/public integration remain separate stages.
 Source direct complete-assessment protocols, actual repeated
 runtime effects and numeric score vectors, real full source search
 schedules and actual linked source validators are independently compared.

@@ -302,6 +302,43 @@ def corpus():
             query["request"]["corpora"] = corpora
             yield query
 
+    # Real counters in a controlled temporary directory (no host writes).
+    yield q("resource_backend")
+    for initial, before, after, fail in (
+        (["10", "20"], ["10", "20"], ["30", "60"], False),
+        (["10", "20"], ["10", "20"], ["5", "50"], False),
+        (["0"], ["0"], ["0"], False),
+        (["18446744073709551600"], ["18446744073709551600"], ["18446744073709551615"], False),
+        (["1", None, "3"], ["1", None, "3"], ["2", "11", "5"], False),
+        (["1"], ["2"], [None], False),
+        (["1"], ["bad"], ["2"], False),
+        (["1"], ["1"], ["bad"], False),
+        (["1"], ["1"], ["2"], True),
+        (["bad"], ["1"], ["2"], False),
+        ([], [], [], False),
+        ([None], [None], ["40"], False),
+        (["bad"], ["bad"], ["2"], True),
+    ):
+        yield q("resource_powercap", initial=initial, before=before, after=after, fail_thunk=fail)
+    # Measurements are nondeterministic by design. Preserve dimensions,
+    # exact other score bits, output, binding order and rejection class.
+    measured = [(PRE, prefix), (FUN, int_lit(0)), (SHARED, print_shared), (REQ, guard), (OBJ, T.Var(SHARED))]
+    for goals in (
+        [goal(OBJ, kind="cputime")],
+        [goal(OBJ, kind="energy")],
+        [goal(OBJ, kind="cputime"), goal(OBJ, kind="energy")],
+        [goal(OBJ), goal(OBJ, kind="cputime"), goal(FUN, kind="size")],
+        [goal(REQ, 0, "require"), goal(OBJ, kind="cputime"), goal(OBJ, kind="energy")],
+        [goal(OBJ, kind="energy"), goal(OBJ, kind="cputime"), goal(OBJ)],
+        [goal(REQ, 0, "require"), goal(OBJ), goal(OBJ, kind="cputime")],
+        [goal(OBJ, length=2, kind="cputime")],
+    ):
+        yield scenario(measured, goals)
+    yield scenario(
+        [(PRE, prefix), (FUN, int_lit(0)), (SHARED, print_shared), (OBJ, app("native", T.Literal("1 // 0", S)))],
+        [goal(OBJ, kind="cputime")],
+    )
+
     # Actual compiled, QTT+CNF and independent source validator/evaluator.
     from llvm_cpu_differential import request as source_request
 
@@ -334,8 +371,137 @@ def corpus():
         )
         yield query
 
+    # Single candidate per linked query: no assertion of identical timing
+    # or noisy Pareto ordering, but real native checker/scores must run.
+    for source, value in (
+        ("@minimize_cputime(f) def f:Int:=?h;", 1),
+        ("@minimize_energy(f) def f:Int:=?h;", 1),
+        ("@minimize_cputime(f) @minimize_energy(f) @minimize_int(f) def f:Int:=?h;", 2),
+        ("@minimize_cputime(f) @minimize_size def f:Int:=?h;", 1),
+        ("@require(f=1) @minimize_cputime(f) def f:Int:=?h;", 0),
+        ("@require(f=1) @minimize_cputime(f) def f:Int:=?h;", 1),
+        ("def f:Int:=?h; @minimize_cputime(f) def bench:Int:=f;", 1),
+        ("def f:Int:=?h; @minimize_energy(f) @minimize_int(f) def bench:Int:=f;", 2),
+        ("@minimize_cputime(f) def f:Int:=?h; @property(4) def law(x:Bool):Bool:=(f=1)||x;", 1),
+    ):
+        query = source_request(source)
+        query["op"] = "assessment"
+        query["request"].update(kind="source", candidates=[term(int_lit(value))], capacity=4, seed="7", resource=True)
+        yield query
+
+
+def resource_oracle(r):
+    from aeon.synthesis import resource_meters as meters
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+
+    if r["kind"] == "resource_backend":
+        calls = 0
+
+        def thunk():
+            nonlocal calls
+            calls += 1
+
+        chosen = meters.default_energy_meter()
+        cpu, energy = meters.measure_cputime(thunk), meters.measure_energy(thunk)
+        return {
+            "backend": "powercap" if isinstance(chosen, meters.PowercapMeter) else "cpu_time_proxy",
+            "calls": calls,
+            "cpu": score_bits([cpu])[0],
+            "energy": score_bits([energy])[0],
+        }
+    with TemporaryDirectory() as root:
+        count = max(map(len, (r["initial"], r["before"], r["after"])))
+
+        def install(values):
+            for i in range(count):
+                zone = Path(root) / f"intel-rapl:{i}"
+                zone.mkdir(exist_ok=True)
+                path = zone / "energy_uj"
+                if i < len(values) and values[i] is not None:
+                    path.write_text(values[i])
+                else:
+                    path.unlink(missing_ok=True)
+
+        install(r["initial"])
+        meter = meters.PowercapMeter()
+        meter.PATTERN = root + "/intel-rapl:*/energy_uj"
+        backend = "powercap" if meter.available() else "cpu_time_proxy"
+        chosen = meter if backend == "powercap" else meters.CPUTimeProxyMeter()
+        install(r["before"])
+        calls = 0
+
+        def thunk():
+            nonlocal calls
+            calls += 1
+            install(r["after"])
+            if r["fail_thunk"]:
+                raise RuntimeError("actual thunk error")
+
+        try:
+            bits = score_bits([chosen.measure(thunk)])[0]
+            status = "passed"
+        except RuntimeError:
+            status, bits = "evaluation_error", None
+        except (OSError, ValueError):
+            status, bits = "read_error", None
+        return {"backend": backend, "calls": calls, "status": status, "score_bits": bits}
+
+
+def measured_bit(bits):
+    import math
+
+    score = struct.unpack("!d", int(bits).to_bytes(8, "big"))[0]
+    assert math.isfinite(score) and score >= 0.0, score
+    return "finite_nonnegative_observation"
+
+
+def mask_resource_scores(report, indices):
+    # Independently validate every measured score; never replace a missing
+    # dimension or an invalid score with a successful observation.
+    if isinstance(report, dict):
+        for key, value in report.items():
+            if key == "score_bits" and isinstance(value, list) and value:
+                for i in indices:
+                    assert i < len(value)
+                    value[i] = measured_bit(value[i])
+            else:
+                mask_resource_scores(value, indices)
+    elif isinstance(report, list):
+        for item in report:
+            mask_resource_scores(item, indices)
+
+
+def resource_indices(goals):
+    result, offset = [], 0
+    for goal in goals:
+        if goal.kind in ("cputime", "energy"):
+            result.extend(range(offset, offset + max(0, goal.length)))
+        offset += max(0, goal.length)
+    return result
+
+
+def compare_resource(r, native, expected):
+    if r["kind"] == "resource_backend":
+        for data in (native, expected):
+            for key in ("cpu", "energy"):
+                data[key] = measured_bit(data[key])
+    elif r["kind"] == "resource_powercap":
+        for data in (native, expected):
+            if data["backend"] == "cpu_time_proxy" and data["status"] == "passed":
+                data["score_bits"] = measured_bit(data["score_bits"])
+    elif r["kind"] == "bundled_fitness":
+        goals = [Goal(g["minimize"], int(g["length"]), decode("name", g["function"]), g["kind"]) for g in r["goals"]]
+        indices = resource_indices(goals)
+        if indices:
+            for data in (native, expected):
+                mask_resource_scores(data, indices)
+    return native, expected
+
 
 def oracle(r):
+    if r["kind"] in ("resource_backend", "resource_powercap"):
+        return resource_oracle(r)
     if r["kind"] == "objective_vector":
         raw = decode_literal(r["value"])
         if r["tuple"]:

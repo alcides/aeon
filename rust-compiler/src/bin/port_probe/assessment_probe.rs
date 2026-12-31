@@ -52,6 +52,13 @@ pub enum Request {
         #[serde(default)]
         registry: ConstructorRegistry,
     },
+    ResourcePowercap {
+        initial: Vec<Option<String>>,
+        before: Vec<Option<String>>,
+        after: Vec<Option<String>>,
+        fail_thunk: bool,
+    },
+    ResourceBackend,
     TypedKeys {
         terms: Vec<Term>,
     },
@@ -229,6 +236,81 @@ pub fn run(request: Request) -> Value {
                     }
                     Err(end) => Ok(json!({"setup_end":end})),
                 }
+            }
+            Request::ResourceBackend => {
+                use aeon_compiler::resource_meters as m;
+                let backend = m::default_energy_backend();
+                let mut calls = 0;
+                let cpu = m::measure_cputime(|| {
+                    calls += 1;
+                    Ok::<_, ()>(())
+                });
+                let energy = m::measure_energy(|| {
+                    calls += 1;
+                    Ok::<_, ()>(())
+                });
+                Ok(json!({"backend": backend, "calls": calls,
+                    "cpu": cpu.ok().map(|v| v.to_bits().to_string()),
+                    "energy": energy.ok().map(|v| v.to_bits().to_string())}))
+            }
+            Request::ResourcePowercap {
+                initial,
+                before,
+                after,
+                fail_thunk,
+            } => {
+                use aeon_compiler::resource_meters as m;
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static NEXT: AtomicU64 = AtomicU64::new(0);
+                let root = std::env::temp_dir().join(format!(
+                    "aeon-meter-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+                struct Cleanup(std::path::PathBuf);
+                impl Drop for Cleanup {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let _cleanup = Cleanup(root.clone());
+                let count = initial.len().max(before.len()).max(after.len());
+                let install = |values: &[Option<String>]| -> std::io::Result<()> {
+                    for i in 0..count {
+                        let zone = root.join(format!("intel-rapl:{i}"));
+                        std::fs::create_dir_all(&zone)?;
+                        let path = zone.join("energy_uj");
+                        if let Some(Some(value)) = values.get(i) {
+                            std::fs::write(path, value)?;
+                        } else if path.exists() {
+                            std::fs::remove_file(path)?;
+                        }
+                    }
+                    Ok(())
+                };
+                install(&initial).map_err(|e| e.to_string())?;
+                let backend = m::select_energy_backend(&root);
+                install(&before).map_err(|e| e.to_string())?;
+                let mut calls = 0;
+                let thunk = || {
+                    calls += 1;
+                    install(&after).map_err(|_| ())?;
+                    if fail_thunk { Err(()) } else { Ok(()) }
+                };
+                let result = match backend {
+                    m::EnergyBackend::Powercap => m::measure_powercap(&root, thunk),
+                    m::EnergyBackend::CpuTimeProxy => {
+                        m::measure_cputime(thunk).map(|v| v * m::DEFAULT_POWER_W)
+                    }
+                };
+                let (status, bits) = match result {
+                    Ok(v) => ("passed", Some(v.to_bits().to_string())),
+                    Err(m::MeterError::Evaluation(_)) => ("evaluation_error", None),
+                    Err(m::MeterError::Read(_)) => ("read_error", None),
+                    Err(m::MeterError::Unavailable(_)) => ("unavailable", None),
+                };
+                Ok(json!({"backend":backend, "calls":calls, "status":status, "score_bits":bits}))
             }
             Request::TypedKeys { terms } => {
                 let mut keys = vec![];

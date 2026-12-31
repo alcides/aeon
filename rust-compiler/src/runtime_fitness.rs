@@ -274,11 +274,11 @@ impl<'registry> BundledFitness<'registry> {
                     | GoalKind::Csv
                     | GoalKind::Constraint
                     | GoalKind::Property
+                    | GoalKind::Cputime
+                    | GoalKind::Energy
             )
         }) {
-            return Err(unsupported(
-                "resource fitness requires a native runtime plan",
-            ));
+            return Err(unsupported("unavailable native fitness kind"));
         }
         let sizes = goals
             .iter()
@@ -471,6 +471,35 @@ impl<'registry> BundledFitness<'registry> {
                     .push_str(&property.evaluator.output);
                 scores.extend(objective_vector(
                     &super::super::val(RuntimeValue::Float(result?)),
+                    &goal.length,
+                )?);
+            } else if matches!(goal.kind, GoalKind::Cputime | GoalKind::Energy) {
+                use crate::resource_meters::{self, MeterError};
+                // Even with a numeric helper cache, resource goals measure
+                // the entire actual suffix afresh around the real thunk.
+                let term = replace_suffix_tail(
+                    &runtime.bindings[runtime.anchor..],
+                    variable(&goal.function),
+                );
+                let thunk = || {
+                    runtime
+                        .evaluator
+                        .eval(&term, prefix_env, 0)
+                        .map(|_| ())
+                        .map_err(runtime_error)
+                };
+                let measured = match goal.kind {
+                    GoalKind::Cputime => resource_meters::measure_cputime(thunk),
+                    GoalKind::Energy => resource_meters::measure_energy(thunk),
+                    _ => unreachable!(),
+                }
+                .map_err(|e| match e {
+                    MeterError::Evaluation(end) => end,
+                    MeterError::Unavailable(reason) => unsupported(reason),
+                    MeterError::Read(error) => invalid(format!("energy meter: {error}")),
+                })?;
+                scores.extend(objective_vector(
+                    &super::super::val(RuntimeValue::Float(measured)),
                     &goal.length,
                 )?);
             } else if is_expression(goal) {

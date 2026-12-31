@@ -6052,3 +6052,74 @@ synthesis and public LSP/CLI.
   mismatches** (69,156 + 24). Two existing nonunique SMT streams
   independently source-validated (17 native / 12 source terms),
   not ordered equality. Full aggregate completed 03:01 UTC.
+
+## Checkpoint 82 — native CPU-time and energy fitness
+
+- Source correspondence: `aeon/synthesis/resource_meters.py`
+  and `fitness_eval._eval_goal` / `make_bundled_fitness_evaluator`.
+  The CPU meter observes real process CPU time around one completed
+  native evaluator thunk; no wall-time/count substitute. POSIX
+  process clock on Linux/macOS, Linux actually verified here,
+  unsupported elsewhere until ported. Process-wide energy backend
+  selection is cached: readable immediate Linux `intel-rapl:*`
+  `energy_uj` files, otherwise the source 15-W CPU-time proxy.
+  Real RAPL deltas are package-wide, not attributable per process;
+  negative individual deltas clamp to zero, no wrap correction.
+  A selected powercap backend reenumerates paths for each measure,
+  reads the same paths before and after the thunk, then sums. A
+  later read failure cannot trigger fallback or rerun. Read-only
+  host access, no elevation. Here the host powercap directory is
+  absent; real proxy executed, not hardware energy measurement.
+- Native resource goals execute the full fresh suffix using the
+  actual cached/dynamic lexical prefix and helper tail, not
+  previous cached numeric helper results. Mandatory checks and
+  expression collection retain source order, resource goals retain
+  their positions in the objective vector, and real evaluation
+  exceptions/hard native faults do not become scores. The single
+  linked-site preparation also merges non-size objectives on
+  separate benchmark functions in source metadata order, exactly
+  deduplicating goals without changing the verifier metadata.
+- Independent source comparisons now distinguish exact deterministic
+  results from genuine nondeterministic measurement observations.
+  32 new requests: 13 controlled temporary powercap/proxy fixtures
+  (actual source/native counter reads, selection, clamped sums,
+  missing/malformed counters, pre/post failures, one invocation or
+  no invocation, large counters); one real host CPU and energy
+  backend observation; nine direct repeated bundled resource
+  scenarios (mandatory order, numeric/size mixing, effect order,
+  duplicate candidate remeasurement, invalid dimensions, ordinary
+  exceptions); nine actual single-candidate compiled linked source
+  assessments (including external benchmark and property objective).
+  Independent real resource values must be finite and nonnegative,
+  while deterministic score bits, effect/binding order, structure,
+  dimensions and rejection class are compared exactly. No claim
+  of identical CPU or energy bits or multi-candidate noisy Pareto
+  ranking. Dedicated PATH-absent smoke **510 requests, zero
+  comparison-contract mismatches** (478 + 32). 317 required LLVM
+  Rust tests passed, including real clock/busy work and exception
+  propagation. 29 focused original Python tests passed, 10 skipped.
+  Existing runtime specification smokes unchanged: 247 actual
+  property trials, 104 scalar checks, 26 solver-selected candidate
+  checks (13 queries); runtime/precheck 21 + 17.
+- Normal installed CLI 49 exact, one error class, five guard and
+  two cache cases; both LLVM CLI modes 65 exact results each plus
+  contract/unsupported/resource/library guards. Strict all-target/
+  all-feature build, required LLVM tests, Clippy, formatting,
+  generated tables and pre-commit passed. No Python production
+  or dependency changes. Full deterministic-budget product mode
+  is still not ported (source rejects resource objectives in that
+  mode); typeclass component expansion, joint products/backends
+  and product CLI/LSP/GPU/public integration remain.
+- Checkpoint 80 hosted Rust and Docs succeeded. Checkpoint 81
+  hosted Docs and all example shards succeeded, Python full
+  suite remained at the known 32 dependency failures (31 cvc5
+  constructor API, one removed scikit-learn class, 7,551 passed,
+  302 skipped, 30 subtests), optional RL MCTS same cvc5 failure
+  and 42 passing tests; hosted Rust still running at 03:45 UTC.
+- Final full differential: **69,212 actual requests, zero comparison-
+  contract mismatches** (69,180 + 32, including the explicitly
+  nondeterministic measurement invariants detailed above). Two
+  existing nonunique SMT streams independently validated (17 native /
+  12 source terms), not ordered equality. Independent LLVM machine
+  smoke: 588 actual checked-source NDArray calls, zero mismatches,
+  LLVM 19.1.7. Full aggregate completed 04:04 UTC.

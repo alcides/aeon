@@ -118,6 +118,7 @@ mod smt_numeric;
 pub mod smt_set_macros;
 pub mod smt_solver;
 
+pub mod resource_meters;
 pub mod runtime;
 
 pub mod bounded_cnf;

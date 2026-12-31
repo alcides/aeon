@@ -658,7 +658,7 @@ def oracle(q):
                     constructors.prepare_candidate if r["validation_only"] else constructors.bind_constructor_arguments
                 )(original)
                 return {"changed": value is not original, "term": term(value), "fresh": str(fresh_counter.counter)}
-            if kind in ("objective_vector", "bundled_fitness"):
+            if kind in ("objective_vector", "bundled_fitness", "resource_backend", "resource_powercap"):
                 from runtime_fitness_differential import oracle as fitness_oracle
 
                 return fitness_oracle(r)
@@ -826,6 +826,10 @@ def oracle(q):
                         from aeon.synthesis.decorators import Goal
 
                         goals = list(driver.metadata.get(fun, {}).get("goals", []))
+                        for entry in driver.metadata.values():
+                            for objective in entry.get("goals", []):
+                                if objective.kind != "size" and objective not in goals:
+                                    goals.append(objective)
                         driver.prepare_execution()
                         corpora = property_corpora_for_target(
                             context,
@@ -867,6 +871,10 @@ def oracle(q):
                             int(r["seed"]),
                             lambda: count,
                         )
+                        if r.get("resource"):
+                            from runtime_fitness_differential import resource_indices
+
+                            return normalize({"report": report, "resource_indices": resource_indices(goals)})
                         return normalize({"report": report})
                 finally:
                     os.chdir(cwd)
@@ -946,11 +954,23 @@ def oracle(q):
 def compare(q, native):
     expected = oracle(q)
     if q["request"]["kind"] in ("objective_vector", "bundled_fitness"):
-        from runtime_fitness_differential import normalize_native
+        from runtime_fitness_differential import normalize_native, compare_resource
 
-        return normalize_native(q["request"], native), expected
+        return compare_resource(q["request"], normalize_native(q["request"], native), expected)
+    if q["request"]["kind"] in ("resource_backend", "resource_powercap"):
+        from runtime_fitness_differential import compare_resource
+
+        return compare_resource(q["request"], native, expected)
     if q["request"]["kind"] in ("source", "lazy_prefix"):
-        return normalize(native), expected
+        actual = normalize(native)
+        if q["request"].get("resource"):
+            from runtime_fitness_differential import mask_resource_scores
+
+            indices = expected.pop("resource_indices")
+            assert indices
+            for data in (actual, expected):
+                mask_resource_scores(data, indices)
+        return actual, expected
     if q["request"]["kind"] in ("full_eager", "source_full_eager") and "full" in native:
         full = native["full"]
         actual = {

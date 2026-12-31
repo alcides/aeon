@@ -985,6 +985,15 @@ impl<'registry> LinkedAssessment<'registry> {
             .get(&site.function)
             .and_then(|m| m.goals.clone())
             .unwrap_or_default();
+        // A single-hole source backend also ranks the separate benchmark
+        // functions' non-size goals, preserving metadata insertion order.
+        for (_, meta) in &metadata.functions {
+            for goal in meta.goals.as_deref().unwrap_or_default() {
+                if goal.kind != crate::decorators::GoalKind::Size && !goals.contains(goal) {
+                    goals.push(goal.clone());
+                }
+            }
+        }
         use crate::property_sampling::PropertyPlan;
         let corpora = match property_plan {
             PropertyPlan::Ready { corpora } => corpora,

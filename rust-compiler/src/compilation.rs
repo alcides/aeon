@@ -794,8 +794,8 @@ impl CompilationSession {
     }
 
     /// Assess real candidate expressions for one ordinary linked site.
-    /// Static size, actual numeric/mandatory and fixed property fitness;
-    /// joint, resource and typeclass search retain explicit gates.
+    /// Static size, numeric/mandatory, fixed property and measured resource
+    /// fitness; joint and typeclass search retain explicit gates.
     fn linked_assessment<'registry>(
         &mut self,
         unit: &'registry CompiledUnit,
@@ -908,7 +908,7 @@ impl CompilationSession {
 
     /// The full source eager fair grammar loop, connected to the same
     /// whole linked single-site ownership/type/CNF and runtime fitness
-    /// gate. Typeclass component expansion and resource objectives remain
+    /// gate. Typeclass component expansion and joint scheduling remain
     /// explicit subsequent stages rather than an implicit fallback.
     pub fn synthesis_full_search(
         &mut self,
