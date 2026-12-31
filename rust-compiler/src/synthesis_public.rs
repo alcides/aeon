@@ -1,4 +1,4 @@
-//! Draft public synthesis dispatch for ordinary and independent-site TDSyn
+//! Draft public synthesis dispatch for ordinary, independent and mutual TDSyn
 //! backends. Return the original linked core with verified substitutions;
 //! never execute the completed program or mark a compiled artifact checked.
 use crate::{
@@ -68,10 +68,12 @@ fn unsupported(reason: impl Into<String>) -> SynthesisFailure {
     SynthesisFailure::Unsupported(reason.into())
 }
 
-/// The source visits ungrouped owners first, then singleton mutual
-/// groups in their own insertion order. True mutual groups are a separate
-/// co-synthesis algorithm, not another independent search.
-fn independent_targets(core: &Term, targets: &[(Name, Vec<Name>)]) -> (Vec<(Name, Name)>, bool) {
+pub(crate) type OwnerSite = (Name, Name);
+pub(crate) type OwnerGroup = Vec<OwnerSite>;
+
+/// Source visits ungrouped owners and singleton groups first, then true
+/// mutual groups in insertion order. Only the first hole per owner is visited.
+fn owner_groups(core: &Term, targets: &[(Name, Vec<Name>)]) -> Vec<OwnerGroup> {
     let mut group_ids = HashMap::new();
     let mut cur = core;
     while let TermNode::Rec {
@@ -98,18 +100,19 @@ fn independent_targets(core: &Term, targets: &[(Name, Vec<Name>)]) -> (Vec<(Name
                 groups.push((id.clone(), vec![item]));
             }
         } else {
-            singles.push(item);
+            singles.push(vec![item]);
         }
     }
-    let mut mutual = false;
+    let mut mutual = Vec::new();
     for (_, members) in groups {
         if members.len() > 1 {
-            mutual = true;
+            mutual.push(members);
         } else {
-            singles.extend(members);
+            singles.push(members);
         }
     }
-    (singles, mutual)
+    singles.extend(mutual);
+    singles
 }
 
 pub fn synthesize(
@@ -202,9 +205,10 @@ pub fn synthesize(
                 "multiple @bounded_cnf holes require a joint synthesizer".into(),
             ));
         }
-        let (ordered, mutual) = independent_targets(&linked.core, &targets);
+        let ordered = owner_groups(&linked.core, &targets);
+        let has_mutual = ordered.iter().any(|g| g.len() > 1);
         if names.len() > 1
-            && !ordered.is_empty()
+            && ordered.iter().any(|g| g.len() == 1)
             && linked.metadata.functions.iter().any(|(_, m)| {
                 m.goals.as_ref().is_some_and(|g| !g.is_empty()) || m.property.is_some()
             })
@@ -213,9 +217,26 @@ pub fn synthesize(
                 "This backend cannot evaluate objectives or properties over multiple open holes; use a joint backend (random_search, gp, smt or sygus).".into(),
             ));
         }
-        if mutual {
+        // This checkpoint ports the objective-free three-round source
+        // schedule. Relational example/property acceptance and trace
+        // refinement are distinct work; do not silently ignore them.
+        if has_mutual
+            && linked.metadata.functions.iter().any(|(_, m)| {
+                m.goals.as_ref().is_some_and(|g| !g.is_empty())
+                    || m.property.is_some()
+                    || m.examples.as_ref().is_some_and(|e| !e.is_empty())
+                    || m.io_examples.as_ref().is_some_and(|e| !e.is_empty())
+                    || m.constructor_io_examples
+                        .as_ref()
+                        .is_some_and(|e| !e.is_empty())
+                    || m.csv_examples.as_ref().is_some_and(|e| !e.is_empty())
+                    || m.training_data.as_ref().is_some_and(|e| !e.is_empty())
+                    || m.error_fitness.is_some()
+                    || m.cluster.is_some()
+            })
+        {
             return Err(unsupported(
-                "mutual TDSyn/FIFO groups require native co-synthesis",
+                "mutual relational objectives and examples require native obligation refinement",
             ));
         }
         // Identical spellings with distinct bound Name IDs are independent;
@@ -231,7 +252,7 @@ pub fn synthesize(
             }
         }
         session
-            .synthesis_independent_sites(unit, &ordered, &options)?
+            .synthesis_owner_groups(unit, &ordered, &options)?
             .into_iter()
             .filter_map(|(name, term)| term.map(|value| (name, value)))
             .collect::<Vec<_>>()

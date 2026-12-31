@@ -298,10 +298,10 @@ def verify(binary, native_only=False):
 
         guards = [
             (
-                "mutual-open-holes",
-                "mutual\n def f(n:{v:Int|v>=0}):{v:Int|v=3} decreasing_by [n]:=?first;\n def g(n:{v:Int|v>=0}):{v:Int|v=2} decreasing_by [n]:=?second;\nend",
+                "mutual-relational-open-holes",
+                "mutual\n @example(f 0 = 3) def f(n:{v:Int|v>=0}):{v:Int|v=3} decreasing_by [n]:=?first;\n def g(n:{v:Int|v>=0}):{v:Int|v=2} decreasing_by [n]:=?second;\nend",
                 (),
-                "mutual TDSyn/FIFO groups require native co-synthesis",
+                "mutual relational objectives and examples require native obligation refinement",
                 "",
                 ("--check",),
                 (0, "", ""),

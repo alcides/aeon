@@ -328,6 +328,36 @@ impl CompiledUnit {
             .collect()
     }
 }
+/// Source peels exactly one refinement and uses the carrier's literal,
+/// not a proof of the refined result or an executable final solution.
+fn mutual_trivial_stub(ty: &Type) -> Option<Term> {
+    use crate::ast::{CoreValue, TermNode};
+    let carrier = match &*ty.node {
+        TypeNode::Refined { base, .. } => base,
+        _ => ty,
+    };
+    let TypeNode::Constructor { name, .. } = &*carrier.node else {
+        return None;
+    };
+    if name != &Name::new(name.pretty(), 0) {
+        return None;
+    }
+    let literal = match name.pretty() {
+        "Int" => CoreValue::Int(DecimalInt(0.into())),
+        "Bool" => CoreValue::Bool(false),
+        "Float" => CoreValue::from_float(0.0),
+        "String" => CoreValue::String(String::new()),
+        _ => return None,
+    };
+    Some(Term::new(
+        TermNode::Literal {
+            literal,
+            ty: Type::builtin(name.pretty()),
+        },
+        default_location(),
+    ))
+}
+
 pub struct LinkedProgram {
     pub core: Term,
     pub context: TypingContext,
@@ -1177,24 +1207,22 @@ impl CompilationSession {
         Ok(full)
     }
 
-    /// Source per-function scheduling on the original linked sketch. Every
-    /// site reads the same once-identified lexical judgments; only after
-    /// all searches has the public caller applied the returned mapping.
-    pub(crate) fn synthesis_independent_sites(
+    /// One source judgment inventory and one backend RNG for the complete
+    /// schedule. Independent owners see the original sketch, mutual members
+    /// see the original sketch with current sibling fills.
+    pub(crate) fn synthesis_owner_groups(
         &mut self,
         unit: &CompiledUnit,
-        ordered: &[(crate::name::Name, crate::name::Name)],
+        ordered: &[crate::synthesis_public::OwnerGroup],
         options: &crate::synthesis_public::SynthesisOptions<'_>,
     ) -> Result<
         Vec<(crate::name::Name, Option<crate::ast::Term>)>,
         crate::synthesis_public::SynthesisFailure,
     > {
         use crate::{
-            joint_assessment::{DriverKind, JointAssessment, JointRandomEnd},
-            property_sampling::PropertyPlan,
-            search_walk::{FullSearchOptions, LazyWalker, WalkError},
-            synthesis_assessment::{AssessmentOutcome, LinkedAssessment},
-            synthesis_public::{OrdinaryBackend, SynthesisFailure},
+            search_walk::{LazyWalker, WalkError},
+            synthesis_assessment::verification_observation,
+            synthesis_public::SynthesisFailure,
         };
         if !unit.is_main || !unit.deferred.is_empty() || ordered.is_empty() {
             return Err(SynthesisFailure::Unverified(
@@ -1225,7 +1253,7 @@ impl CompilationSession {
             options.timeout_ms,
         )
         .map_err(|e| WalkError::from(format!("{e:?}")))?;
-        let mut specs = specs
+        let specs = specs
             .into_iter()
             .map(|spec| (spec.name.clone(), spec))
             .collect::<std::collections::HashMap<_, _>>();
@@ -1233,102 +1261,248 @@ impl CompilationSession {
         // source TDSyn instance; do not re-seed for the second function.
         let mut walker = LazyWalker::new(options.tdsyn_expansion_seed)?;
         let mut mapping = Vec::new();
-        for (owner, name) in ordered {
-            let spec = specs.remove(name).ok_or_else(|| {
-                SynthesisFailure::Unsupported("repeated hole identity or absent judgment".into())
-            })?;
-            if &spec.function != owner {
-                return Err(SynthesisFailure::Unsupported("ambiguous hole owner".into()));
-            }
-            let term = match options.backend {
-                OrdinaryBackend::Tdsyn { random, both, lazy } => {
-                    let site = LinkedAssessment::new(
-                        program.clone(),
-                        linked.context.snapshot(),
-                        spec,
-                        linked.metadata.clone(),
-                        PropertyPlan::empty(),
-                        &unit.registry,
-                        options.timeout_ms,
-                    )?;
-                    let run = self.search_linked_tdsyn(
-                        unit,
-                        site,
-                        options.seed,
-                        Some(4096),
-                        FullSearchOptions {
-                            budget: options.budget,
-                            timeout_ms: options.timeout_ms,
-                            both,
-                            recursive_guidance: false,
-                        },
-                        random,
-                        lazy,
-                        true,
-                        &mut walker,
-                    )?;
-                    if run.report.selected.is_none()
-                        && run.report.archive.is_empty()
-                        && !run
-                            .report
-                            .events
-                            .iter()
-                            .any(|e| matches!(e, AssessmentOutcome::Accepted { .. }))
-                    {
-                        return Err(SynthesisFailure::TdsynBudgetExhausted);
-                    }
-                    run.report.selected
-                }
-                OrdinaryBackend::Enumerative => {
-                    let site = JointAssessment::new(
-                        program.clone(),
-                        linked.context.snapshot(),
-                        vec![spec],
-                        linked.metadata.clone(),
-                        PropertyPlan::empty(),
-                        &unit.registry,
-                        &mut self.fresh,
-                        options.timeout_ms,
-                        Some(options.budget),
-                        DriverKind::SingleEnumerative,
-                    )?
-                    .with_independent_siblings()?;
-                    let run = site.single(options.seed, &mut self.fresh, 4096, 4096, 65536)?;
-                    if matches!(
-                        run.end,
-                        JointRandomEnd::AttemptLimit
-                            | JointRandomEnd::PrefixLimit
-                            | JointRandomEnd::ExpansionLimit
-                            | JointRandomEnd::WorklistLimit
-                    ) {
-                        return Err(SynthesisFailure::NativeGuard(run.end));
-                    }
-                    if run.report.names != [name.clone()] {
-                        return Err(SynthesisFailure::Unverified(
-                            "wrong independent FIFO target".into(),
+        let mut scheduled = HashSet::new();
+        for group in ordered {
+            let sites = group
+                .iter()
+                .map(|(owner, name)| {
+                    if !scheduled.insert(name.clone()) {
+                        return Err(SynthesisFailure::Unsupported(
+                            "repeated hole identity".into(),
                         ));
                     }
-                    match run.report.selected {
-                        None => None,
-                        Some(mut terms) if terms.len() == 1 => terms.pop(),
-                        _ => {
-                            return Err(SynthesisFailure::Unverified(
-                                "wrong independent FIFO arity".into(),
-                            ));
+                    let spec = specs.get(name).ok_or_else(|| {
+                        SynthesisFailure::Unsupported(
+                            "repeated hole identity or absent judgment".into(),
+                        )
+                    })?;
+                    if &spec.function != owner {
+                        return Err(SynthesisFailure::Unsupported("ambiguous hole owner".into()));
+                    }
+                    Ok(spec)
+                })
+                .collect::<Result<Vec<_>, SynthesisFailure>>()?;
+            if sites.is_empty() {
+                return Err(SynthesisFailure::Unverified("empty owner group".into()));
+            }
+            if sites.len() == 1 {
+                let spec = sites[0];
+                mapping.push((
+                    spec.name.clone(),
+                    self.search_owner_site(
+                        unit,
+                        &linked,
+                        &program,
+                        spec,
+                        options,
+                        options.budget,
+                        &mut walker,
+                    )?,
+                ));
+                continue;
+            }
+
+            // Trivial scalar stubs only stand in for siblings during search.
+            // Source uses exactly three rounds and a minimum one-second
+            // budget for each member (even with zero total budget).
+            let mut fills: Vec<Option<Term>> =
+                sites.iter().map(|s| mutual_trivial_stub(&s.ty)).collect();
+            let mut genuine = vec![false; sites.len()];
+            let per_budget = std::time::Duration::from_secs_f64(
+                (options.budget.as_secs_f64() / (3.0 * sites.len() as f64)).max(1.0),
+            );
+            for _ in 0..3 {
+                for (i, spec) in sites.iter().enumerate() {
+                    let mut sketch = program.clone();
+                    for (j, other) in sites.iter().enumerate() {
+                        if i != j
+                            && let Some(candidate) = &fills[j]
+                        {
+                            sketch = crate::search_worklist::substitute_holes_map(
+                                &sketch,
+                                &HashMap::from([(other.name.clone(), candidate.clone())]),
+                            )
+                            .map_err(WalkError::from)?;
                         }
                     }
+                    match self.search_owner_site(
+                        unit,
+                        &linked,
+                        &sketch,
+                        spec,
+                        options,
+                        per_budget,
+                        &mut walker,
+                    ) {
+                        Ok(term) => {
+                            fills[i] = term;
+                            genuine[i] = true;
+                        }
+                        // _synthesize_one raises for ordinary TDSyn exhaustion:
+                        // retain the prior fill as a sibling aid, not a result.
+                        Err(SynthesisFailure::TdsynBudgetExhausted) => genuine[i] = false,
+                        Err(other) => return Err(other),
+                    }
                 }
-                OrdinaryBackend::RandomSearch => {
-                    return Err(SynthesisFailure::Unsupported(
-                        "random multi-hole search is joint".into(),
-                    ));
+                if genuine.iter().all(|v| *v) && fills.iter().all(Option::is_some) {
+                    let mut joined = program.clone();
+                    for (spec, candidate) in sites.iter().zip(&fills) {
+                        joined = crate::search_worklist::substitute_holes_map(
+                            &joined,
+                            &HashMap::from([(
+                                spec.name.clone(),
+                                candidate.as_ref().unwrap().clone(),
+                            )]),
+                        )
+                        .map_err(WalkError::from)?;
+                    }
+                    let checked = CheckedCore::check(
+                        &linked.context,
+                        &joined,
+                        &top,
+                        &mut self.fresh,
+                        &unit.registry,
+                        CheckOptions {
+                            timeout_ms: options.timeout_ms,
+                            source_path: None,
+                            strict_decidable: options.strict_decidable,
+                        },
+                    );
+                    let observed = verification_observation(&checked);
+                    if !observed.conclusive {
+                        return Err(SynthesisFailure::Unverified(
+                            "inconclusive mutual assignment check".into(),
+                        ));
+                    }
+                    if observed.value {
+                        break;
+                    }
                 }
-            };
-            // Source retains None entries but substitutes only Some results
-            // after every independent owner was tried.
-            mapping.push((name.clone(), term));
+                // With no example/property/IO metadata source refinement
+                // has no obligations to add; relational paths stay guarded.
+            }
+            mapping.extend(
+                sites
+                    .into_iter()
+                    .zip(fills)
+                    .zip(genuine)
+                    .map(|((spec, fill), real)| {
+                        (spec.name.clone(), if real { fill } else { None })
+                    }),
+            );
         }
         Ok(mapping)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_owner_site(
+        &mut self,
+        unit: &CompiledUnit,
+        linked: &LinkedProgram,
+        program: &Term,
+        spec: &crate::synthesis_problem::HoleSpec,
+        options: &crate::synthesis_public::SynthesisOptions<'_>,
+        budget: std::time::Duration,
+        walker: &mut crate::search_walk::LazyWalker,
+    ) -> Result<Option<Term>, crate::synthesis_public::SynthesisFailure> {
+        use crate::{
+            joint_assessment::{DriverKind, JointAssessment, JointRandomEnd},
+            property_sampling::PropertyPlan,
+            search_walk::FullSearchOptions,
+            synthesis_assessment::{AssessmentOutcome, LinkedAssessment},
+            synthesis_public::{OrdinaryBackend, SynthesisFailure},
+        };
+        let name = &spec.name;
+        let spec = crate::synthesis_problem::HoleSpec {
+            name: spec.name.clone(),
+            function: spec.function.clone(),
+            ty: spec.ty.clone(),
+            ctx: spec.ctx.snapshot(),
+        };
+        Ok(match options.backend {
+            OrdinaryBackend::Tdsyn { random, both, lazy } => {
+                let site = LinkedAssessment::new(
+                    program.clone(),
+                    linked.context.snapshot(),
+                    spec,
+                    linked.metadata.clone(),
+                    PropertyPlan::empty(),
+                    &unit.registry,
+                    options.timeout_ms,
+                )?;
+                let run = self.search_linked_tdsyn(
+                    unit,
+                    site,
+                    options.seed,
+                    Some(4096),
+                    FullSearchOptions {
+                        budget,
+                        timeout_ms: options.timeout_ms,
+                        both,
+                        recursive_guidance: false,
+                    },
+                    random,
+                    lazy,
+                    true,
+                    walker,
+                )?;
+                if run.report.selected.is_none()
+                    && run.report.archive.is_empty()
+                    && !run
+                        .report
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, AssessmentOutcome::Accepted { .. }))
+                {
+                    return Err(SynthesisFailure::TdsynBudgetExhausted);
+                }
+                run.report.selected
+            }
+            OrdinaryBackend::Enumerative => {
+                let site = JointAssessment::new(
+                    program.clone(),
+                    linked.context.snapshot(),
+                    vec![spec],
+                    linked.metadata.clone(),
+                    PropertyPlan::empty(),
+                    &unit.registry,
+                    &mut self.fresh,
+                    options.timeout_ms,
+                    Some(budget),
+                    DriverKind::SingleEnumerative,
+                )?
+                .with_independent_siblings()?;
+                let run = site.single(options.seed, &mut self.fresh, 4096, 4096, 65536)?;
+                if matches!(
+                    run.end,
+                    JointRandomEnd::AttemptLimit
+                        | JointRandomEnd::PrefixLimit
+                        | JointRandomEnd::ExpansionLimit
+                        | JointRandomEnd::WorklistLimit
+                ) {
+                    return Err(SynthesisFailure::NativeGuard(run.end));
+                }
+                if run.report.names != [name.clone()] {
+                    return Err(SynthesisFailure::Unverified(
+                        "wrong independent FIFO target".into(),
+                    ));
+                }
+                match run.report.selected {
+                    None => None,
+                    Some(mut terms) if terms.len() == 1 => terms.pop(),
+                    _ => {
+                        return Err(SynthesisFailure::Unverified(
+                            "wrong independent FIFO arity".into(),
+                        ));
+                    }
+                }
+            }
+            OrdinaryBackend::RandomSearch => {
+                return Err(SynthesisFailure::Unsupported(
+                    "random multi-hole search is joint".into(),
+                ));
+            }
+        })
     }
 
     /// Assess fixed joint products against the actual whole linked program.
@@ -2682,10 +2856,10 @@ mod tests {
             assert_eq!(targets[0].1.len(), 2);
             let ordered = targets
                 .iter()
-                .map(|(owner, holes)| (owner.clone(), holes[0].clone()))
+                .map(|(owner, holes)| vec![(owner.clone(), holes[0].clone())])
                 .collect::<Vec<_>>();
             let mapping = session
-                .synthesis_independent_sites(
+                .synthesis_owner_groups(
                     &unit,
                     &ordered,
                     &SynthesisOptions {
@@ -2746,10 +2920,10 @@ mod tests {
         let targets = raw_hole_targets(&session.link_unit(&unit).unwrap().core).unwrap();
         let ordered = targets
             .iter()
-            .map(|(owner, holes)| (owner.clone(), holes[0].clone()))
+            .map(|(owner, holes)| vec![(owner.clone(), holes[0].clone())])
             .collect::<Vec<_>>();
         let mapping = session
-            .synthesis_independent_sites(
+            .synthesis_owner_groups(
                 &unit,
                 &ordered,
                 &SynthesisOptions {
@@ -2766,6 +2940,71 @@ mod tests {
         assert!(mapping[0].1.is_none() && mapping[1].1.is_some());
         assert_eq!(mapping[0].0, targets[0].1[0]);
         assert_eq!(mapping[1].0, targets[1].1[0]);
+    }
+
+    #[test]
+    fn public_mutual_stub_failure_and_fifo_recovery() {
+        use crate::synthesis_problem::raw_hole_targets;
+        use crate::synthesis_public::{OrdinaryBackend, SynthesisOptions};
+        use std::time::Duration;
+        let f = Fixture::new();
+        let main = f.write("Main.ae", "mutual def f(n:{v:Int|v>=0}):{v:Int|v=3} decreasing_by [n] := ?first; def g(n:{v:Int|v>=0}):{v:Int|v=2} decreasing_by [n] := ?second; end");
+        for backend in [
+            OrdinaryBackend::Tdsyn {
+                random: false,
+                both: true,
+                lazy: false,
+            },
+            OrdinaryBackend::Enumerative,
+        ] {
+            let mut session = f.session();
+            let compiled = session.compile_file(
+                &main,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(true),
+                    ..Default::default()
+                },
+            );
+            assert!(compiled.accepted(), "{:?}", compiled.errors);
+            let unit = compiled.unit.unwrap();
+            let original = session.link_unit(&unit).unwrap().core;
+            let targets = raw_hole_targets(&original).unwrap();
+            let sites = targets
+                .iter()
+                .map(|(owner, holes)| (owner.clone(), holes[0].clone()))
+                .collect();
+            let mapping = session
+                .synthesis_owner_groups(
+                    &unit,
+                    &[sites],
+                    &SynthesisOptions {
+                        backend,
+                        seed: &0.into(),
+                        tdsyn_expansion_seed: &0.into(),
+                        budget: Duration::ZERO,
+                        timeout_ms: 10_000,
+                        strict_decidable: false,
+                    },
+                )
+                .unwrap();
+            assert_eq!(mapping.len(), 2);
+            assert_eq!(mapping[0].0, targets[0].1[0]);
+            assert_eq!(mapping[1].0, targets[1].1[0]);
+            if backend == OrdinaryBackend::Enumerative {
+                // Source FIFO returning None removes the invalid stub;
+                // sibling can then solve and the first recovers next round.
+                assert!(mapping.iter().all(|(_, v)| v.is_some()));
+            } else {
+                // TDSyn exhaustion retains the sibling stub but discards
+                // its synthesized marker. Neither zero can escape as a fill.
+                assert!(mapping.iter().all(|(_, v)| v.is_none()));
+            }
+            assert_eq!(
+                raw_hole_targets(&session.link_unit(&unit).unwrap().core).unwrap(),
+                targets
+            );
+        }
     }
 
     #[test]

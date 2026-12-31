@@ -3993,8 +3993,8 @@ partially substituted program from an earlier search. Preserve
 distinct bound Name identities even when display spellings coincide.
 The source groups open targets by mutual_group_id: ungrouped owners
 first, then groups with a single open member in group insertion order.
-Actual multi-open-member mutual co-synthesis remains a separate
-native unsupported path, not two independent searches. An ambiguous
+Actual multi-open-member mutual co-synthesis uses a separate
+schedule described below, not two independent searches. An ambiguous
 identical hole identity shared across owners also remains guarded.
 
 A selected site is complete even when other original holes remain
@@ -4037,6 +4037,48 @@ judgments) produces Choice_b / Choice_c / Choice_c instead of the
 actual public Choice_b / f / Choice_a; the public process fixture
 therefore distinguishes a reset from genuinely shared RNG state.
 Exact source output, exit and stderr
-are compared apart from terminal time-dependent progress rows. True
+are compared apart from terminal time-dependent progress rows. Relational
 mutual groups, other backends, explicit tactics and full API/LSP
 remain incomplete; no default-product switch or Python fallback.
+
+### Objective-free mutual-owner synthesis schedule
+
+The source visits ungrouped owners and singleton groups before true mutual
+groups, in group insertion order. Each member still selects its first hole
+by bound identity. Use the same once-computed refined judgments, original
+linked core and persistent TDSyn factory RNG for the whole schedule. The
+source's group-level co-synthesis loop performs at most three rounds, with
+each member's budget max(total / (3 × members), 1.0 seconds), including a
+zero total budget and fractional seconds. Substitute only **other** members'
+current non-None fills into the original linked sketch; do not carry
+independent-owner mappings into the group.
+
+Temporary body-carrier stubs peel exactly one refinement: Int zero, Bool
+false, Float +0.0, String empty, and None for other types. They need not
+satisfy the member's refinement and are never solutions. A finished search
+returning None replaces its previous fill; normal TDSyn no-valid-candidate
+exhaustion retains the previous sibling aid but removes the genuine-result
+marker. Preserve hard resource, unsupported and inconclusive outcomes;
+do not catch them as if they were ordinary exhaustion. A joint check
+requires all members genuinely synthesized and non-None, and checks the
+actual substituted original core. When no examples or properties are
+present the source's relational acceptance has no extra test oracle and
+obligation refinement has no obligations to add; if joint acceptance
+fails repeat the source schedule. Return only genuine fills after the
+third round. The public final complete-core raw QTT/type/refinement/CNF
+check remains mandatory, with no runtime execution or fallback. Any
+remaining hole is an actual source identity in the incomplete result.
+Explicit mutual relational objectives, property/example/IO metadata,
+training data, cluster modes, other backends and trace-based refinement
+remain guarded, not treated as supported. Source errors for multiple
+independent objectives/properties and bounded-CNF holes remain separate.
+
+Test actual installed source process outputs (not constructed oracle
+callbacks) for successful zero-budget groups, invalid initial stubs
+with TDSyn three-round exhaustion versus FIFO second-round recovery,
+partial owner holes, mixed single and two true groups, non-base carriers
+without stubs, Float/String/Bool scalar stubs, and TDSyn search variants.
+Compare exact full mapping, rendered core, error and exit apart from
+terminal wall-dependent progress lines; check actual source visit order,
+three versus two rounds and fractional budget. Guard relational group
+entrypoints explicitly. No complete source parity or cutover claimed.

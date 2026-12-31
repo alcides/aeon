@@ -6886,3 +6886,84 @@ synthesis and public LSP/CLI.
   other backends/explicit tactics, PBE/deterministic budgets, public
   API, LSP versioned apply-or-discard, and GPU. No release, merge
   or cutover.
+
+## Checkpoint 92: native objective-free mutual-group co-synthesis
+
+- Port the real three-round source group schedule to the public ordinary
+  TDSyn/FIFO entrypoint. Ungrouped owners and singleton groups precede true
+  groups in their source insertion order; only the first hole per owner
+  is searched. One original refined lexical judgment inventory, linked
+  program and persistent expansion RNG cover independent and mutual owners.
+  Factor the existing actual per-site TDSyn/FIFO search, rather than a
+  separate approximation or Python callback.
+- Each mutual member receives the source per-member budget
+  max(total/(3*members),1.0 seconds), and a sketch from the original core
+  with only its siblings' current fills substituted. For one peeled
+  Int/Bool/Float/String refinement use the corresponding carrier literal
+  as a temporary body stub; other carriers start without a stub. A returned
+  None removes its previous stub; ordinary TDSyn exhaustion retains the
+  previous sibling aid but clears its genuine-result marker. Hard faults
+  remain explicit. A complete assignment is genuinely eligible for joint
+  checking only when every result is synthesized and non-None; actual whole
+  linked core verification runs with original context. Retry a conclusive
+  rejection, never accept an inconclusive proof. After three rounds return
+  only genuine fills; final raw ownership/type/refinement/CNF checks and
+  residual-hole reporting remain independent. Relational example/property
+  checks, trace-based obligation refinement, and unsupported backends are
+  explicit guards, not claimed parity.
+- Final installed synthesis CLI: **95 actual exact process comparisons
+  (18 new mutual cases, 77 earlier) and 8 native guards**, zero
+  comparison-contract mismatches, Python absent from native PATH. The
+  source itself visits the invalid scalar-stub TDSyn group three rounds and
+  leaves both holes, but FIFO returns None, removes the bad stub and
+  recovers both bodies in its second round. Source and native also agree
+  on zero-budget group successes, a residual second hole in a member,
+  mixed independent/two mutual groups and fractional budget, an ADT
+  without an initial stub, Float/String/Bool carriers, eager/lazy/random/
+  backward TDSyn. Source progress assertions independently observe the
+  member schedule; exact result mapping, core rendering, exit and error
+  compared excluding time-dependent terminal progress rows. The normal
+  native CLI obsolete mutual guard is now a relational-example guard;
+  actual outcome and checked source guard verified.
+- Exact locked build (all targets/features), strict Clippy, rustfmt,
+  generated tables and all pre-commit hooks passed after fixture-only
+  formatting; **330 library + 1 CLI Rust tests** passed including a new
+  direct actual compiled-group stub failure/recovery test. Dedicated
+  synthesis assessment 577/0, 1,018 random attempts, 86 first-valid and two
+  budget outcomes, no mismatches. **117 original focused Python cases**
+  passed across suites and one isolated retry; initial imported-class
+  identity test exhausted a wall budget on the busy shared machine,
+  unchanged retry passed in 6.29s. No production Python or dependency
+  changes. Exact final executable/probe SHA verified before/after runs.
+- Final normal CLI 49 exact, error class, five native guards, two cache
+  checks; both LLVM source-comparing/native-only modes 65 exact results
+  each plus guards; check mode 43 invocations (30 exact streams, 3
+  binder-only normalized and 3 assertion-message comparisons); runtime
+  contracts 10 exact successes, 15 blame, 14 disabled, one unsupported;
+  artifact test 46 native invocations including 14 independent source
+  comparisons. All pass. The final installed synthesis and normal CLI
+  fixtures were rerun after formatter/obsolete guard changes; production
+  Rust and exact probe were unchanged.
+- Hosted checkpoint 91 completed Rust migration and Docs successfully.
+  Python 28/30 successes, including all 16 example shards and
+  synthesis-examples; actual full-suite CI logs show 32 failures,
+  7,551 passed / 302 skipped / 30 subtests (31 cvc5 constructor API
+  failures, one removed sklearn PassiveAggressiveClassifier). Optional RL
+  MCTS: same cvc5 API failure, 42 passes. These are separate source
+  dependency failures, not native migration regressions.
+- Independent exact final native LLVM NDArray smoke: **588 actual
+  checked-source comparisons, zero mismatches**, LLVM 19.1.7.
+  Final full differential aggregate at **22:59 UTC 31 December:
+  69,423 actual requests, zero comparison-contract mismatches**.
+  Two pre-existing nonunique SMT sequences have independently validated
+  different choices (17 native / 12 source terms). The installed
+  synthesis CLI comparisons are a separate denominator; the exact
+  aggregate probe and native CLI checksums are unchanged throughout.
+- Next: port actual source trace accumulation and SMT unsat-core
+  obligation refinement over real runtime calls, including only genuine
+  parent/child tail edges and independently validated solver observations.
+  Then integrate actual group relational examples/properties, accumulated
+  per-member obligations and the Contata version-space fast path, additional
+  backends and tactics, PBE/deterministic budgets, public API and LSP
+  versioned apply-or-discard, and GPU. Python remains authoritative.
+  No merge, release or cutover.

@@ -79,6 +79,21 @@ def verify(binary):
                 assert "# Synthesizing ?first" in proc.stdout and "# Synthesizing ?second" in proc.stdout
             if source and name in ("tdsyn-singleton-mutual", "fifo-singleton-mutual"):
                 assert proc.stdout.index("# Synthesizing ?second") < proc.stdout.index("# Synthesizing ?first")
+            if source and name == "mutual-tdsyn-invalid-stubs":
+                assert proc.stdout.count("# Synthesizing ?first (budget=1.0s)") == 3, proc.stdout
+                assert proc.stdout.count("# Synthesizing ?second (budget=1.0s)") == 3, proc.stdout
+            if source and name == "mutual-fifo-stub-recovery":
+                assert proc.stdout.count("# Synthesizing ?first (budget=1.0s)") == 2, proc.stdout
+                assert proc.stdout.count("# Synthesizing ?second (budget=1.0s)") == 2, proc.stdout
+            if source and name in ("mutual-mixed-tdsyn", "mutual-mixed-fifo"):
+                order = [
+                    proc.stdout.index(f"# Synthesizing ?{h}") for h in ("solo", "first", "second", "third", "fourth")
+                ]
+                assert order == sorted(order), proc.stdout
+            if source and name == "mutual-mixed-tdsyn":
+                assert "# Synthesizing ?first (budget=1.6666666666666667s)" in proc.stdout
+            if source and name in ("mutual-partial-tdsyn", "mutual-partial-fifo"):
+                assert "# Synthesizing ?extra" not in proc.stdout, proc.stdout
             return proc.returncode, without_progress(proc.stdout) if source else proc.stdout, proc.stderr
 
         scalar = "def answer:{v:Int | v=3}:=?answer;"
@@ -290,6 +305,32 @@ def verify(binary):
             "  def g(n:{v:Int|v>=0}):{v:Int|v=2} decreasing_by [n] := ?second;\n"
             "end"
         )
+        mutual_valid = mutual.replace("v=3", "v>=0").replace("v=2", "v>=0")
+        mutual_partial = (
+            "mutual "
+            "def f(n:{v:Int|v>=0}):Int decreasing_by [n] := let a:= (?first:{v:Int|v=0}) in (a+(?extra:{v:Int|v=0})); "
+            "def g(n:{v:Int|v>=0}):{v:Int|v>=0} decreasing_by [n] := ?second; end"
+        )
+        mutual_mixed = (
+            mutual_valid
+            + "\ndef solo:{v:Bool|v=true}:=?solo;\n"
+            + mutual_valid.replace("def f(", "def h(")
+            .replace("def g(", "def j(")
+            .replace("?first", "?third")
+            .replace("?second", "?fourth")
+        )
+        mutual_adt = "inductive Choice | a : Choice | b : Choice | c : Choice\n" + mutual_valid.replace(
+            "):{v:Int|v>=0}", "):Choice"
+        )
+        mutual_scalars = (
+            "mutual def f(n:{v:Int|v>=0}):Float decreasing_by [n] := ?float; "
+            "def g(n:{v:Int|v>=0}):String decreasing_by [n] := ?string; "
+            "def h(n:{v:Int|v>=0}):Bool decreasing_by [n] := ?boolean; end"
+        )
+        mutual_relational = (
+            "mutual @example(f 0 = true) def f(n:{v:Int|v>=0}):Bool decreasing_by [n] := ?first; "
+            "def g(n:{v:Int|v>=0}):Bool decreasing_by [n] := ?second; end"
+        )
         objective_error = (
             "Unsupported synthesis goal: This backend cannot evaluate objectives or properties over multiple open holes"
         )
@@ -372,6 +413,54 @@ def verify(binary):
                 ),
                 ("tdsyn-singleton-mutual", singleton_mutual, ("--budget", "10", "--seed", "7"), 0, "?first: 3"),
                 ("fifo-singleton-mutual", singleton_mutual, ("-s", "enumerative", "--budget", "10"), 0, "?first: 3"),
+                ("mutual-tdsyn-valid", mutual_valid, ("--budget", "0"), 0, "?second: 0"),
+                ("mutual-fifo-valid", mutual_valid, ("-s", "enumerative", "--budget", "0"), 0, "?second: 0"),
+                ("mutual-tdsyn-invalid-stubs", mutual, ("--budget", "0"), 2, "unfilled holes: first"),
+                ("mutual-fifo-stub-recovery", mutual, ("-s", "enumerative", "--budget", "0"), 0, "?second: 2"),
+                ("mutual-partial-tdsyn", mutual_partial, ("--budget", "0"), 2, "unfilled holes: extra"),
+                (
+                    "mutual-partial-fifo",
+                    mutual_partial,
+                    ("-s", "enumerative", "--budget", "0"),
+                    2,
+                    "unfilled holes: extra",
+                ),
+                ("mutual-mixed-tdsyn", mutual_mixed, ("--budget", "10"), 0, "?fourth: 0"),
+                ("mutual-mixed-fifo", mutual_mixed, ("-s", "enumerative", "--budget", "0"), 0, "?fourth: 0"),
+                ("mutual-mixed-zero-tdsyn", mutual_mixed, ("--budget", "0"), 2, "budget"),
+                ("mutual-adt-tdsyn", mutual_adt, ("--budget", "0"), 0, "?second: Choice_a"),
+                ("mutual-adt-fifo", mutual_adt, ("-s", "enumerative", "--budget", "0"), 0, "?second: Choice_a"),
+                ("mutual-tdsyn-random", mutual_valid, ("-s", "tdsyn_random", "--budget", "0"), 0, "?second: 0"),
+                (
+                    "mutual-tdsyn-random-lazy",
+                    mutual_valid,
+                    ("-s", "tdsyn_random", "--tdsyn-expansion", "lazy", "--budget", "0"),
+                    0,
+                    "?second: 0",
+                ),
+                (
+                    "mutual-tdsyn-lazy",
+                    mutual_valid,
+                    ("-s", "tdsyn", "--tdsyn-expansion", "lazy", "--budget", "0"),
+                    0,
+                    "?second: 0",
+                ),
+                (
+                    "mutual-tdsyn-enumerative-lazy",
+                    mutual_valid,
+                    ("-s", "tdsyn_enumerative", "--tdsyn-expansion", "lazy", "--budget", "0"),
+                    0,
+                    "?second: 0",
+                ),
+                (
+                    "mutual-tdsyn-backward-lazy",
+                    mutual_valid,
+                    ("-s", "tdsyn_backward", "--tdsyn-expansion", "lazy", "--budget", "0"),
+                    0,
+                    "?second: 0",
+                ),
+                ("mutual-scalars-tdsyn", mutual_scalars, ("--budget", "0"), 0, "?boolean: true"),
+                ("mutual-scalars-fifo", mutual_scalars, ("-s", "enumerative", "--budget", "0"), 0, "?boolean: true"),
             ]
         )
 
@@ -408,7 +497,12 @@ def verify(binary):
         # These are specifically documented incomplete native entrypoints,
         # not claims that the Python source has the same limitation.
         guards = [
-            ("mutual-tdsyn", mutual, ("--budget", "1"), "mutual TDSyn/FIFO groups require native co-synthesis"),
+            (
+                "mutual-relational-tdsyn",
+                mutual_relational,
+                ("--budget", "1"),
+                "mutual relational objectives and examples require native obligation refinement",
+            ),
             ("bad-expansion", scalar, ("--tdsyn-expansion", "other"), "Invalid TDSyn expansion"),
             ("unsupported-backend", scalar, ("-s", "smt"), "Unsupported native synthesizer: smt"),
             (
@@ -417,7 +511,12 @@ def verify(binary):
                 ("-s", "random_search", "--runtime-verification"),
                 "Native synthesis with runtime refinement contracts is not implemented",
             ),
-            ("mutual-fifo", mutual, ("-s", "enumerative"), "mutual TDSyn/FIFO groups require native co-synthesis"),
+            (
+                "mutual-relational-fifo",
+                mutual_relational,
+                ("-s", "enumerative"),
+                "mutual relational objectives and examples require native obligation refinement",
+            ),
             ("bad-budget", scalar, ("-s", "random_search", "--budget", "x"), "Invalid synthesis budget"),
             ("bad-format", scalar, ("-s", "random_search", "--synthesis-format", "x"), "Invalid synthesis format"),
             (
