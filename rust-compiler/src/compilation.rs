@@ -1078,7 +1078,12 @@ impl CompilationSession {
         if candidates.len() > 4096 {
             return Err(crate::search_walk::WalkError::ResourceLimit);
         }
-        let site = self.prepare_joint_assessment(unit, timeout_ms, None)?;
+        let site = self.prepare_native_search_assessment(
+            unit,
+            timeout_ms,
+            None,
+            crate::joint_assessment::DriverKind::Joint,
+        )?;
         site.assess(candidates, seed, &mut self.fresh)
     }
 
@@ -1096,15 +1101,49 @@ impl CompilationSession {
         if limit > 4096 || max_attempts > 4096 {
             return Err(crate::search_walk::WalkError::ResourceLimit);
         }
-        let site = self.prepare_joint_assessment(unit, timeout_ms, Some(budget))?;
+        let site = self.prepare_native_search_assessment(
+            unit,
+            timeout_ms,
+            Some(budget),
+            crate::joint_assessment::DriverKind::Joint,
+        )?;
         site.random(seed, &mut self.fresh, max_attempts, limit)
     }
 
-    fn prepare_joint_assessment<'a>(
+    /// One actual ordinary random or FIFO enumerative stream, validated
+    /// and evaluated interleaved on the full linked program. Limits are
+    /// native guards, not an assertion of exhaustive synthesis.
+    #[allow(clippy::too_many_arguments)]
+    pub fn synthesis_single_search(
+        &mut self,
+        unit: &CompiledUnit,
+        seed: &num_bigint::BigInt,
+        budget: std::time::Duration,
+        timeout_ms: u32,
+        random: bool,
+        limit: usize,
+        max_steps: usize,
+        max_worklist: usize,
+    ) -> Result<crate::joint_assessment::SingleSearchReport, crate::search_walk::WalkError> {
+        use crate::joint_assessment::DriverKind;
+        if limit > 4096 || max_steps > 4096 || max_worklist > 65536 {
+            return Err(crate::search_walk::WalkError::ResourceLimit);
+        }
+        let kind = if random {
+            DriverKind::SingleRandom
+        } else {
+            DriverKind::SingleEnumerative
+        };
+        let site = self.prepare_native_search_assessment(unit, timeout_ms, Some(budget), kind)?;
+        site.single(seed, &mut self.fresh, limit, max_steps, max_worklist)
+    }
+
+    fn prepare_native_search_assessment<'a>(
         &mut self,
         unit: &'a CompiledUnit,
         timeout_ms: u32,
         budget: Option<std::time::Duration>,
+        kind: crate::joint_assessment::DriverKind,
     ) -> Result<crate::joint_assessment::JointAssessment<'a>, crate::search_walk::WalkError> {
         if !unit.is_main || unit.remaining_holes.is_empty() || !unit.deferred.is_empty() {
             return Err(
@@ -1144,6 +1183,7 @@ impl CompilationSession {
             &mut self.fresh,
             timeout_ms,
             budget,
+            kind,
         )
     }
 
@@ -2247,6 +2287,63 @@ mod tests {
             ..CompileOptions::default()
         }
     }
+    #[test]
+    fn actual_ordinary_search_distinguishes_zero_budget_and_bounds() {
+        use crate::joint_assessment::JointRandomEnd;
+        use crate::search_walk::WalkError;
+        use std::time::Duration;
+        let f = Fixture::new();
+        let main = f.write("Main.ae", "def f:Bool:=?body;");
+        let run = |random, budget, limit, steps, worklist| {
+            let mut s = f.session();
+            let compiled = s.compile_file(
+                &main,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(false),
+                    ..Default::default()
+                },
+            );
+            assert!(compiled.accepted(), "{:?}", compiled.errors);
+            s.synthesis_single_search(
+                &compiled.unit.unwrap(),
+                &7.into(),
+                budget,
+                10_000,
+                random,
+                limit,
+                steps,
+                worklist,
+            )
+        };
+        let available = Duration::from_secs(60);
+        for random in [false, true] {
+            let empty = run(random, available, 0, 4096, 65536).unwrap();
+            assert!(matches!(empty.end, JointRandomEnd::PrefixLimit));
+            assert_eq!(empty.attempts, 0);
+            assert_eq!(empty.expanded, 0);
+            assert!(empty.report.selected.is_none());
+            assert!(matches!(
+                run(random, available, 4097, 4096, 65536),
+                Err(WalkError::ResourceLimit)
+            ));
+            let first = run(random, available, 5, 4096, 65536).unwrap();
+            assert!(matches!(first.end, JointRandomEnd::FirstValid));
+            assert_eq!(first.report.events.len(), 1);
+            assert!(first.report.selected.is_some());
+        }
+        let zero_random = run(true, Duration::ZERO, 5, 4096, 65536).unwrap();
+        assert!(matches!(zero_random.end, JointRandomEnd::Budget));
+        assert_eq!(zero_random.attempts, 0);
+        assert!(zero_random.report.events.is_empty());
+        let zero_enum = run(false, Duration::ZERO, 5, 4096, 65536).unwrap();
+        assert!(matches!(zero_enum.end, JointRandomEnd::FirstValid));
+        assert_eq!(zero_enum.report.events.len(), 1);
+        let max_attempts = run(true, available, 5, 0, 65536).unwrap();
+        assert!(matches!(max_attempts.end, JointRandomEnd::AttemptLimit));
+        assert!(max_attempts.report.selected.is_none());
+    }
+
     #[test]
     fn actual_joint_random_first_valid_and_explicit_budget_guards() {
         use crate::joint_assessment::JointRandomEnd;

@@ -600,6 +600,9 @@ def corpus():
     from joint_assessment_differential import corpus as joint_corpus
 
     yield from joint_corpus()
+    from single_search_differential import corpus as single_corpus
+
+    yield from single_corpus()
 
 
 class UI(SilentSynthesisUI):
@@ -747,6 +750,10 @@ def observe_full(
 def oracle(q):
     r = q["request"]
     kind = r["kind"]
+    if kind == "source_single_search":
+        from single_search_differential import oracle as single_oracle
+
+        return single_oracle(q)
     if kind in ("source_joint", "source_joint_random"):
         from joint_assessment_differential import oracle as joint_oracle
 
@@ -1140,6 +1147,32 @@ def compare(q, native):
         from runtime_fitness_differential import compare_resource
 
         return compare_resource(q["request"], native, expected)
+    if q["request"]["kind"] == "source_single_search":
+        assert "report" in native, (q, native)
+        report = native["report"]
+        event_scores = [e["score_bits"] for e in report["events"]]
+        case = q["single_case"]
+        if case in ("require", "require_only"):
+            assert None in event_scores and any(s is not None for s in event_scores), report
+            assert report["selected"] is not None, report
+            if case == "require_only":
+                assert event_scores[-1] == [] and native["end"] == "first_valid", native
+        if case in ("convert", "consume"):
+            assert report["selected"] is not None and "_method_" not in repr(report["selected"]), report
+            assert "_inst" in repr(report["selected"]), report
+        if case in ("property", "example"):
+            assert all(s is not None for s in event_scores), report
+            assert any(any(float_of(v) != 0.0 for v in s) for s in event_scores), report
+        if case == "bounded":
+            assert report["cache"]["hits"] > 0, report
+        if case == "zero_budget":
+            if q["request"]["random"]:
+                assert native["attempts"] == 0 and not event_scores, native
+            else:
+                assert len(event_scores) == 1 and native["end"] == "first_valid", native
+        if case == "external_goal":
+            assert len(report["goals"]) == 1 and report["selected"] is not None, report
+        return normalize(native), expected
     if q["request"]["kind"] == "source_joint_random":
         report = native["report"]
         case = q.get("joint_random_case")

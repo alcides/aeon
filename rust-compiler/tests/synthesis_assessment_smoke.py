@@ -49,7 +49,7 @@ def main():
             report = native["report"]
         else:
             report = {}
-        if kind in ("source_joint", "source_joint_random"):
+        if kind in ("source_joint", "source_joint_random", "source_single_search"):
             events.update("joint_invalid" if e["score_bits"] is None else "joint_valid" for e in report["events"])
         else:
             events.update(e["status"] for e in report.get("events", []))

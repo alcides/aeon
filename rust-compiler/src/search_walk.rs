@@ -2309,16 +2309,28 @@ pub struct RandomStream {
     max_attempts: Option<usize>,
     attempted: usize,
     deadline: Instant,
+    budget_deadline: Option<Instant>,
     pub end: Option<SearchEnd>,
 }
 impl RandomStream {
     pub fn new(initial: WalkInitial, options: WalkOptions, max_attempts: Option<usize>) -> Self {
+        Self::with_budget(initial, options, max_attempts, None)
+    }
+
+    pub fn with_budget(
+        initial: WalkInitial,
+        options: WalkOptions,
+        max_attempts: Option<usize>,
+        budget: Option<Duration>,
+    ) -> Self {
+        let now = Instant::now();
         Self {
             initial,
             options,
             max_attempts,
             attempted: 0,
-            deadline: Instant::now() + Duration::from_millis(options.timeout_ms.into()),
+            deadline: now + Duration::from_millis(options.timeout_ms.into()),
+            budget_deadline: budget.and_then(|b| now.checked_add(b)),
             end: None,
         }
     }
@@ -2341,6 +2353,10 @@ impl RandomStream {
             self.end = Some(SearchEnd::Exhausted);
         }
         while self.end.is_none() {
+            if self.budget_deadline.is_some_and(|d| Instant::now() >= d) {
+                self.end = Some(SearchEnd::Budget);
+                break;
+            }
             if self.max_attempts.is_some_and(|max| self.attempted >= max) {
                 self.end = Some(SearchEnd::AttemptLimit);
                 break;

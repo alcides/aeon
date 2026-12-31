@@ -8,7 +8,10 @@ use crate::{
     name::{FreshCounter, Name},
     property_sampling::PropertyPlan,
     runtime::BundledFitness,
-    search_walk::{JointRandomStream, JointSite, LazyWalker, SearchEnd, WalkError, WalkOptions},
+    search_walk::{
+        EnumerationOptions, EnumerativeStream, JointRandomStream, JointSite, LazyWalker,
+        RandomStream, SearchEnd, WalkError, WalkOptions, initial_partial,
+    },
     synthesis_assessment::{
         ArchiveResult, AssessmentFault, ParetoArchive, minimize_flags, prepare_candidate,
         runtime_fitness_fault, runtime_fitness_setup, typed_key, verification_observation,
@@ -102,6 +105,9 @@ pub enum JointRandomEnd {
     PrefixLimit,
     AttemptLimit,
     Budget,
+    Exhausted,
+    ExpansionLimit,
+    WorklistLimit,
 }
 
 #[derive(Debug, Serialize)]
@@ -109,6 +115,24 @@ pub struct JointRandomReport {
     pub report: JointAssessmentReport,
     pub attempts: usize,
     /// No end reason claims enumeration of the candidate language.
+    pub end: JointRandomEnd,
+}
+
+/// Actual source ordinary driver (one site) versus product driver. Both use
+/// native_search.drive_candidates, but their entrypoint preparation and final
+/// validators differ. A single stream is never dispatched as a joint backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DriverKind {
+    Joint,
+    SingleRandom,
+    SingleEnumerative,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SingleSearchReport {
+    pub report: JointAssessmentReport,
+    pub attempts: usize,
+    pub expanded: usize,
     pub end: JointRandomEnd,
 }
 
@@ -126,6 +150,7 @@ pub(crate) struct JointAssessment<'registry> {
     // uses this same bound for every computation, not a changing cache key.
     timeout_ms: u32,
     remaining_budget: Option<Duration>,
+    kind: DriverKind,
 }
 impl<'registry> JointAssessment<'registry> {
     #[allow(clippy::too_many_arguments)]
@@ -139,19 +164,63 @@ impl<'registry> JointAssessment<'registry> {
         fresh: &mut FreshCounter,
         timeout_ms: u32,
         source_budget: Option<Duration>,
+        kind: DriverKind,
     ) -> Result<Self> {
         let anchor = holes
             .first()
             .ok_or_else(|| WalkError::from("joint assessment requires holes".to_string()))?
             .function
             .clone();
-        let mut goals = vec![];
-        for (_, entry) in &metadata.functions {
+        let mut metadata = metadata;
+        let mut goals = if kind == DriverKind::Joint {
+            vec![]
+        } else {
+            if holes.len() != 1 {
+                return Err("ordinary search requires exactly one hole"
+                    .to_string()
+                    .into());
+            }
+            metadata
+                .get(&anchor)
+                .and_then(|m| m.goals.clone())
+                .unwrap_or_default()
+        };
+        for (function, entry) in &metadata.functions {
             for goal in entry.goals.iter().flatten() {
-                if !goals.contains(goal) {
+                if kind == DriverKind::SingleRandom && function != &anchor {
+                    return Err(WalkError::Unsupported {
+                        reason: "external goals require joint random dispatch".into(),
+                    });
+                }
+                if (kind == DriverKind::Joint
+                    || (kind == DriverKind::SingleEnumerative && goal.kind != GoalKind::Size))
+                    && !goals.contains(goal)
+                {
                     goals.push(goal.clone());
                 }
             }
+        }
+        if kind != DriverKind::Joint {
+            if metadata
+                .get(&anchor)
+                .and_then(|m| m.tactic_scripts.as_ref())
+                .is_some_and(|scripts| !scripts.is_empty())
+            {
+                return Err(WalkError::Unsupported {
+                    reason: "explicit tactic script requires its own backend".into(),
+                });
+            }
+            if goals.iter().any(|g| g.kind == GoalKind::Constraint) {
+                return Err(WalkError::Unsupported {
+                    reason: "ordinary search does not support hard constraint goals".into(),
+                });
+            }
+        }
+        // Public non-joint single-site dispatch copies external non-size
+        // goals to the owner before shadowing. Derived property goals are
+        // appended only after the single-site grammar scope is shadowed.
+        if kind == DriverKind::SingleEnumerative {
+            metadata.entry(&anchor).goals = Some(goals.clone());
         }
         let corpora = match plan {
             PropertyPlan::Ready { corpora } => corpora,
@@ -166,7 +235,9 @@ impl<'registry> JointAssessment<'registry> {
             kind: GoalKind::Property,
         }));
         let mut synthesis_metadata = metadata.clone();
-        synthesis_metadata.entry(&Name::new("$joint", 0)).goals = Some(goals.clone());
+        if kind == DriverKind::Joint {
+            synthesis_metadata.entry(&Name::new("$joint", 0)).goals = Some(goals.clone());
+        }
         let exclude = holes
             .iter()
             .map(|h| h.function.clone())
@@ -191,7 +262,7 @@ impl<'registry> JointAssessment<'registry> {
                 fresh,
                 PreparationOptions {
                     exclude: &exclude,
-                    owner: Some(&spec.function),
+                    owner: (kind == DriverKind::Joint).then_some(&spec.function),
                     deadline: Some(preparation_deadline),
                     timeout_ms,
                 },
@@ -216,6 +287,7 @@ impl<'registry> JointAssessment<'registry> {
             cache: TypeCache::default(),
             timeout_ms,
             remaining_budget,
+            kind,
         })
     }
 
@@ -273,14 +345,27 @@ impl<'registry> JointAssessment<'registry> {
         let valid = if let Some(value) = self.cache.lookup(&key) {
             value
         } else {
-            // Share constructors in the raw product's validation-only copy
-            // BEFORE per-hole dictionary expansion. Runtime uses original.
-            let prepared = candidate
-                .iter()
-                .map(|term| prepare_candidate(term, self.registry, fresh))
-                .collect::<Result<Product>>()?;
-            let Some(checking) = self.replace(&prepared)? else {
-                return Ok(None);
+            // Single source wraps the validator in alias expansion, hence
+            // sharing is performed *after* expansion. Joint prepares each raw
+            // candidate before expanding its per-site component definitions.
+            let checking = if self.kind == DriverKind::Joint {
+                let prepared = candidate
+                    .iter()
+                    .map(|term| prepare_candidate(term, self.registry, fresh))
+                    .collect::<Result<Product>>()?;
+                let Some(checking) = self.replace(&prepared)? else {
+                    return Ok(None);
+                };
+                checking
+            } else {
+                let Some(expanded) = self.expand(candidate)? else {
+                    return Ok(None);
+                };
+                let prepared = prepare_candidate(&expanded[0], self.registry, fresh)?;
+                crate::search_worklist::substitute_holes_map(
+                    &self.program,
+                    &HashMap::from([(self.sites[0].0.name.clone(), prepared)]),
+                )?
             };
             let report = crate::verification_driver::CheckedCore::check(
                 &self.context,
@@ -405,6 +490,127 @@ impl<'registry> JointAssessment<'registry> {
         })
     }
 
+    pub(crate) fn single(
+        self,
+        seed: &BigInt,
+        fresh: &mut FreshCounter,
+        limit: usize,
+        max_steps: usize,
+        max_worklist: usize,
+    ) -> Result<SingleSearchReport> {
+        let (site, components) = &self.sites[0];
+        let context = components.context.snapshot();
+        let component_defs = TypeclassComponents {
+            context: context.snapshot(),
+            definitions: components.definitions.clone(),
+        };
+        let program = self.program.clone();
+        let original = self.context.snapshot();
+        let name = site.name.clone();
+        let goal = site.ty.clone();
+        let policy = crate::search_components::SkipPolicy {
+            target: site.function.clone(),
+            recursion: self
+                .metadata
+                .get(&site.function)
+                .and_then(|m| m.recursion)
+                .unwrap_or(false),
+            unavailable: vec![],
+        };
+        let registry = self.registry;
+        let budget = self.remaining_budget;
+        let timeout_ms = self.timeout_ms;
+        let kind = self.kind;
+        let gate = |term: &Term| {
+            crate::search_walk::linked_feasible(
+                &program,
+                &original,
+                &HashMap::from([(name.clone(), component_defs.expand(term)?)]),
+            )
+        };
+        let mut walker = LazyWalker::new(seed)?;
+        let mut random = None;
+        let mut enumerative = None;
+        let mut pulls = 0;
+        let source_started = Instant::now();
+        // The source initializes its iterator lazily on the first pull,
+        // not during the wrapper setup. Do not initialize at prefix 0.
+        let (report, driver_end) = self.assess_stream(seed, fresh, budget, &mut |fresh| {
+            if pulls == limit {
+                return Ok(None);
+            }
+            if random.is_none() && enumerative.is_none() {
+                let initial = initial_partial(&context, &goal, false, fresh, registry)?;
+                if kind == DriverKind::SingleRandom {
+                    random = Some(RandomStream::with_budget(
+                        initial,
+                        WalkOptions {
+                            timeout_ms,
+                            ..WalkOptions::default()
+                        },
+                        Some(max_steps),
+                        budget.map(|b| b.saturating_sub(source_started.elapsed())),
+                    ));
+                } else {
+                    enumerative = Some(EnumerativeStream::new(
+                        &context,
+                        initial,
+                        EnumerationOptions {
+                            max_depth: 5,
+                            max_expansions: Some(max_steps),
+                            max_worklist: Some(max_worklist),
+                            budget,
+                            timeout_ms,
+                        },
+                        Some(&gate),
+                    )?);
+                }
+            }
+            let candidate = if let Some(stream) = &mut random {
+                stream.next_candidate(
+                    &mut walker,
+                    &context,
+                    &policy,
+                    fresh,
+                    registry,
+                    Some(&gate),
+                )?
+            } else if let Some(stream) = &mut enumerative {
+                stream.next_candidate(
+                    &mut walker,
+                    &context,
+                    &policy,
+                    fresh,
+                    registry,
+                    Some(&gate),
+                )?
+            } else {
+                unreachable!("iterator initialized")
+            };
+            if candidate.is_some() {
+                pulls += 1;
+            }
+            Ok(candidate.map(|term| vec![term]))
+        })?;
+        let source_end = random
+            .as_ref()
+            .and_then(|s| s.end)
+            .or_else(|| enumerative.as_ref().and_then(|s| s.end));
+        Ok(SingleSearchReport {
+            report,
+            attempts: random.as_ref().map_or(0, RandomStream::attempted),
+            expanded: enumerative.as_ref().map_or(0, EnumerativeStream::expanded),
+            end: match source_end {
+                Some(SearchEnd::Budget) => JointRandomEnd::Budget,
+                Some(SearchEnd::AttemptLimit) => JointRandomEnd::AttemptLimit,
+                Some(SearchEnd::Exhausted) => JointRandomEnd::Exhausted,
+                Some(SearchEnd::ExpansionLimit) => JointRandomEnd::ExpansionLimit,
+                Some(SearchEnd::WorklistLimit) => JointRandomEnd::WorklistLimit,
+                None => driver_end,
+            },
+        })
+    }
+
     fn assess_stream(
         mut self,
         seed: &BigInt,
@@ -453,7 +659,12 @@ impl<'registry> JointAssessment<'registry> {
                         }
                         continue;
                     }
-                    let key = candidate.iter().map(typed_key).collect::<Option<Vec<_>>>();
+                    let key = if self.kind == DriverKind::Joint {
+                        candidate.iter().map(typed_key).collect::<Option<Vec<_>>>()
+                    } else {
+                        self.expand(&candidate)?
+                            .and_then(|terms| terms.iter().map(typed_key).collect())
+                    };
                     let cached = key.as_ref().and_then(|key| scores.get(key)).cloned();
                     let score = if let Some(cached) = cached {
                         cached
@@ -504,15 +715,45 @@ impl<'registry> JointAssessment<'registry> {
         }
         // Final whole-candidate validation; simplify raw terms before expanding
         // their local definitions, as in the actual source joint entrypoint.
-        let selected = match selected {
-            Some(candidate) if self.validate(&candidate, fresh)?.is_some() => {
-                let simplified = candidate
-                    .iter()
-                    .map(|term| simplify_boolean_conditionals(term).map_err(Into::into))
-                    .collect::<Result<Product>>()?;
-                self.expand(&simplified)?
+        let selected = if self.kind == DriverKind::Joint {
+            match selected {
+                Some(candidate) if self.validate(&candidate, fresh)?.is_some() => {
+                    let simplified = candidate
+                        .iter()
+                        .map(|term| simplify_boolean_conditionals(term).map_err(Into::into))
+                        .collect::<Result<Product>>()?;
+                    self.expand(&simplified)?
+                }
+                _ => None,
             }
-            _ => None,
+        } else if let Some(candidate) = selected {
+            let bounded = self
+                .metadata
+                .functions
+                .iter()
+                .any(|(_, m)| m.bounded_cnf.is_some());
+            let requires = self.goals.iter().any(|g| g.kind == GoalKind::Require);
+            let aliases = !self.sites[0].1.definitions.is_empty();
+            if bounded && self.validate(&candidate, fresh)?.is_none() {
+                return Err(
+                    "returned candidate violates its type, @bounded_cnf or @require"
+                        .to_string()
+                        .into(),
+                );
+            }
+            if (requires || aliases) && self.validate(&candidate, fresh)?.is_none() {
+                None
+            } else {
+                let expanded = self.expand(&candidate)?.expect("single candidate");
+                Some(
+                    expanded
+                        .iter()
+                        .map(|term| simplify_boolean_conditionals(term).map_err(Into::into))
+                        .collect::<Result<Product>>()?,
+                )
+            }
+        } else {
+            None
         };
         Ok((
             JointAssessmentReport {

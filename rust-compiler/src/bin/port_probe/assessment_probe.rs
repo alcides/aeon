@@ -129,6 +129,17 @@ pub enum Request {
         #[serde(default)]
         lazy: bool,
     },
+    SourceSingleSearch {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+        seed: DecimalInt,
+        budget_ms: u32,
+        random: bool,
+        max_steps: usize,
+        max_worklist: usize,
+        limit: usize,
+    },
     SourceJointRandom {
         cwd: std::path::PathBuf,
         package: std::path::PathBuf,
@@ -613,6 +624,54 @@ pub fn run(request: Request) -> Value {
                     lazy,
                 )?;
                 Ok(json!({"full":full}))
+            }
+            Request::SourceSingleSearch {
+                cwd,
+                package,
+                path,
+                seed,
+                budget_ms,
+                random,
+                max_steps,
+                max_worklist,
+                limit,
+            } => {
+                use aeon_compiler::{
+                    compilation::{CompilationSession, CompileOptions},
+                    module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+                };
+                let mut session = CompilationSession::new(SourceSession::new(
+                    cwd,
+                    package_libraries_dir(&package),
+                    vec![],
+                    CompilationOptions::default(),
+                ));
+                let outcome = session.compile_file(
+                    &path,
+                    CompileOptions {
+                        is_main: true,
+                        is_main_hole: Some(false),
+                        ..Default::default()
+                    },
+                );
+                if !outcome.accepted() {
+                    return Ok(
+                        json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)}),
+                    );
+                }
+                let report = session.synthesis_single_search(
+                    &outcome.unit.expect("accepted unit"),
+                    &seed.0,
+                    Duration::from_millis(budget_ms.into()),
+                    // Keep the independent hard timeout generous for a
+                    // source finite prefix under concurrent CI load.
+                    60_000,
+                    random,
+                    limit,
+                    max_steps,
+                    max_worklist,
+                )?;
+                Ok(json!(report))
             }
             Request::SourceJointRandom {
                 cwd,

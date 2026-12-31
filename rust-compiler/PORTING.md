@@ -6471,3 +6471,78 @@ synthesis and public LSP/CLI.
   backend partitioning. Then native public dispatch and result substitution,
   product deterministic-budget mode, one-step scope/aliases, output/PBE,
   remaining backend and CLI/LSP/GPU interfaces. No default switch or merge.
+
+### Checkpoint 88 — actual ordinary single-site random and FIFO search
+
+- Added `CompilationSession::synthesis_single_search` for the actual
+  non-TDSyn RandomSearchSynthesizer and EnumerativeSynthesizer drivers. A
+  single-site stream shares the whole linked program validator, bounded
+  typed proof/result caches and seeded Pareto driver with the joint path,
+  but preserves the ordinary source wrapper's different contracts.
+  Generation and assessment are interleaved using the same fresh allocator.
+  No recursive TDSyn guidance or invented joint FIFO backend.
+- Ordinary enumeration merges other functions' non-size goals onto the
+  owner (source public single-site dispatch); ordinary random with external
+  goals explicitly requires joint dispatch. Shadow fitness helpers before
+  local derived property goals, expand the site's typeclass aliases before
+  constructor sharing/proof and raw fitness cache, use original lexical
+  QTT/CNF/type/require gates, and simplify the expanded chosen term.
+  Validate the selected candidate again only where the actual single-site
+  wrapper does (bounded CNF, required specifications, or aliases). Do not
+  conflate mandatory checks with optional finite nonzero objective scores.
+  Explicit tactic scripts and unsupported hard constraint goals remain
+  separate backends.
+- Lazy initialization means a prefix of zero pulls nothing. Source ordinary
+  random starts its deadline before sampling and may yield nothing at zero
+  budget; FIFO enumeration permits its first candidate, including during
+  zero budget. Distinct native attempt, expansion, worklist, prefix and
+  hard timeout guards do not assert exhaustion of the search language.
+  Real wall-clock traces, source process-worker scheduling/cache effects and
+  deterministic Python opcode accounting are not claimed equivalent.
+- 27 new linked comparisons go through actual source public
+  `synthesize_holes` and its `_synthesize_one`, original source random/FIFO
+  generators, real EvaluationPool and native_search.drive_candidates.
+  Instrument only the source sample/expansion count and cap the actual
+  iterator with islice. Exact goal sequence, raw terms/UI scores, cache
+  counters, Pareto archive, selected expanded term and termination:
+  142 events (107 valid, 35 invalid), 71 actual random attempts and 1,793
+  FIFO expansions. Fixtures cover refined first-valid, numeric and size
+  objectives, require-only and require-plus-optimization rejection and
+  success, nonzero property/example scores, generic Convert aliases,
+  linear Consume, nested constructors, bounded CNF repeated validation,
+  both zero-budget behaviors, empty prefixes and external goal merge.
+  Initial combined smoke had a missing-report response; isolated batch
+  returned all 27 reports. Increased the independent test-probe hard
+  timeout to 60 s for these finite prefixes under concurrent CI and
+  added an explicit diagnostic assertion; retained all cases. Product
+  timeout remains a caller-provided independent bound.
+- Final dedicated PATH-absent assessment smoke **577 requests, zero
+  mismatches** (550 + 27); full differential **69,423 actual requests,
+  zero comparison-contract mismatches** (69,396 + 27), completed 10:06 UTC.
+  The two pre-existing nonunique SMT sequences were independently
+  validated (17 native / 12 source terms). Required LLVM Rust tests
+  **325 passed**; 93 focused original Python tests passed, one skipped.
+  Independent LLVM machine smoke 588 actual checked-source NDArray calls,
+  zero mismatches, LLVM 19.1.7. Both installed LLVM CLI modes: 65 exact
+  results each plus guards; installed ordinary CLI 49 exact plus error
+  class, five guards and two cache checks. Locked all-target/all-feature
+  build, required LLVM tests, strict Clippy, formatting, table generation
+  and final pre-commit passed. Existing CI smoke and aggregate include all
+  new requests.
+- Checkpoint 87 hosted Docs succeeded; Rust workflow was still running
+  at 10:06 UTC. Python 28/30 and all 16 example shards succeeded; actual
+  logs still report the same 32 pre-existing dependency API failures
+  (31 cvc5 construction, one removed sklearn PassiveAggressiveClassifier;
+  7,551 passed / 302 skipped / 30 subtests) and optional RL MCTS same
+  cvc5 failure/42 passes. No Python production or dependency edits.
+- Next: actual public dispatch and checked result substitution/lifting
+  for explicitly selected ordinary random/FIFO (including joint random
+  dispatch for multi-site or external goals), then TDSyn, other supported
+  synthesizers and full source dispatch policy. Source synthesis CLI
+  **prints** synthesized holes and the lifted program, rather than running
+  the synthesized program by default; preserve that distinction. Verify
+  the original whole linked program with exact sequential substitutions
+  and distinguish the synthetic unused main tail from real open holes.
+  Product deterministic-budget mode, one-step scope/aliases, output/PBE,
+  remaining backend, LSP/GPU/public interfaces still separate. No default
+  switch or merge.
