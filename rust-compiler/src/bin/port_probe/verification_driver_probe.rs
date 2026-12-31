@@ -21,6 +21,27 @@ pub struct SurroundingSketch {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
+    SynthesisTypeUniverse {
+        entries: Vec<Entry>,
+        goal: Type,
+    },
+    SynthesisTypeMatch {
+        entries: Vec<Entry>,
+        pattern: Type,
+        actual: Type,
+        parameters: aeon_compiler::synthesis_typeclasses::Parameters,
+        bindings: aeon_compiler::synthesis_typeclasses::Arguments,
+    },
+    SynthesisDictionaryResolve {
+        entries: Vec<Entry>,
+        goal: Type,
+        goals: Vec<Type>,
+        given: Vec<aeon_compiler::name::Name>,
+        exclude: Vec<aeon_compiler::name::Name>,
+        registry: ConstructorRegistry,
+        expired: bool,
+    },
+
     SynthesisSourceProblem {
         cwd: std::path::PathBuf,
         package: std::path::PathBuf,
@@ -357,6 +378,65 @@ pub fn run(req: Request) -> Value {
     };
     use aeon_compiler::theorem_completion::{get_holes, identify_holes, run_explicit_tactics};
     match req {
+        Request::SynthesisTypeUniverse { entries, goal } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            match aeon_compiler::synthesis_typeclasses::type_universe(&ctx, &goal) {
+                Ok(types) => json!({"types": types}),
+                Err(error) => json!({"error": error}),
+            }
+        }
+        Request::SynthesisTypeMatch {
+            entries,
+            pattern,
+            actual,
+            parameters,
+            mut bindings,
+        } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            match aeon_compiler::synthesis_typeclasses::match_types(
+                &ctx,
+                &pattern,
+                &actual,
+                &parameters,
+                &mut bindings,
+            ) {
+                Ok(matched) => json!({"matched":matched,"bindings":bindings}),
+                Err(error) => json!({"error": error}),
+            }
+        }
+        Request::SynthesisDictionaryResolve {
+            entries,
+            goal,
+            goals,
+            given,
+            exclude,
+            registry,
+            expired,
+        } => {
+            let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let mut fresh = FreshCounter::default();
+            let universe = match aeon_compiler::synthesis_typeclasses::type_universe(&ctx, &goal) {
+                Ok(types) => types,
+                Err(error) => return json!({"error":error}),
+            };
+            let mut resolver = aeon_compiler::synthesis_typeclasses::DictionaryResolver::new(
+                &ctx,
+                &universe,
+                &registry,
+                given.into_iter().collect(),
+                &exclude.into_iter().collect(),
+                expired.then(std::time::Instant::now),
+                5000,
+            );
+            let mut terms = vec![];
+            for goal in &goals {
+                match resolver.resolve(goal, &mut fresh) {
+                    Ok(term) => terms.push(term),
+                    Err(error) => return json!({"error":error}),
+                }
+            }
+            json!({"terms":terms,"fresh":fresh.count().to_string()})
+        }
         Request::SynthesisSourceProblem {
             cwd,
             package,

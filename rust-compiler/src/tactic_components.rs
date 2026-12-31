@@ -234,6 +234,9 @@ fn type_eq(a: &Type, b: &Type, map: &HashMap<Name, Name>, shape: bool, depth: us
         _ => false,
     }
 }
+pub(crate) fn core_types_equal(a: &Type, b: &Type) -> bool {
+    type_eq(a, b, &HashMap::new(), false, 0)
+}
 pub(super) fn shapes_match(a: &Type, b: &Type) -> bool {
     type_eq(a, b, &HashMap::new(), true, 0)
 }

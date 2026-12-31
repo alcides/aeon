@@ -62,6 +62,7 @@ import bounded_cnf_differential  # noqa: E402
 import property_sampling_differential  # noqa: E402
 import search_worklist_differential  # noqa: E402
 import search_components_differential  # noqa: E402
+import synthesis_typeclasses_differential  # noqa: E402
 import search_walk_differential  # noqa: E402
 import synthesis_assessment_differential  # noqa: E402
 import search_recursive_differential  # noqa: E402
@@ -94,6 +95,8 @@ def oracle(r):
     if op == "assessment":
         return synthesis_assessment_differential.oracle(r)
     if op == "verification_driver":
+        if r["request"]["kind"] in synthesis_typeclasses_differential.KINDS:
+            return synthesis_typeclasses_differential.oracle(r)
         if r["request"]["kind"] in ("synthesis_problem", "synthesis_source_problem"):
             return synthesis_problem_differential.oracle(r)
         if r["request"]["kind"] in ("literal_models", "literal_satisfies", "literal_feasible"):
@@ -541,6 +544,7 @@ def main():
         property_sampling_differential.backend_corpus(),
         search_worklist_differential.corpus(),
         search_components_differential.corpus(),
+        synthesis_typeclasses_differential.corpus(),
         search_walk_differential.corpus(),
         search_walk_differential.eager_corpus(),
         search_walk_differential.stream_corpus(),

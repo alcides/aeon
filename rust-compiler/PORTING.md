@@ -6123,3 +6123,69 @@ synthesis and public LSP/CLI.
   12 source terms), not ordered equality. Independent LLVM machine
   smoke: 588 actual checked-source NDArray calls, zero mismatches,
   LLVM 19.1.7. Full aggregate completed 04:04 UTC.
+
+### Checkpoint 83 — native synthesis typeclass universe and dictionary resolution
+
+- Ported the backend-independent evidence-selection portion of
+  `aeon/synthesis/typeclasses.py` to `synthesis_typeclasses.rs`: ordered
+  finite type universe (scoped variables first, goal, reverse concrete
+  lexical bindings, primitive types, declaration order; every mentioned
+  constructor prefix and nested argument), recursive refinement/abstract
+  predicate erasure, preserved multiplicities and function binders; the
+  source scoped kind check. Rigid names, repeated matches, higher-kinded
+  constructor head/suffix matches, kind variance, and ordered partial
+  substitutions retain source behavior. The exact core alpha comparator
+  is shared with the existing tactic implementation, not Rust Eq/Hash.
+- Dictionary classes come only from actual typeclass declarations, with
+  registered dictionary-constructor spellings and excluded owners removed
+  from admissible evidence. Reverse lexical value precedence, given-only
+  projection before global resolution, forward provider declaration order,
+  ordered remaining type arguments from the finite universe, recursive
+  prerequisites, same-goal trail, nondecreasing repeated-provider guard,
+  and success caching are native. Actual checked terms use the source
+  lightweight `check_type` sequence (wellformedness, core checker, whole
+  native entailment), not a shape test or the separate diagnostic/QTT
+  driver. Source deadline expiry returns no evidence; native solver
+  unknown/deferred and explicit resolution resource/depth limits are
+  unverified errors rather than false success. Native cache keys preserve
+  source stable repr distinctions; unstable placeholder identity is not a
+  claimed equivalence (not present in this corpus).
+- Added `synthesis_typeclasses_differential.py` to the full differential
+  and the dedicated PATH-absent CI smoke. 80 actual independent Python
+  requests: 27 ordered universe comparisons (including lexical shadowing,
+  missing kind variables, function types/locations, partial applications);
+  26 matcher comparisons (success and partial failure substitutions);
+  27 repeated dictionary sequences with **49 resolved and 169 unresolved
+  goals** (including local projection versus global value, two-level
+  recursive prerequisites, unconstrained remaining type arguments, growing
+  and cyclic requirements, malformed/non-class targets, constructor
+  exclusion, owner exclusion, refined dictionary rejection, cache hits
+  and expired deadline). Exact types, terms, locations, identifiers,
+  substitution order and fresh-count deltas matched; zero mismatches.
+  319 required LLVM Rust tests passed (including two new native
+  unit tests); 87 focused original Python typeclass/synthesis tests passed.
+- This is the evidence-selection leaf, not yet native method alias
+  publication or full native typeclass synthesis. Next: port actual
+  `prepare_typeclass_components` specialization (early constraint failure,
+  dictionary discharge, ordinary binding and calls on original values),
+  source alias IDs/order, and expansion before candidate QTT, validation,
+  assessment/runtime/evaluation and return. Integrate with real compiled
+  contexts and single-site TDSyn; joint per-hole expansion follows.
+  Joint products/backends, deterministic-budget product mode and public
+  integration remain. No Python production or dependency edits.
+- Final full differential: **69,292 actual requests, zero comparison-
+  contract mismatches** (69,212 + 80; the two pre-existing nonunique
+  SMT streams independently validated, 17 native / 12 source terms).
+  Independent PATH-absent typeclass smoke matched all 80. Normal installed
+  CLI: 49 exact, one error class, five guard, two cache; both LLVM CLI
+  modes: 65 exact results each plus contract/unsupported/resource/library
+  guards. Independent LLVM machine smoke: 588 actual checked-source
+  NDArray calls, zero mismatches, LLVM 19.1.7. Strict all-target and
+  all-feature build, required LLVM tests, Clippy, formatting, generated
+  tables and final pre-commit passed. Full aggregate completed 04:56 UTC.
+- Checkpoint 81 hosted Rust and Docs succeeded. Checkpoint 82 hosted
+  Docs and all 16 example shards succeeded, Python full suite had the
+  same 32 dependency API failures (31 cvc5 construction, one removed
+  scikit-learn class; 7,550 passed, 303 skipped, 30 subtests);
+  optional RL MCTS had the same cvc5 failure and 42 passing tests.
+  Checkpoint 82 hosted Rust was still in progress at 04:56 UTC.

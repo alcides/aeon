@@ -106,6 +106,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/search_walk_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native synthesis assessment and full search without Python on native PATH
         run: .venv/bin/python rust-compiler/tests/synthesis_assessment_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native typeclass evidence without Python on native PATH
+        run: .venv/bin/python rust-compiler/tests/synthesis_typeclasses_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native recursive folds and branch-first guard inference without Python PATH
         run: .venv/bin/python rust-compiler/tests/search_abduction_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native scalar candidate runtime specifications without Python PATH

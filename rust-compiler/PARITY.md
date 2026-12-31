@@ -3708,3 +3708,24 @@ scheduling and product CLI/LSP/GPU/public integration remain separate stages.
 Source direct complete-assessment protocols, actual repeated
 runtime effects and numeric score vectors, real full source search
 schedules and actual linked source validators are independently compared.
+
+## Synthesis typeclass evidence (backend-independent preparation)
+
+Compare the ordered finite source type universe exactly, including partial
+applications, kind filtering, shape-erased refinements, exact scoped name
+identities and function multiplicities. Compare the source matcher success
+flag and the ordered, possibly partially populated substitution (including
+failure), not merely whether a compatible unifier exists. For dictionary
+resolution, compare the actual returned checked Core term or absence across
+a sequence of goals within the same resolver, with exact type applications,
+locations, binder IDs and fresh-counter increments. Exercise source local
+given and projected superclass precedence, reverse lexical dictionary values
+versus forward provider order, remaining kind arguments, constructor
+exclusion, recursive requirements, shadowing, and repeated cache hits.
+A head match alone is not evidence; refined dictionary goals must independently
+pass core wellformedness, checking, and entailment. Expired deadlines return
+absence as in the source; native resource/solver unknown or unsupported
+results remain explicit failures, not missing instances or proof. Unstable
+placeholder/object-address repr is not a claimed cache-equivalence seam.
+This leaf comparison is not yet a comparison of alias generation/expansion
+or a complete backend synthesis invocation.

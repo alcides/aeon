@@ -30,8 +30,8 @@ pub use tactic_state::{
     tactic_step_with_validator,
 };
 pub(crate) use tactic_state::{
-    search_bindings, search_components, search_declaration_instances, search_goal_key,
-    search_shapes_match,
+    core_types_equal, search_bindings, search_components, search_declaration_instances,
+    search_goal_key, search_shapes_match,
 };
 
 #[derive(Debug)]

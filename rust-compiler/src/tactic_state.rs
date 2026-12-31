@@ -7,6 +7,7 @@ use crate::core_typing::type_substitution;
 mod tactic_components;
 use serde::Serialize;
 pub(super) use tactic_components::ComponentCache;
+pub(crate) use tactic_components::core_types_equal;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TacticSketch {
