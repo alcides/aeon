@@ -793,6 +793,191 @@ impl CompilationSession {
         })
     }
 
+    /// Assess real candidate expressions for one ordinary linked site.
+    /// Currently static size objectives and the no-objective path are
+    /// available; runtime fitness or joint/typeclass search must not be
+    /// silently approximated by a size objective.
+    fn linked_size_assessment(
+        &mut self,
+        unit: &CompiledUnit,
+        timeout_ms: u32,
+    ) -> Result<crate::synthesis_assessment::LinkedSizeAssessment, crate::search_walk::WalkError>
+    {
+        if !unit.is_main || unit.remaining_holes.len() != 1 || !unit.deferred.is_empty() {
+            return Err(
+                "candidate assessment requires one ordinary hole and no deferred work"
+                    .to_string()
+                    .into(),
+            );
+        }
+        let linked = self.link_unit(unit).map_err(|e| format!("{e:?}"))?;
+        let program = crate::synthesis_problem::without_main_placeholder(&linked.core)
+            .map_err(|e| format!("{e:?}"))?;
+        let top = crate::ast::Type::new(crate::ast::TypeNode::Top, crate::ast::default_location());
+        let mut sites = crate::synthesis_problem::hole_specs(
+            &linked.context,
+            &program,
+            &top,
+            &mut self.fresh,
+            &unit.registry,
+            timeout_ms,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        if sites.len() != 1 {
+            return Err("candidate assessment requires exactly one linked site"
+                .to_string()
+                .into());
+        }
+        let spec = sites.pop().expect("single checked site");
+        crate::synthesis_assessment::LinkedSizeAssessment::new(
+            program,
+            linked.context,
+            spec,
+            linked.metadata,
+        )
+    }
+
+    pub fn synthesis_assess_candidates(
+        &mut self,
+        unit: &CompiledUnit,
+        candidates: &[crate::ast::Term],
+        seed: &num_bigint::BigInt,
+        capacity: Option<usize>,
+        timeout_ms: u32,
+    ) -> Result<crate::synthesis_assessment::AssessmentReport, crate::search_walk::WalkError> {
+        use crate::search_walk::WalkError;
+        use crate::search_worklist::Partial;
+        use crate::synthesis_assessment::{AssessmentOutcome, AssessmentState};
+        let site = self.linked_size_assessment(unit, timeout_ms)?;
+        let mut state =
+            AssessmentState::new(site.has_goals, site.minimize.clone(), capacity, timeout_ms)?;
+        let gate = |term: &crate::ast::Term| site.gate(term);
+        let mut validate =
+            |candidate: &crate::ast::Term,
+             fresh: &mut crate::name::FreshCounter,
+             registry: &crate::inductives::ConstructorRegistry,
+             ms: u32| site.validate(candidate, fresh, registry, ms);
+        let mut evaluate = |candidate: &crate::ast::Term,
+                            _: &mut crate::name::FreshCounter,
+                            _: &crate::inductives::ConstructorRegistry,
+                            _: u32| site.evaluate(candidate);
+        let mut events = vec![];
+        for term in candidates {
+            let holes =
+                crate::theorem_completion::get_holes(term).map_err(|_| WalkError::ResourceLimit)?;
+            if !holes.is_empty() {
+                events.push(AssessmentOutcome::Incomplete);
+                continue;
+            }
+            let partial = Partial {
+                term: term.clone(),
+                holes: vec![],
+                depth: 0,
+                constraints: vec![],
+                expected_type: Some(site.site.ty.clone()),
+            };
+            let event = state.assess(
+                &partial,
+                &site.site.ctx,
+                &mut self.fresh,
+                &unit.registry,
+                Some(&gate),
+                &mut validate,
+                &mut evaluate,
+            )?;
+            let accepted = matches!(event, AssessmentOutcome::Accepted { .. });
+            events.push(event);
+            if accepted {
+                break;
+            }
+        }
+        state.finish(events, seed)
+    }
+
+    /// The full source eager fair grammar loop, connected to the same
+    /// whole linked single-site ownership/type/CNF and static size fitness
+    /// gate. Typeclass component expansion and other objectives remain
+    /// explicit subsequent stages rather than an implicit fallback.
+    pub fn synthesis_full_search(
+        &mut self,
+        unit: &CompiledUnit,
+        seed: &num_bigint::BigInt,
+        capacity: Option<usize>,
+        mut options: crate::search_walk::FullSearchOptions,
+        random: bool,
+        lazy: bool,
+    ) -> Result<crate::search_walk::FullSearchReport, crate::search_walk::WalkError> {
+        use crate::search_components::SkipPolicy;
+        use crate::search_walk::{LazyWalker, full_eager_search, initial_partial};
+        let site = self.linked_size_assessment(unit, options.timeout_ms)?;
+        let policy = SkipPolicy {
+            target: site.site.function.clone(),
+            recursion: site
+                .metadata
+                .get(&site.site.function)
+                .and_then(|m| m.recursion)
+                .unwrap_or(false),
+            unavailable: vec![],
+        };
+        options.recursive_guidance =
+            crate::search_recursive::has_recursive_metric(&site.program, &policy.target);
+        let (ctx, policy) = crate::search_recursive::prepare_context(
+            &site.site.ctx,
+            &site.program,
+            &policy,
+            &mut self.fresh,
+            &unit.registry,
+        )?;
+        let initial = initial_partial(&ctx, &site.site.ty, false, &mut self.fresh, &unit.registry)?;
+        let mut walker = LazyWalker::new(seed)?;
+        let gate = |term: &crate::ast::Term| site.gate(term);
+        let mut validate =
+            |candidate: &crate::ast::Term,
+             fresh: &mut crate::name::FreshCounter,
+             registry: &crate::inductives::ConstructorRegistry,
+             ms: u32| site.validate(candidate, fresh, registry, ms);
+        let mut evaluate = |candidate: &crate::ast::Term,
+                            _: &mut crate::name::FreshCounter,
+                            _: &crate::inductives::ConstructorRegistry,
+                            _: u32| site.evaluate(candidate);
+        if random {
+            crate::search_walk::full_random_search(
+                &mut walker,
+                &ctx,
+                &initial,
+                &policy,
+                &mut self.fresh,
+                &unit.registry,
+                options,
+                seed,
+                lazy,
+                site.has_goals,
+                site.minimize.clone(),
+                capacity,
+                Some(&gate),
+                &mut validate,
+                &mut evaluate,
+            )
+        } else {
+            full_eager_search(
+                &mut walker,
+                &ctx,
+                &initial,
+                &policy,
+                &mut self.fresh,
+                &unit.registry,
+                options,
+                seed,
+                site.has_goals,
+                site.minimize.clone(),
+                capacity,
+                Some(&gate),
+                &mut validate,
+                &mut evaluate,
+            )
+        }
+    }
+
     /// Native random product proposals over the actual linked source
     /// program. All sites share the surrounding ownership gate and one
     /// RNG; this does not evaluate fitness or assert full type validity.

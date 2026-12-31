@@ -1,0 +1,472 @@
+use super::core_typing_probe::Entry;
+use aeon_compiler::{
+    ast::{DecimalInt, Term},
+    core_typing::TypingContext,
+    inductives::ConstructorRegistry,
+    name::{FreshCounter, Name},
+    search_walk::WalkError,
+    search_worklist::Partial,
+    synthesis_assessment::{
+        self as sa, AssessmentFault, AssessmentOutcome, AssessmentState, Observed, ParetoArchive,
+        SizePlan, drive_candidates,
+    },
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{cell::Cell, time::Duration};
+
+#[derive(Deserialize)]
+pub struct Scored {
+    term: Term,
+    score_bits: Vec<String>,
+}
+#[derive(Deserialize)]
+pub struct Feedback {
+    validate: String,
+    #[serde(default)]
+    score_bits: Vec<String>,
+    #[serde(default)]
+    evaluation: String,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Request {
+    Sharing {
+        term: Term,
+        validation_only: bool,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    TypedKeys {
+        terms: Vec<Term>,
+    },
+    Pareto {
+        minimize: Vec<bool>,
+        candidates: Vec<Scored>,
+        seed: DecimalInt,
+    },
+    Size {
+        program: Term,
+        completed: Term,
+        function: Name,
+        terms: Vec<Term>,
+    },
+    Assess {
+        entries: Vec<Entry>,
+        candidates: Vec<Partial>,
+        feedback: Vec<Feedback>,
+        has_goals: bool,
+        minimize: Vec<bool>,
+        capacity: Option<usize>,
+        seed: DecimalInt,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    Drive {
+        candidates: Vec<Term>,
+        feedback: Vec<Feedback>,
+        minimize: Vec<bool>,
+        seed: DecimalInt,
+        zero_budget: bool,
+    },
+    FullEager {
+        entries: Vec<Entry>,
+        goal: aeon_compiler::ast::Type,
+        policy: aeon_compiler::search_components::SkipPolicy,
+        seed: DecimalInt,
+        accept_after: usize,
+        both: bool,
+        recursive_guidance: bool,
+        budget_ms: u32,
+        #[serde(default)]
+        random: bool,
+        #[serde(default)]
+        lazy: bool,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
+    SourceFullEager {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+        seed: DecimalInt,
+        both: bool,
+        budget_ms: u32,
+        #[serde(default)]
+        random: bool,
+        #[serde(default)]
+        lazy: bool,
+    },
+    Source {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+        candidates: Vec<Term>,
+        capacity: Option<usize>,
+        seed: DecimalInt,
+    },
+}
+fn score(bits: &[String]) -> Result<Vec<f64>, WalkError> {
+    bits.iter()
+        .map(|s| {
+            s.parse::<u64>()
+                .map(f64::from_bits)
+                .map_err(|_| WalkError::Unsupported {
+                    reason: "invalid score bits".into(),
+                })
+        })
+        .collect()
+}
+fn feedback_at(f: &[Feedback], index: usize) -> Result<&Feedback, AssessmentFault> {
+    f.get(index)
+        .ok_or(AssessmentFault::Hard(WalkError::Unsupported {
+            reason: "missing assessment feedback".into(),
+        }))
+}
+fn check_feedback(f: &Feedback) -> Result<Observed<bool>, AssessmentFault> {
+    match f.validate.as_str() {
+        "valid" => Ok(Observed {
+            value: true,
+            conclusive: true,
+        }),
+        "invalid" => Ok(Observed {
+            value: false,
+            conclusive: true,
+        }),
+        "uncertain" => Ok(Observed {
+            value: false,
+            conclusive: false,
+        }),
+        "error" => Err(AssessmentFault::Invalid),
+        "watchdog" => Err(AssessmentFault::Hard(WalkError::Timeout)),
+        _ => Err(AssessmentFault::Hard(WalkError::Unsupported {
+            reason: "invalid validation feedback".into(),
+        })),
+    }
+}
+fn eval_feedback(f: &Feedback) -> Result<Observed<Vec<f64>>, AssessmentFault> {
+    match f.evaluation.as_str() {
+        "error" => Err(AssessmentFault::Invalid),
+        "watchdog" => Err(AssessmentFault::Hard(WalkError::Timeout)),
+        _ => Ok(Observed {
+            value: score(&f.score_bits).map_err(AssessmentFault::Hard)?,
+            conclusive: f.evaluation != "uncertain",
+        }),
+    }
+}
+pub fn run(request: Request) -> Value {
+    let result = (|| -> Result<Value, WalkError> {
+        match request {
+            Request::Sharing {
+                term,
+                validation_only,
+                registry,
+            } => {
+                let mut fresh = FreshCounter::default();
+                let out = if validation_only {
+                    sa::prepare_candidate(&term, &registry, &mut fresh)?
+                } else {
+                    sa::bind_constructor_arguments(&term, &registry, &mut fresh)?
+                };
+                Ok(
+                    json!({"changed":!std::sync::Arc::ptr_eq(&term.node,&out.node),"term":out,"fresh":fresh.count().to_string()}),
+                )
+            }
+            Request::TypedKeys { terms } => {
+                let mut keys = vec![];
+                let mut classes = vec![];
+                for term in terms {
+                    let Some(key) = sa::typed_key(&term) else {
+                        classes.push(None);
+                        continue;
+                    };
+                    let idx = keys.iter().position(|k| k == &key).unwrap_or_else(|| {
+                        keys.push(key);
+                        keys.len() - 1
+                    });
+                    classes.push(Some(idx));
+                }
+                Ok(json!({"classes":classes}))
+            }
+            Request::Pareto {
+                minimize,
+                candidates,
+                seed,
+            } => {
+                let mut archive = ParetoArchive::new(minimize);
+                let mut joined = vec![];
+                for c in candidates {
+                    joined.push(archive.update(score(&c.score_bits)?, c.term).ok());
+                }
+                Ok(
+                    json!({"joined":joined,"archive":archive.report(),"selected":archive.pick(&seed.0)?}),
+                )
+            }
+            Request::Size {
+                program,
+                completed,
+                function,
+                terms,
+            } => {
+                let plan = SizePlan::new(&program, &function)?;
+                let sizes = terms
+                    .iter()
+                    .map(|t| sa::expression_size(t).ok())
+                    .collect::<Vec<_>>();
+                Ok(json!({"sizes":sizes,"fitness":plan.score(&completed).ok()}))
+            }
+            Request::Assess {
+                entries,
+                candidates,
+                feedback,
+                has_goals,
+                minimize,
+                capacity,
+                seed,
+                registry,
+            } => {
+                let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+                let mut fresh = FreshCounter::default();
+                let mut assessor = AssessmentState::new(has_goals, minimize, capacity, 10_000)?;
+                let index = Cell::new(0usize);
+                let mut validate =
+                    |_: &Term, _: &mut FreshCounter, _: &ConstructorRegistry, _: u32| {
+                        let i = index.get();
+                        index.set(i + 1);
+                        check_feedback(feedback_at(&feedback, i)?)
+                    };
+                let mut evaluate =
+                    |_: &Term, _: &mut FreshCounter, _: &ConstructorRegistry, _: u32| {
+                        eval_feedback(feedback_at(&feedback, index.get().saturating_sub(1))?)
+                    };
+                let mut events = vec![];
+                for partial in candidates {
+                    let e = assessor.assess(
+                        &partial,
+                        &ctx,
+                        &mut fresh,
+                        &registry,
+                        None,
+                        &mut validate,
+                        &mut evaluate,
+                    )?;
+                    let accepted = matches!(e, AssessmentOutcome::Accepted { .. });
+                    events.push(e);
+                    if accepted {
+                        break;
+                    }
+                }
+                Ok(
+                    json!({"report":assessor.finish(events,&seed.0)?,"validated":index.get(),"fresh":fresh.count().to_string()}),
+                )
+            }
+            Request::Drive {
+                candidates,
+                feedback,
+                minimize,
+                seed,
+                zero_budget,
+            } => {
+                let index = Cell::new(0usize);
+                let report = drive_candidates(
+                    candidates.into_iter().map(Ok),
+                    minimize,
+                    if zero_budget {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_secs(10)
+                    },
+                    &seed.0,
+                    |_| {
+                        let i = index.get();
+                        index.set(i + 1);
+                        check_feedback(
+                            feedback_at(&feedback, i).map_err(|_| WalkError::ResourceLimit)?,
+                        )
+                        .map(|p| p.value)
+                        .map_err(|_| WalkError::Unsupported {
+                            reason: "validation error".into(),
+                        })
+                    },
+                    |_| {
+                        Ok(
+                            eval_feedback(feedback_at(&feedback, index.get().saturating_sub(1))?)?
+                                .value,
+                        )
+                    },
+                )?;
+                Ok(json!({"report":report,"validated":index.get()}))
+            }
+            Request::FullEager {
+                entries,
+                goal,
+                policy,
+                seed,
+                accept_after,
+                both,
+                recursive_guidance,
+                budget_ms,
+                random,
+                lazy,
+                registry,
+            } => {
+                use aeon_compiler::search_walk::{
+                    FullSearchOptions, LazyWalker, full_eager_search, initial_partial,
+                };
+                let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+                let mut fresh = FreshCounter::default();
+                let mut walker = LazyWalker::new(&seed.0)?;
+                let initial = initial_partial(&ctx, &goal, false, &mut fresh, &registry)?;
+                let count = Cell::new(0);
+                let mut validate =
+                    |_: &Term, _: &mut FreshCounter, _: &ConstructorRegistry, _: u32| {
+                        count.set(count.get() + 1);
+                        Ok(Observed {
+                            value: count.get() >= accept_after,
+                            conclusive: true,
+                        })
+                    };
+                let mut evaluate =
+                    |_: &Term, _: &mut FreshCounter, _: &ConstructorRegistry, _: u32| {
+                        Ok(Observed {
+                            value: vec![],
+                            conclusive: true,
+                        })
+                    };
+                let options = FullSearchOptions {
+                    budget: Duration::from_millis(budget_ms.into()),
+                    timeout_ms: budget_ms.saturating_add(5_000),
+                    both,
+                    recursive_guidance,
+                };
+                let result = if random {
+                    aeon_compiler::search_walk::full_random_search(
+                        &mut walker,
+                        &ctx,
+                        &initial,
+                        &policy,
+                        &mut fresh,
+                        &registry,
+                        options,
+                        &seed.0,
+                        lazy,
+                        false,
+                        vec![],
+                        Some(4096),
+                        None,
+                        &mut validate,
+                        &mut evaluate,
+                    )?
+                } else {
+                    full_eager_search(
+                        &mut walker,
+                        &ctx,
+                        &initial,
+                        &policy,
+                        &mut fresh,
+                        &registry,
+                        options,
+                        &seed.0,
+                        false,
+                        vec![],
+                        Some(4096),
+                        None,
+                        &mut validate,
+                        &mut evaluate,
+                    )?
+                };
+                Ok(json!({"full":result,"validated":count.get()}))
+            }
+            Request::SourceFullEager {
+                cwd,
+                package,
+                path,
+                seed,
+                both,
+                budget_ms,
+                random,
+                lazy,
+            } => {
+                use aeon_compiler::{
+                    compilation::{CompilationSession, CompileOptions},
+                    module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+                    search_walk::FullSearchOptions,
+                };
+                let mut session = CompilationSession::new(SourceSession::new(
+                    cwd,
+                    package_libraries_dir(&package),
+                    vec![],
+                    CompilationOptions::default(),
+                ));
+                let outcome = session.compile_file(
+                    &path,
+                    CompileOptions {
+                        is_main: true,
+                        is_main_hole: Some(false),
+                        ..Default::default()
+                    },
+                );
+                if !outcome.accepted() {
+                    return Ok(
+                        json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)}),
+                    );
+                }
+                let full = session.synthesis_full_search(
+                    &outcome.unit.expect("accepted unit"),
+                    &seed.0,
+                    Some(4096),
+                    FullSearchOptions {
+                        budget: Duration::from_millis(budget_ms.into()),
+                        timeout_ms: budget_ms.saturating_add(5_000),
+                        both,
+                        recursive_guidance: false,
+                    },
+                    random,
+                    lazy,
+                )?;
+                Ok(json!({"full":full}))
+            }
+            Request::Source {
+                cwd,
+                package,
+                path,
+                candidates,
+                capacity,
+                seed,
+            } => {
+                use aeon_compiler::{
+                    compilation::{CompilationSession, CompileOptions},
+                    module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+                };
+                let mut session = CompilationSession::new(SourceSession::new(
+                    cwd,
+                    package_libraries_dir(&package),
+                    vec![],
+                    CompilationOptions::default(),
+                ));
+                let outcome = session.compile_file(
+                    &path,
+                    CompileOptions {
+                        is_main: true,
+                        is_main_hole: Some(false),
+                        ..Default::default()
+                    },
+                );
+                if !outcome.accepted() {
+                    return Ok(
+                        json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)}),
+                    );
+                }
+                let report = session.synthesis_assess_candidates(
+                    &outcome.unit.expect("accepted unit"),
+                    &candidates,
+                    &seed.0,
+                    capacity,
+                    10_000,
+                )?;
+                Ok(json!({"report":report}))
+            }
+        }
+    })();
+    result.unwrap_or_else(|error| json!({"error":error}))
+}

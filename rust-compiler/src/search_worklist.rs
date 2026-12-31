@@ -183,7 +183,7 @@ pub enum Child {
     Refinement,
 }
 pub type Path = Vec<Child>;
-fn edges(t: &Term) -> Vec<(Child, &Term)> {
+pub(crate) fn edges(t: &Term) -> Vec<(Child, &Term)> {
     use Child::*;
     match &*t.node {
         TermNode::Application { fun, arg } => vec![(Fun, fun), (Arg, arg)],

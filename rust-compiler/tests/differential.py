@@ -63,6 +63,7 @@ import property_sampling_differential  # noqa: E402
 import search_worklist_differential  # noqa: E402
 import search_components_differential  # noqa: E402
 import search_walk_differential  # noqa: E402
+import synthesis_assessment_differential  # noqa: E402
 import search_recursive_differential  # noqa: E402
 import search_guards_differential  # noqa: E402
 import search_weakest_differential  # noqa: E402
@@ -90,6 +91,8 @@ def oracle(r):
         return compilation_differential.link_oracle(r)
     if op == "compilation":
         return compilation_differential.oracle(r)
+    if op == "assessment":
+        return synthesis_assessment_differential.oracle(r)
     if op == "verification_driver":
         if r["request"]["kind"] in ("synthesis_problem", "synthesis_source_problem"):
             return synthesis_problem_differential.oracle(r)
@@ -292,6 +295,8 @@ def compare_batch(probe, batch):
             and "candidate" in request["request"]
         ):
             result, expected = synthesis_runtime_differential.compare(request, result)
+        elif request["op"] == "assessment":
+            result, expected = synthesis_assessment_differential.compare(request, result)
         elif request["op"] == "verification_driver" and request["request"].get("joint_models") is not None:
             result, expected = joint_smt_differential.compare(request, result)
         elif request["op"] == "verification_driver" and request["request"]["kind"] in ("cnf_normalize", "cnf_program"):
@@ -540,6 +545,7 @@ def main():
         search_walk_differential.eager_corpus(),
         search_walk_differential.stream_corpus(),
         search_walk_differential.joint_stream_corpus(),
+        synthesis_assessment_differential.corpus(),
         search_recursive_differential.corpus(),
         search_guards_differential.corpus(),
         search_weakest_differential.corpus(),

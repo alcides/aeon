@@ -49,6 +49,8 @@ mod vc_display_probe;
 #[path = "port_probe/smt_prepare_probe.rs"]
 mod smt_prepare_probe;
 
+#[path = "port_probe/assessment_probe.rs"]
+mod assessment_probe;
 #[path = "port_probe/llvm_cpu_probe.rs"]
 mod llvm_cpu_probe;
 #[path = "port_probe/refinement_exec_probe.rs"]
@@ -91,6 +93,9 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    Assessment {
+        request: assessment_probe::Request,
+    },
     VcDisplay {
         request: vc_display_probe::Request,
     },
@@ -288,6 +293,7 @@ fn execute(request: Request) -> Result<Value, String> {
         Request::VcDisplay { request } => vc_display_probe::run(request),
         Request::ModuleLink { request } => compilation_probe::run_link(request),
         Request::Compilation { request } => compilation_probe::run(request),
+        Request::Assessment { request } => assessment_probe::run(request),
         Request::VerificationDriver { request } => verification_driver_probe::run(request),
         Request::ProviderHoist { request } => provider_probe::run(request),
         Request::Decorators { request } => decorator_probe::run(request),

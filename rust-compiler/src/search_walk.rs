@@ -29,7 +29,8 @@ use crate::{
 use num_bigint::BigInt;
 use serde::Serialize;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BinaryHeap, HashMap, HashSet, VecDeque},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -1486,6 +1487,674 @@ impl OneStepInputStream {
         }
         Ok(InputPull::End)
     }
+}
+
+/// Full eager TDSyn synthesis is independent from the count-bounded
+/// input stream. Fair scheduling uses shared ticket identity across
+/// ordinary FIFO and deepest-constructor-first lanes.
+use crate::synthesis_assessment::{
+    AssessmentOutcome, AssessmentReport, AssessmentState, Fitness, Validator,
+};
+
+#[derive(Clone, Copy)]
+pub struct FullSearchOptions {
+    /// Source wall-budget; not a candidate or depth cap.
+    pub budget: Duration,
+    /// Separate native hard cancellation/resource guard.
+    pub timeout_ms: u32,
+    pub both: bool,
+    pub recursive_guidance: bool,
+}
+
+#[derive(Default, Debug, Serialize)]
+pub struct FairStats {
+    pub iterations: usize,
+    pub random_attempts: usize,
+    pub pops: usize,
+    pub guided_pops: usize,
+    pub duplicate_tickets: usize,
+    pub suspended: usize,
+    pub smt_attempts: usize,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FullSearchEnd {
+    Accepted,
+    Budget,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FullSearchReport {
+    pub report: AssessmentReport,
+    pub end: FullSearchEnd,
+    pub stats: FairStats,
+    pub random_witness: u64,
+    pub walk_random_witness: Option<u64>,
+}
+struct GuidedTicket {
+    depth: usize,
+    ticket: usize,
+    state: Rc<WalkInitial>,
+}
+impl PartialEq for GuidedTicket {
+    fn eq(&self, rhs: &Self) -> bool {
+        self.depth == rhs.depth && self.ticket == rhs.ticket
+    }
+}
+impl Eq for GuidedTicket {}
+impl PartialOrd for GuidedTicket {
+    fn partial_cmp(&self, rhs: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(rhs))
+    }
+}
+impl Ord for GuidedTicket {
+    fn cmp(&self, rhs: &Self) -> std::cmp::Ordering {
+        self.depth
+            .cmp(&rhs.depth)
+            .then_with(|| rhs.ticket.cmp(&self.ticket))
+    }
+}
+struct PendingChildren {
+    state: Rc<WalkInitial>,
+    index: usize,
+    children: VecDeque<WalkInitial>,
+}
+enum FairWork {
+    Partial(Rc<WalkInitial>),
+    Pending(PendingChildren),
+}
+fn is_leaf(hole: &TypedHole) -> bool {
+    !hole.hole.refinement_domain && scalar(&hole.hole.expected)
+}
+fn is_arrow(mut ty: &Type) -> bool {
+    while let TypeNode::Refined { base, .. } = &*ty.node {
+        ty = base;
+    }
+    matches!(&*ty.node, TypeNode::Abstraction { .. })
+}
+fn full_selected_hole(partial: &Partial) -> usize {
+    let mut last = None;
+    for (index, hole) in partial.holes.iter().enumerate() {
+        if !is_leaf(hole) {
+            if is_arrow(&hole.hole.expected) {
+                return index;
+            }
+            last = Some(index);
+        }
+    }
+    last.unwrap_or(0)
+}
+
+struct FullSearchRun<'a> {
+    engine: &'a mut LazyWalker,
+    ctx: &'a TypingContext,
+    policy: &'a SkipPolicy,
+    fresh: &'a mut FreshCounter,
+    registry: &'a ConstructorRegistry,
+    check: Option<&'a SketchCheck<'a>>,
+    validate: &'a mut Validator<'a>,
+    evaluate: &'a mut Fitness<'a>,
+    assessments: AssessmentState,
+    events: Vec<AssessmentOutcome>,
+    stats: FairStats,
+    options: FullSearchOptions,
+    source_deadline: Instant,
+    hard_deadline: Instant,
+}
+impl FullSearchRun<'_> {
+    fn deadline(&self) -> Instant {
+        self.source_deadline.min(self.hard_deadline)
+    }
+    fn budget_ended(&self) -> Result<bool> {
+        let now = Instant::now();
+        if now >= self.hard_deadline {
+            return Err(WalkError::Timeout);
+        }
+        Ok(now >= self.source_deadline)
+    }
+    fn assess(&mut self, partial: &Partial) -> Result<bool> {
+        if self.events.len() >= 100_000 {
+            return Err(WalkError::ResourceLimit);
+        }
+        let event = self.assessments.assess(
+            partial,
+            self.ctx,
+            self.fresh,
+            self.registry,
+            self.check,
+            self.validate,
+            self.evaluate,
+        )?;
+        let accepted = matches!(event, AssessmentOutcome::Accepted { .. });
+        self.events.push(event);
+        Ok(accepted)
+    }
+    fn assess_models(&mut self, state: &WalkInitial) -> Result<bool> {
+        if state.partial.holes.is_empty() || state.partial.holes.iter().any(|h| !is_leaf(h)) {
+            return Ok(false);
+        }
+        self.stats.smt_attempts += 1;
+        let holes = state
+            .partial
+            .holes
+            .iter()
+            .map(|h| h.hole.clone())
+            .collect::<Vec<_>>();
+        let rows = match literal_models::solve_literals(
+            state.context_for(self.ctx, 0),
+            &holes,
+            5,
+            self.fresh,
+            self.registry,
+            remaining_ms(self.deadline())?,
+        ) {
+            Ok(rows) => rows,
+            Err(e) if e.contains("resource limit") || e.contains("ResourceLimit") => {
+                return Err(WalkError::ResourceLimit);
+            }
+            Err(_) => vec![],
+        };
+        for row in rows {
+            if self.budget_ended()? {
+                return Ok(false);
+            }
+            let next = Partial {
+                term: substitute_holes_map(&state.partial.term, &row.into_iter().collect())?,
+                holes: vec![],
+                ..state.partial.clone()
+            };
+            // Source _try_complete owns QTT and typed dedup for every
+            // model row, including a rejected model. Do not prefilter.
+            if self.assess(&next)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    fn expand(
+        &mut self,
+        state: &WalkInitial,
+        index: usize,
+        shuffle: bool,
+    ) -> Result<VecDeque<WalkInitial>> {
+        let deadline = self.deadline();
+        let hole = &state.partial.holes[index];
+        let mut step = WalkStep {
+            engine: self.engine,
+            ctx: state.context_for(self.ctx, index),
+            root_ctx: self.ctx,
+            child_scope: None,
+            policy: self.policy,
+            fresh: self.fresh,
+            registry: self.registry,
+            check: self.check,
+            options: WalkOptions {
+                max_depth: usize::MAX,
+                eager: true,
+                both: self.options.both,
+                timeout_ms: remaining_ms(deadline)?,
+            },
+            deadline,
+        };
+        let mut choices = step.all(&state.partial, hole)?;
+        let mut guided = self.options.recursive_guidance;
+        if state.partial.depth == 0 && !guided {
+            for choice in &choices {
+                if bound_eliminator(
+                    term_at(&choice.selection.partial.term, &hole.path)?,
+                    &hole.hole.expected,
+                ) {
+                    guided = true;
+                    break;
+                }
+            }
+        }
+        if guided {
+            let mut lanes: [Vec<ScopedSelection>; 5] = std::array::from_fn(|_| vec![]);
+            for choice in choices {
+                let placed = term_at(&choice.selection.partial.term, &hole.path)?;
+                let lane =
+                    if state.partial.depth == 0 && bound_eliminator(placed, &hole.hole.expected) {
+                        0
+                    } else if is_eliminator(placed) {
+                        4
+                    } else if get_holes(placed)
+                        .map_err(|_| WalkError::ResourceLimit)?
+                        .is_empty()
+                    {
+                        if is_constructor(placed, self.registry) {
+                            1
+                        } else {
+                            2
+                        }
+                    } else {
+                        3
+                    };
+                lanes[lane].push(choice);
+            }
+            // Source iteration is incremented before the first full pass;
+            // guided, fold and value lanes retain source order.
+            if shuffle {
+                step.engine.random.shuffle(&mut lanes[3])?;
+                step.engine.random.shuffle(&mut lanes[4])?;
+            }
+            choices = lanes.into_iter().flatten().collect();
+        } else if shuffle {
+            step.engine.random.shuffle(&mut choices)?;
+        }
+        Ok(choices
+            .into_iter()
+            .map(|choice| {
+                let mut next = state.snapshot();
+                next.accept_scoped(
+                    index,
+                    choice.selection.partial,
+                    choice.child_scope,
+                    self.ctx,
+                );
+                next
+            })
+            .collect())
+    }
+
+    fn pass(&mut self, initial: &WalkInitial) -> Result<SearchEnd> {
+        self.stats.iterations += 1;
+        let mut next_ticket = 1usize;
+        let mut ticket = || -> Result<usize> {
+            // Hard resource guard, not a source search/solution bound.
+            if next_ticket >= 100_000 {
+                return Err(WalkError::ResourceLimit);
+            }
+            let id = next_ticket;
+            next_ticket += 1;
+            Ok(id)
+        };
+        let mut worklist =
+            VecDeque::from([(0, FairWork::Partial(Rc::new(initial.snapshot())), true)]);
+        let mut constructors = BinaryHeap::<GuidedTicket>::new();
+        let mut suspended = VecDeque::<(usize, PendingChildren)>::new();
+        let mut visited = HashSet::new();
+        let mut guided_turn = false;
+        while !worklist.is_empty() || !constructors.is_empty() || !suspended.is_empty() {
+            if self.budget_ended()? {
+                return Ok(SearchEnd::Budget);
+            }
+            if worklist.is_empty() && constructors.is_empty() {
+                let (t, pending) = suspended.pop_front().expect("pending sibling");
+                worklist.push_back((t, FairWork::Pending(pending), false));
+                continue;
+            }
+            let (id, work, constructive) =
+                if !constructors.is_empty() && (guided_turn || worklist.is_empty()) {
+                    let next = constructors.pop().expect("guided ticket");
+                    self.stats.guided_pops += 1;
+                    (next.ticket, FairWork::Partial(next.state), true)
+                } else {
+                    worklist.pop_front().expect("ordinary ticket")
+                };
+            guided_turn = !guided_turn;
+            self.stats.pops += 1;
+            if !visited.insert(id) {
+                self.stats.duplicate_tickets += 1;
+                continue;
+            }
+            let (state, index, mut children) = match work {
+                FairWork::Pending(p) => (p.state, p.index, p.children),
+                FairWork::Partial(state) => {
+                    if state.partial.holes.is_empty() {
+                        if self.assess(&state.partial)? {
+                            return Ok(SearchEnd::Exhausted);
+                        }
+                        continue;
+                    }
+                    if self.assess_models(&state)? {
+                        return Ok(SearchEnd::Exhausted);
+                    }
+                    if self.budget_ended()? {
+                        return Ok(SearchEnd::Budget);
+                    }
+                    let index = full_selected_hole(&state.partial);
+                    let children = self.expand(&state, index, true)?;
+                    (state, index, children)
+                }
+            };
+            let hole = &state.partial.holes[index];
+            let mut saw_value = false;
+            while let Some(child) = children.pop_front() {
+                if self.budget_ended()? {
+                    return Ok(SearchEnd::Budget);
+                }
+                if child.partial.holes.is_empty() {
+                    saw_value = true;
+                    if self.assess(&child.partial)? {
+                        return Ok(SearchEnd::Exhausted);
+                    }
+                    continue;
+                }
+                if self.assess_models(&child)? {
+                    return Ok(SearchEnd::Exhausted);
+                }
+                let placed = term_at(&child.partial.term, &hole.path)?;
+                let opens = !get_holes(placed)
+                    .map_err(|_| WalkError::ResourceLimit)?
+                    .is_empty();
+                let guide = state.partial.depth == 0
+                    && has_refinement(&hole.hole.expected)
+                    && bound_eliminator(placed, &hole.hole.expected);
+                if self.options.recursive_guidance
+                    && !guide
+                    && state.partial.depth > 0
+                    && saw_value
+                    && opens
+                {
+                    children.push_front(child);
+                    suspended.push_back((
+                        ticket()?,
+                        PendingChildren {
+                            state: state.clone(),
+                            index,
+                            children,
+                        },
+                    ));
+                    self.stats.suspended += 1;
+                    break;
+                }
+                if !opens {
+                    saw_value = true;
+                }
+                let follows = constructive && (is_constructor(placed, self.registry) || guide);
+                if guide {
+                    suspended.push_back((
+                        ticket()?,
+                        PendingChildren {
+                            state: state.clone(),
+                            index,
+                            children: std::mem::take(&mut children),
+                        },
+                    ));
+                    self.stats.suspended += 1;
+                }
+                let id = ticket()?;
+                let child = Rc::new(child);
+                worklist.push_back((id, FairWork::Partial(child.clone()), follows));
+                if follows {
+                    constructors.push(GuidedTicket {
+                        depth: child.partial.depth,
+                        ticket: id,
+                        state: child,
+                    });
+                }
+                if guide {
+                    break;
+                }
+            }
+        }
+        Ok(SearchEnd::Exhausted)
+    }
+
+    fn select_lazy(
+        &mut self,
+        state: &WalkInitial,
+        index: usize,
+        rng: &mut PythonRandom,
+    ) -> Result<Option<WalkInitial>> {
+        let deadline = self.deadline();
+        let hole = &state.partial.holes[index];
+        // Source _walk_expansions consumes the local walk RNG, not the
+        // synthesizer's separate expansion-order random state.
+        std::mem::swap(&mut self.engine.random, rng);
+        let result = (|| -> Result<_> {
+            let mut step = WalkStep {
+                engine: self.engine,
+                ctx: state.context_for(self.ctx, index),
+                root_ctx: self.ctx,
+                child_scope: None,
+                policy: self.policy,
+                fresh: self.fresh,
+                registry: self.registry,
+                check: self.check,
+                options: WalkOptions {
+                    max_depth: usize::MAX,
+                    eager: true,
+                    both: self.options.both,
+                    timeout_ms: remaining_ms(deadline)?,
+                },
+                deadline,
+            };
+            let selected = step.first(&state.partial, hole)?;
+            Ok(selected.map(|choice| {
+                let mut next = state.snapshot();
+                next.accept_scoped(index, choice.partial, step.child_scope, self.ctx);
+                next
+            }))
+        })();
+        std::mem::swap(&mut self.engine.random, rng);
+        result
+    }
+
+    fn random_pass(
+        &mut self,
+        initial: &WalkInitial,
+        rng: &mut PythonRandom,
+        lazy: bool,
+    ) -> Result<bool> {
+        while !self.budget_ended()? {
+            self.stats.random_attempts += 1;
+            if self.stats.random_attempts > 100_000 {
+                return Err(WalkError::ResourceLimit);
+            }
+            let mut partial = initial.snapshot();
+            let mut steps = 0usize;
+            while !partial.partial.holes.is_empty() {
+                if self.budget_ended()? {
+                    break;
+                }
+                if self.assess_models(&partial)? {
+                    return Ok(true);
+                }
+                let structural = partial
+                    .partial
+                    .holes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, h)| (!is_leaf(h)).then_some(i))
+                    .collect::<Vec<_>>();
+                let choices = if structural.is_empty() {
+                    (0..partial.partial.holes.len()).collect::<Vec<_>>()
+                } else {
+                    structural
+                };
+                let index = choices[rng.randbelow(
+                    u32::try_from(choices.len()).map_err(|_| WalkError::ResourceLimit)?,
+                )?];
+                if lazy {
+                    let selected = self.select_lazy(&partial, index, rng)?;
+                    let Some(selected) = selected else {
+                        break;
+                    };
+                    if !self.budget_ended()?
+                        && (self.assess(&selected.partial)? || self.assess_models(&selected)?)
+                    {
+                        return Ok(true);
+                    }
+                    if selected.partial.holes.is_empty()
+                        || (steps > 0 && rng.random() < 1.0 / (steps as f64 + 2.0))
+                    {
+                        break;
+                    }
+                    partial = selected;
+                    steps += 1;
+                    continue;
+                }
+                // The full random backend never increments _iteration;
+                // it enumerates all eager choices before choosing a walk.
+                let candidates = self.expand(&partial, index, false)?;
+                if candidates.is_empty() {
+                    break;
+                }
+                for candidate in &candidates {
+                    if self.budget_ended()? {
+                        break;
+                    }
+                    if self.assess(&candidate.partial)? || self.assess_models(candidate)? {
+                        return Ok(true);
+                    }
+                }
+                if steps > 0 && rng.random() < 1.0 / (steps as f64 + 2.0) {
+                    break;
+                }
+                let hole = &partial.partial.holes[index];
+                let mut constructors = vec![];
+                for (i, candidate) in candidates.iter().enumerate() {
+                    if is_constructor(term_at(&candidate.partial.term, &hole.path)?, self.registry)
+                    {
+                        constructors.push(i);
+                    }
+                }
+                let choices = if !constructors.is_empty() && rng.random() < 0.9 {
+                    constructors
+                } else {
+                    (0..candidates.len()).collect()
+                };
+                let selected = choices[rng.randbelow(
+                    u32::try_from(choices.len()).map_err(|_| WalkError::ResourceLimit)?,
+                )?];
+                partial = candidates
+                    .into_iter()
+                    .nth(selected)
+                    .expect("selected candidate");
+                steps += 1;
+            }
+            if partial.partial.holes.is_empty() && self.assess(&partial.partial)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Actual source full eager loop: restart an exhausted fair pass with
+/// original partial and retained typed assessments/RNG until source budget
+/// expires, or first validated no-objective candidate succeeds.
+#[allow(clippy::too_many_arguments)]
+pub fn full_eager_search<'a>(
+    engine: &'a mut LazyWalker,
+    ctx: &'a TypingContext,
+    initial: &WalkInitial,
+    policy: &'a SkipPolicy,
+    fresh: &'a mut FreshCounter,
+    registry: &'a ConstructorRegistry,
+    options: FullSearchOptions,
+    seed: &BigInt,
+    has_goals: bool,
+    minimize: Vec<bool>,
+    capacity: Option<usize>,
+    check: Option<&'a SketchCheck<'a>>,
+    validate: &'a mut Validator<'a>,
+    evaluate: &'a mut Fitness<'a>,
+) -> Result<FullSearchReport> {
+    let now = Instant::now();
+    let mut run = FullSearchRun {
+        engine,
+        ctx,
+        policy,
+        fresh,
+        registry,
+        check,
+        validate,
+        evaluate,
+        assessments: AssessmentState::new(has_goals, minimize, capacity, options.timeout_ms)?,
+        events: vec![],
+        stats: FairStats::default(),
+        options,
+        source_deadline: now
+            .checked_add(options.budget)
+            .ok_or(WalkError::ResourceLimit)?,
+        hard_deadline: now + Duration::from_millis(options.timeout_ms.into()),
+    };
+    let mut end = FullSearchEnd::Budget;
+    while !run.budget_ended()? {
+        if run.stats.iterations >= 100_000 {
+            return Err(WalkError::ResourceLimit);
+        }
+        match run.pass(initial) {
+            Ok(SearchEnd::Budget) => break,
+            Ok(_) => {}
+            Err(WalkError::Timeout) if run.budget_ended()? => break,
+            Err(error) => return Err(error),
+        }
+        if matches!(run.events.last(), Some(AssessmentOutcome::Accepted { .. })) {
+            end = FullSearchEnd::Accepted;
+            break;
+        }
+    }
+    let report = run.assessments.finish(run.events, seed)?;
+    Ok(FullSearchReport {
+        report,
+        end,
+        stats: run.stats,
+        random_witness: run.engine.random_witness(),
+        walk_random_witness: None,
+    })
+}
+
+/// Full source random walk (eager or lazy) has no input-search depth or
+/// attempt cutoff and keeps the separate CPython walk random stream.
+#[allow(clippy::too_many_arguments)]
+pub fn full_random_search<'a>(
+    engine: &'a mut LazyWalker,
+    ctx: &'a TypingContext,
+    initial: &WalkInitial,
+    policy: &'a SkipPolicy,
+    fresh: &'a mut FreshCounter,
+    registry: &'a ConstructorRegistry,
+    options: FullSearchOptions,
+    seed: &BigInt,
+    lazy: bool,
+    has_goals: bool,
+    minimize: Vec<bool>,
+    capacity: Option<usize>,
+    check: Option<&'a SketchCheck<'a>>,
+    validate: &'a mut Validator<'a>,
+    evaluate: &'a mut Fitness<'a>,
+) -> Result<FullSearchReport> {
+    let now = Instant::now();
+    let mut run = FullSearchRun {
+        engine,
+        ctx,
+        policy,
+        fresh,
+        registry,
+        check,
+        validate,
+        evaluate,
+        assessments: AssessmentState::new(has_goals, minimize, capacity, options.timeout_ms)?,
+        events: vec![],
+        stats: FairStats::default(),
+        options,
+        source_deadline: now
+            .checked_add(options.budget)
+            .ok_or(WalkError::ResourceLimit)?,
+        hard_deadline: now + Duration::from_millis(options.timeout_ms.into()),
+    };
+    let mut rng = PythonRandom::new(seed)?;
+    let accepted = match run.random_pass(initial, &mut rng, lazy) {
+        Ok(accepted) => accepted,
+        Err(WalkError::Timeout) if run.budget_ended()? => false,
+        Err(error) => return Err(error),
+    };
+    let report = run.assessments.finish(run.events, seed)?;
+    Ok(FullSearchReport {
+        report,
+        end: if accepted {
+            FullSearchEnd::Accepted
+        } else {
+            FullSearchEnd::Budget
+        },
+        stats: run.stats,
+        random_witness: run.engine.random_witness(),
+        walk_random_witness: Some(rng.clone().random().to_bits()),
+    })
 }
 
 fn bound_eliminator(mut term: &Term, goal: &Type) -> bool {

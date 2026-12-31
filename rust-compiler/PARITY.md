@@ -3511,3 +3511,96 @@ claim the full product's typeclass-component expansion, constructor
 sharing, fitness or CLI scheduling. Actual source public one-step
 results and source PBT continuations are compared separately, with
 a separate actual linked-source validator corpus.
+
+### Completed synthesis assessments, static size and full search policy
+
+Source constructor sharing preserves registered pure constructor data
+trees only. Recognize actual registered head through application,
+type/refinement application and annotation wrappers. Traverse the
+application spine in argument order; before a nested constructor,
+bind an already applied non-atomic curried head, then bind the nested
+constructor in its source evaluation order. Insert unrestricted
+fresh `_data` lets in reverse binding order. Return the original
+immutable node when no bindings were needed. The source validation
+copy recursively shares values within their enclosing branch,
+abstraction and binding; it does not move evaluation across branches
+or replace the returned/runtime candidate merely to accelerate a
+proof. For TDSyn complete assessment, root constructor sharing is
+instead the source's actual offered candidate and its surrounding
+ownership gate is rechecked. Unsupported/resource-limited traversal
+is not a successful rewrite.
+
+The problem-local complete assessment cache uses the represented
+source typed key, not legacy source term equality. Preserve all
+semantic typed fields, including exact name identities, annotation
+types, bit-exact floating literals, bool/int distinction, refinement
+and type arguments, multiplicity, recursion metadata and complete
+constructor arities. Omit only locations. Bounded key construction
+can bypass caching; it does not reject the candidate. The cache
+snapshots immutable keys before constructor sharing, maintains the
+source LRU order, refreshes duplicates, caches definitive ownership
+failure/type rejection and scored assessments, but retries
+inconclusive query/evaluation and ordinary callback failures. A
+no-objective accepted result returns before remembering its key;
+a hard watchdog/resource failure remains explicit. This is not a
+claim that the source session-wide TypecheckingCache is fully
+migrated; that additional cache separates generation, timeout, context
+and unprepared complete program.
+
+The shared Pareto archive implements strict dominance for mixed
+minimize/maximize components, dimension mismatch, nonfinite score
+rejection, first representative of an equal score, ordered removal
+and append. A fresh seeded CPython RNG chooses a surviving archive
+member. The ordinary candidate driver checks the budget after an
+assessment (one pull even at zero budget), returns the first valid
+candidate if no objective components and otherwise preserves the
+ordered evaluated front. Full TDSyn uses its different complete
+assessment cache and wall-budget outer loop; zero source budget
+does not start a search. Expression size counts each expression
+occurrence, including type/refinement application and annotation
+wrappers, but not types, decreasing measures or mutual companion
+metadata. An unresolved explicit hole cannot be scored. The
+original per-definition hole paths locate only actual replacements
+in the completed program, not fixed surrounding syntax or other
+definitions. No user-code execution is needed for size fitness.
+
+Full TDSyn eager enumeration now uses the source alternating ordinary
+FIFO/deepest-constructor heap with shared ticket identity and visited
+set. Increment the iteration before each pass; preserve the five
+source guidance lanes and shuffle only the specified lanes.
+Select arrow holes first among structural holes, otherwise the last
+structural one, or first scalar if all scalar. Check actual complete
+and SMT-completed proposals directly via the complete assessment
+cache and continue incomplete branches even after a model was
+produced. Root refined bound eliminators suspend their siblings;
+recursive guidance also suspends a deeper incomplete sibling after
+a completed case arm. Resume the suspended queue only when the
+ordinary and constructor lanes are drained. Constructor path
+eligibility keeps the inherited constructive flag. No source
+candidate/depth cutoff is imposed; native ticket/work/deadline guards
+are explicit resource/timeout outcomes.
+
+Full random-mode search uses a distinct CPython local walk RNG,
+not the eager iteration-order RNG. It restarts from the same
+source initial sketch, preferentially selects structural holes,
+tries all actual joint leaf models before deeper exploration,
+and applies the source probabilistic restart rule. In eager mode
+assess each actual ordered child, then favor constructor choices
+with the source probability; in lazy mode consume a single demanded
+production with the local RNG and stop a failed completed walk rather
+than enumerate siblings there. Return the first validated no-goal
+candidate or seeded archive member at the source wall-budget
+boundary. Source and native hard deadlines remain distinct; no
+source-timing equality or native-resource-success claim.
+
+The actual compiled linked single ordinary-site seam now assesses
+supplied candidates and drives full eager enumeration and eager/lazy
+random with whole surrounding ownership, bounded-CNF, validation
+constructor sharing and native whole-program checking, plus static
+size or no declared objectives. Other objective classes remain an
+explicit unavailable seam here, not size approximations. Typeclass
+component expansion, lazy full enumerative production continuations,
+runtime/resource/multiobjective fitness and product backend/CLI/LSP
+scheduling remain separate stages. Source direct complete-assessment
+protocols, real full source search schedules and actual linked
+source validators are independently compared.

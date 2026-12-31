@@ -5745,3 +5745,107 @@ synthesis and public LSP/CLI.
   nonunique sequences retain their distinct model choices, not
   ordered model equality. All original corpus entries and unchanged
   solver bounds are retained. The draft stays nondefault and unmerged.
+
+## Checkpoint 78 — native complete assessment, static fitness and full TDSyn search
+
+- Port source constructor sharing and validation-only recursive
+  preparation. Only pure registry-recognized data trees share
+  intermediate constructor values; name an already applied
+  curried head before a nested constructor argument, preserve
+  exact evaluation order and original locations/metadata, use
+  fresh unrestricted lets and keep original Arc if unchanged.
+  Recursive validation copies keep sharing inside original
+  branches, abstractions and binding value/body scopes. Root
+  sharing in TDSyn complete assessment is the actual offered
+  candidate, as in the source; check the surrounding QTT gate
+  before and after the changed root.
+- Native complete assessment uses the typed immutable source
+  cache key, removing locations only and preserving annotation
+  types, exact identities, bit-exact float values, bool/int
+  distinction, refinements, multiplicities and recursion
+  metadata. Bounded key construction bypasses rather than
+  rejects a candidate. Problem-local bounded LRU refreshes
+  duplicate keys, caches definitive accepted scores and
+  rejected ownership/validation, retries inconclusive queries
+  or worker/evaluation failures, and captures key before
+  sharing. A first valid no-objective result returns without
+  remembering its key. Separate hard timeout/resource errors.
+  Not a claim of full source session-wide proof memoization.
+- Shared strict mixed-direction Pareto archive preserves order
+  and first duplicate score, rejects nonfinite scores, handles
+  dimension mismatch, and uses the actual seeded CPython RNG
+  to pick a member. Source ordinary `drive_candidates` assesses
+  the first pull even at zero budget, first valid with no
+  objectives, otherwise returns the archive selection. Static
+  size fitness counts expression occurrences including wrappers,
+  not types/metrics/metadata; captures actual original hole
+  paths in each owning definition and measures only replacements.
+  No user-code execution for static size.
+- Full source eager TDSyn enumeration now has the actual FIFO/
+  deepest-constructor lane, visited ticket, alternating guided
+  turns, suspended root refined eliminator siblings and recursive
+  deeper case-arm guidance. Each restart increments source
+  iteration and uses the five-lane ordering with correct
+  eligible-lane shuffles. Structural hole selection gives
+  arrows priority and otherwise last structural hole. Assess
+  initial/child actual joint leaf models without suppressing the
+  remaining productions or incomplete continuations. The
+  separate full random eager/lazy loop uses source local
+  CPython walk RNG and probabilistic restart, structural holes
+  before scalar selection, eager assess-all before constructor-
+  biased choice, and lazy one demanded actual production with
+  failed complete walk restart. Neither full backend aliases
+  bounded TDSyn PBT streams. Source wall-budget termination is
+  distinct from explicit native hard cancellation/resource
+  errors; full TDSyn zero budget starts no search.
+- Actual compiled and linked single ordinary-site assessment
+  and full eager enumeration/eager or lazy random search use
+  enclosing QTT, bounded CNF, validation-only constructor
+  sharing, actual whole-program verification and static size or
+  no declared objectives. Return real candidate and archive
+  outcomes, not a scalar SMT prerequisite. Other objective
+  classes are explicit unavailable at this seam; runtime/energy/
+  CPU/property objective evaluation, typeclass component
+  expansion, lazy full enumerative production continuations,
+  product driver/CLI/LSP and other backend scheduling remain
+  separate stages.
+- PATH-absent dedicated source assessment/search smoke:
+  **148 new actual source requests, zero mismatches**. 29
+  sharing, three typed-key class comparisons, 28 Pareto, two
+  size, 20 assessment cache/ownership/uncertainty, 12 ordinary
+  driver, 25 full eager source search, six full random eager,
+  six full random lazy, four actual compiled source explicit
+  assessments and 13 actual linked full source search requests.
+  49 accepted search outcomes and one zero source-budget
+  stop; native guided pops eight, suspended continuations 22,
+  random attempts 1,016. Compare actual ordered source complete
+  assessments, invalid/duplicate/incomplete outcomes, selected
+  terms, Pareto fronts, source guided heap-pops and both RNG
+  witnesses where applicable. Direct linked tests cover ordinary
+  refinement, linear ownership and ADT search. Earlier 551-case
+  PATH-absent search smoke passes unchanged. The new dedicated
+  smoke is included in the draft Rust CI workflow and full
+  aggregate.
+- **310 required-LLVM Rust tests** pass (five additional direct
+  tests: semantic typed identity, source curried constructor
+  evaluation order, mixed Pareto duplicate behavior, original
+  size path, conclusive versus inconclusive cache). All-target/
+  all-feature build, strict Clippy/fmt pass. 195 focused frozen
+  Python tests pass (constructor validation, typecheck cache,
+  TDSyn complete dedup, minimize-size, Pareto UI, TDSyn direction
+  and expansion). No Python production or dependency changes.
+- Final exact aggregate: **68,850 actual source differential
+  requests, zero mismatches** (68,702 + 148). Two existing
+  nonunique SMT sequences (17 native / 12 source distinct
+  terms) independently source-type/runtime validated; not an
+  assertion of ordered model identity. Independent PATH-absent
+  native LLVM NDArray CPU: 588 actual machine comparisons,
+  zero mismatches, LLVM 19.1.7. Installed LLVM CLI in both
+  reference and native modes: each 65 exact results, one
+  contract, three unsupported, three resource and three library
+  guards, zero mismatches; source generator check passes.
+  Prior checkpoint 77 hosted Docs passed; Rust differential
+  still running when checked; Python application retained the
+  32 known upstream dependency failures (31 cvc5 API, one
+  scikit-learn removed class) and optional RL MCTS failure.
+  No claim of full application parity or cutover readiness.

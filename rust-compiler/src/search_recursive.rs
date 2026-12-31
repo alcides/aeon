@@ -709,6 +709,9 @@ pub fn recursive_context(
 
 /// Source TDSyn prepare_context only opens recursion when the actual owner
 /// has decreasing_by. Ordinary nonmetric sites are kept unchanged.
+pub(crate) fn has_recursive_metric(program: &Term, function: &Name) -> bool {
+    owner(program, function).is_some_and(|owner| matches!(&*owner.node, TermNode::Rec { decreasing_by,.. } if !decreasing_by.is_empty()))
+}
 pub fn prepare_context(
     ctx: &TypingContext,
     program: &Term,
@@ -717,9 +720,7 @@ pub fn prepare_context(
     registry: &ConstructorRegistry,
 ) -> Result<(TypingContext, SkipPolicy)> {
     let mut policy = policy.clone();
-    if let Some(owner) = owner(program, &policy.target)
-        && matches!(&*owner.node,TermNode::Rec{decreasing_by,..}if !decreasing_by.is_empty())
-    {
+    if has_recursive_metric(program, &policy.target) {
         policy.recursion = true;
         Ok((
             recursive_context(ctx, program, &policy.target, fresh, registry)?,
