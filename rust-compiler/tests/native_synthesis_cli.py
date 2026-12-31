@@ -70,6 +70,15 @@ def verify(binary):
                 assert "#   [4.0]  3" in proc.stdout, proc.stdout
             if source and name == "tdsyn-example-nonzero":
                 assert "#   [1.0]  3" in proc.stdout, proc.stdout
+            if source and name in ("tdsyn-partial-many", "fifo-partial-many"):
+                # The source proceeds to a later independent owner even
+                # though the first owner retains its second open hole.
+                assert "# Synthesizing ?first" in proc.stdout and "# Synthesizing ?third" in proc.stdout
+                assert "# Synthesizing ?second" not in proc.stdout
+            if source and name == "fifo-failed-site":
+                assert "# Synthesizing ?first" in proc.stdout and "# Synthesizing ?second" in proc.stdout
+            if source and name in ("tdsyn-singleton-mutual", "fifo-singleton-mutual"):
+                assert proc.stdout.index("# Synthesizing ?second") < proc.stdout.index("# Synthesizing ?first")
             return proc.returncode, without_progress(proc.stdout) if source else proc.stdout, proc.stderr
 
         scalar = "def answer:{v:Int | v=3}:=?answer;"
@@ -259,6 +268,113 @@ def verify(binary):
                 ),
             ]
         )
+        independent = "def f:{v:Int|v=3}:=?first; def g:{v:Bool|v=true}:=?second;"
+        same = "def f:{v:Int|v=3}:=?same; def g:{v:Bool|v=true}:=?same;"
+        partial = "def f(x:{v:Int|v=1}):Int:=let a:= (?first:{v:Int|v=1}) in (a+(?second:{v:Int|v=2}));"
+        partial_many = partial + " def g:{v:Bool|v=true}:=?third;"
+        failed_site = "def f:{v:Int|v=3 && v=4}:=?first; def g:{v:Bool|v=true}:=?second;"
+        multi_goal = "def f:{v:Int|v=3}:=?first; @minimize_size def g:{v:Bool|v=true}:=?second;"
+        multi_prop = independent + " @property(4) def p(x:Int):Bool:=f = x;"
+        multi_require = "def f:{v:Int|v=3}:=?first; @require(f=3) def g:{v:Bool|v=true}:=?second;"
+        multi_cnf = "@bounded_cnf(1) def f:Bool:=?first; def g:Bool:=?second;"
+        multi_typeclass = typeclass + " def g [Convert a b] (x:a):b:=?second;"
+        singleton_mutual = (
+            "mutual\n"
+            "  def f(n:{v:Int|v>=0}):{v:Int|v=3} decreasing_by [n] := ?first;\n"
+            "  def fixed(n:{v:Int|v>=0}):{v:Int|v=1} decreasing_by [n] := 1;\n"
+            "end\ndef g:{v:Bool|v=true}:=?second;"
+        )
+        mutual = (
+            "mutual\n"
+            "  def f(n:{v:Int|v>=0}):{v:Int|v=3} decreasing_by [n] := ?first;\n"
+            "  def g(n:{v:Int|v>=0}):{v:Int|v=2} decreasing_by [n] := ?second;\n"
+            "end"
+        )
+        objective_error = (
+            "Unsupported synthesis goal: This backend cannot evaluate objectives or properties over multiple open holes"
+        )
+        cnf_error = "Unsupported synthesis goal: multiple @bounded_cnf holes require a joint synthesizer"
+        # Actual source entrypoint, no reconstruction of selectors/callbacks:
+        # independent owners all use the original program, and only the
+        # first hole of each owner is synthesized. Source prints no completed
+        # program while even one original hole remains.
+        exact.extend(
+            [
+                ("tdsyn-independent", independent, (), 0, "?second: true"),
+                ("tdsyn-independent-main", joint, ("--budget", "10"), 0, "?two: true"),
+                ("tdsyn-independent-no-main", independent, ("-n", "--budget", "10"), 0, "?second: true"),
+                (
+                    "tdsyn-independent-lazy",
+                    independent,
+                    ("-s", "tdsyn", "--tdsyn-expansion", "lazy", "--budget", "10"),
+                    0,
+                    "?second: true",
+                ),
+                ("tdsyn-independent-random", independent, ("-s", "tdsyn_random", "--budget", "10"), 0, "?second: true"),
+                (
+                    "tdsyn-independent-random-lazy",
+                    independent,
+                    ("-s", "tdsyn_random", "--tdsyn-expansion", "lazy", "--budget", "10"),
+                    0,
+                    "?second: true",
+                ),
+                (
+                    "tdsyn-independent-backward",
+                    independent,
+                    ("-s", "tdsyn_backward", "--tdsyn-expansion", "lazy", "--budget", "10"),
+                    0,
+                    "?second: true",
+                ),
+                ("fifo-independent", joint, ("-s", "enumerative", "--budget", "10"), 0, "?two: true"),
+                ("fifo-independent-zero", independent, ("-s", "enumerative", "--budget", "0"), 0, "?second: true"),
+                (
+                    "tdsyn-independent-zero",
+                    independent,
+                    ("--budget", "0"),
+                    2,
+                    "TDSynSynthesizer: no valid candidate found within budget",
+                ),
+                ("tdsyn-same-spelling", same, ("--budget", "10"), 0, "?same: true"),
+                (
+                    "fifo-same-spelling-json",
+                    same,
+                    ("-s", "enumerative", "--budget", "10", "--synthesis-format=json"),
+                    0,
+                    '"?same": "true"',
+                ),
+                ("tdsyn-partial", partial, ("--budget", "10"), 2, "unfilled holes: second"),
+                ("fifo-partial", partial, ("-s", "enumerative", "--budget", "10"), 2, "unfilled holes: second"),
+                ("tdsyn-partial-many", partial_many, ("--budget", "10"), 2, "unfilled holes: second"),
+                (
+                    "fifo-partial-many",
+                    partial_many,
+                    ("-s", "enumerative", "--budget", "10"),
+                    2,
+                    "unfilled holes: second",
+                ),
+                ("fifo-failed-site", failed_site, ("-s", "enumerative", "--budget", "0"), 2, "unfilled holes: first"),
+                ("tdsyn-multi-goal", multi_goal, ("--budget", "10"), 2, objective_error),
+                ("fifo-multi-goal", multi_goal, ("-s", "enumerative", "--budget", "10"), 2, objective_error),
+                ("tdsyn-multi-require", multi_require, ("--budget", "10"), 2, objective_error),
+                ("fifo-multi-require", multi_require, ("-s", "enumerative", "--budget", "10"), 2, objective_error),
+                ("tdsyn-multi-property", multi_prop, ("--budget", "10"), 2, objective_error),
+                ("fifo-multi-property", multi_prop, ("-s", "enumerative", "--budget", "10"), 2, objective_error),
+                ("tdsyn-multi-cnf", multi_cnf, ("--budget", "10"), 2, cnf_error),
+                ("fifo-multi-cnf", multi_cnf, ("-s", "enumerative", "--budget", "10"), 2, cnf_error),
+                ("tdsyn-multi-typeclass", multi_typeclass, ("--budget", "10"), 0, "?second:"),
+                ("fifo-multi-typeclass", multi_typeclass, ("-s", "enumerative", "--budget", "10"), 0, "?second:"),
+                (
+                    "tdsyn-multi-linear",
+                    "def f(1 x:Int):Int:=?first; def g(1 y:Int):Int:=?second;",
+                    ("--budget", "10"),
+                    0,
+                    "?second: f y",
+                ),
+                ("tdsyn-singleton-mutual", singleton_mutual, ("--budget", "10", "--seed", "7"), 0, "?first: 3"),
+                ("fifo-singleton-mutual", singleton_mutual, ("-s", "enumerative", "--budget", "10"), 0, "?first: 3"),
+            ]
+        )
+
         for name, program, flags, status, evidence in exact:
             native = run(name, program, flags)
             source = run(name, program, flags, source=True)
@@ -281,10 +397,18 @@ def verify(binary):
         counts["exact"] += 1
         print("synthesis exact: tdsyn-factory-seed", flush=True)
 
+        multi_seed = "inductive Choice | a : Choice | b : Choice | c : Choice\ndef f:Choice:=?first; def g:Choice:=?second; def h:Choice:=?third;"
+        native = run("tdsyn-shared-factory-seed", multi_seed, seed_flags, env_seed="4")
+        source = run("tdsyn-shared-factory-seed", multi_seed, seed_flags, source=True, env_seed="4")
+        assert native == source and native[0] == 0, (native, source)
+        assert "?first: Choice_b" in native[1] and "?second: f" in native[1] and "?third: Choice_a" in native[1], native
+        counts["exact"] += 1
+        print("synthesis exact: tdsyn-shared-factory-seed", flush=True)
+
         # These are specifically documented incomplete native entrypoints,
         # not claims that the Python source has the same limitation.
         guards = [
-            ("multi-tdsyn", joint, ("--budget", "1"), "multi-site TDSyn requires native per-hole scheduling"),
+            ("mutual-tdsyn", mutual, ("--budget", "1"), "mutual TDSyn/FIFO groups require native co-synthesis"),
             ("bad-expansion", scalar, ("--tdsyn-expansion", "other"), "Invalid TDSyn expansion"),
             ("unsupported-backend", scalar, ("-s", "smt"), "Unsupported native synthesizer: smt"),
             (
@@ -293,7 +417,7 @@ def verify(binary):
                 ("-s", "random_search", "--runtime-verification"),
                 "Native synthesis with runtime refinement contracts is not implemented",
             ),
-            ("multi-fifo", joint, ("-s", "enumerative"), "multi-site ordinary enumeration"),
+            ("mutual-fifo", mutual, ("-s", "enumerative"), "mutual TDSyn/FIFO groups require native co-synthesis"),
             ("bad-budget", scalar, ("-s", "random_search", "--budget", "x"), "Invalid synthesis budget"),
             ("bad-format", scalar, ("-s", "random_search", "--synthesis-format", "x"), "Invalid synthesis format"),
             (

@@ -151,6 +151,7 @@ pub(crate) struct JointAssessment<'registry> {
     timeout_ms: u32,
     remaining_budget: Option<Duration>,
     kind: DriverKind,
+    independent_siblings: Option<Vec<Name>>,
 }
 impl<'registry> JointAssessment<'registry> {
     #[allow(clippy::too_many_arguments)]
@@ -288,7 +289,35 @@ impl<'registry> JointAssessment<'registry> {
             timeout_ms,
             remaining_budget,
             kind,
+            independent_siblings: None,
         })
+    }
+
+    /// The non-joint source validator sees other original holes. Only
+    /// objective-free independent FIFO is allowed to check such a sketch;
+    /// the joint and normal single-site drivers still demand completeness.
+    pub(crate) fn with_independent_siblings(mut self) -> Result<Self> {
+        if self.kind != DriverKind::SingleEnumerative
+            || !self.goals.is_empty()
+            || self
+                .metadata
+                .functions
+                .iter()
+                .any(|(_, m)| m.bounded_cnf.is_some() || m.property.is_some())
+        {
+            return Err("unsupported independent FIFO objective or guard"
+                .to_string()
+                .into());
+        }
+        let name = &self.sites[0].0.name;
+        self.independent_siblings = Some(
+            crate::theorem_completion::get_holes(&self.program)
+                .map_err(|_| WalkError::ResourceLimit)?
+                .into_iter()
+                .filter(|h| h != name)
+                .collect(),
+        );
+        Ok(self)
     }
 
     fn expand(&self, candidate: &[Term]) -> Result<Option<Product>> {
@@ -315,10 +344,14 @@ impl<'registry> JointAssessment<'registry> {
                 &HashMap::from([(spec.name.clone(), term)]),
             )?;
         }
-        if !crate::theorem_completion::get_holes(&completed)
-            .map_err(|_| WalkError::ResourceLimit)?
-            .is_empty()
-        {
+        let remaining = crate::theorem_completion::get_holes(&completed)
+            .map_err(|_| WalkError::ResourceLimit)?;
+        // Exactly the original unrelated holes may remain; introducing a
+        // new hole, or dropping another one, is not a completed site.
+        if match &self.independent_siblings {
+            Some(siblings) => remaining != *siblings,
+            None => !remaining.is_empty(),
+        } {
             return Ok(None);
         }
         Ok(Some(completed))

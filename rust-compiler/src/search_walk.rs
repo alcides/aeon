@@ -427,6 +427,12 @@ impl LazyWalker {
         })
     }
 
+    /// Each source TDSyn synthesis clears its problem-local library cache,
+    /// but the synthesizer's expansion RNG persists across independent sites.
+    pub(crate) fn reset_problem_cache(&mut self) {
+        self.cache = LibraryCache::default();
+    }
+
     /// One actual source lazy expansion for a focal context. Its trace
     /// is not a resumable state when a lexical context changes; use
     /// sample for a walk which carries those scopes. Not a proof.

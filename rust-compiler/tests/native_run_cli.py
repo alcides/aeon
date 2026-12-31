@@ -298,10 +298,10 @@ def verify(binary, native_only=False):
 
         guards = [
             (
-                "multiple-open-holes",
-                "def f:Int:=?first; def g:Int:=?second; def main(u:Int):Unit:=print f;",
+                "mutual-open-holes",
+                "mutual\n def f(n:{v:Int|v>=0}):{v:Int|v=3} decreasing_by [n]:=?first;\n def g(n:{v:Int|v>=0}):{v:Int|v=2} decreasing_by [n]:=?second;\nend",
                 (),
-                "multi-site TDSyn requires native per-hole scheduling",
+                "mutual TDSyn/FIFO groups require native co-synthesis",
                 "",
                 ("--check",),
                 (0, "", ""),

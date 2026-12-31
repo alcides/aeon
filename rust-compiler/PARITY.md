@@ -3982,3 +3982,61 @@ explicit tactics, constraint/cluster-specific backends, runtime
 contract synthesis, deterministic Python opcode budgets, additional
 backends and complete public API/LSP remain separate. No Python
 fallback, default product switch, or release is implied.
+
+## Public independent per-owner scheduling
+
+For non-joint ordinary enumeration and TDSyn, the source
+synthesize_holes obtains the real refined judgments for the original
+whole linked program once. Search each independent owner's first
+listed hole with that original context and original sketch, not a
+partially substituted program from an earlier search. Preserve
+distinct bound Name identities even when display spellings coincide.
+The source groups open targets by mutual_group_id: ungrouped owners
+first, then groups with a single open member in group insertion order.
+Actual multi-open-member mutual co-synthesis remains a separate
+native unsupported path, not two independent searches. An ambiguous
+identical hole identity shared across owners also remains guarded.
+
+A selected site is complete even when other original holes remain
+in the checked sketch; this is not a proof of the complete synthesis
+result. For objective-free independent FIFO, the candidate validator
+must see exactly the original unrelated hole inventory. All other
+ordinary/joint routes retain their complete-program requirement.
+Actual QTT/type/refinement/CNF checks still apply to the sketch,
+including per-site alias expansion. No runtime fitness may execute
+an unresolved independent sibling. Source rejects independent
+multiple-hole objective/property evaluation and multiple bounded-CNF
+holes without a joint backend; preserve those source errors and exit
+2. RandomSearch multi-hole continues to use the joint product driver.
+
+Use one persistent TDSyn expansion RNG across independent owners,
+clearing only problem-local library and completion/type caches.
+Per-walk seed and per-site search budget remain source-shaped; do not
+reseed the persistent expansion RNG per function. FIFO uses its
+normal per-site iterator; no source wall-budget/resource guard is
+waived. Collect optional site results in source order; a no-result
+ordinary FIFO site does not end the entire independent schedule.
+A TDSyn no-valid-candidate exhaustion still raises its source error.
+Only after all independent sites have been tried substitute the
+non-None mapping into the original linked core. If any genuine hole
+remains, report the exact residual source identities and exit 2
+without printing a complete synthesis result. Independently validate
+the complete raw expanded linked core before displaying it; never run
+it or pretend a sketch's proof is a final completed proof.
+
+Compare actual installed source process outputs rather than manually
+replaying the entrypoint. Include distinct owners, duplicate textual
+spellings and JSON display, partial per-owner multiple holes, later
+successful owners following a failed FIFO site, synthetic and user
+main, no-main, real typeclasses/linear bindings, zero budget, a singleton
+mutual group's delayed visit, source rejected objectives/properties/CNF,
+and the persistent expansion RNG's actual three-site ADT result with
+AEON_SEED distinct from --seed. A source counterfactual resetting the
+factory synthesizer per owner (still using the original once-computed
+judgments) produces Choice_b / Choice_c / Choice_c instead of the
+actual public Choice_b / f / Choice_a; the public process fixture
+therefore distinguishes a reset from genuinely shared RNG state.
+Exact source output, exit and stderr
+are compared apart from terminal time-dependent progress rows. True
+mutual groups, other backends, explicit tactics and full API/LSP
+remain incomplete; no default-product switch or Python fallback.

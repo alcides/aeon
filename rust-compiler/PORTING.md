@@ -6755,3 +6755,134 @@ synthesis and public LSP/CLI.
   unsupported objective constraints on independent open sites.
   Then remaining backends/tactics, PBE/deterministic budgets, public
   API, LSP versioned apply-or-discard, and GPU. No merge or cutover.
+
+## Checkpoint 91: public independent multi-hole scheduling
+
+- Native public non-joint TDSyn and FIFO now implement the independent
+  per-function route of actual source synthesize_holes. Compute one
+  real refined hole-judgment inventory for the original linked
+  program; search only each owner's first listed hole against that
+  original program and scope. No eager sequential filling of earlier
+  independent owners during search. Preserve actual target identity
+  separately from printed name, source target order, and the source
+  ungrouped-then-singleton-mutual-group ordering. Real multiple-open
+  member mutual groups remain explicitly unsupported; a truly
+  repeated hole identity across distinct owners is also guarded.
+- Refactored the linked TDSyn scheduler so one factory-seeded
+  LazyWalker persists across independent sites while clearing its
+  per-problem component cache; keep separate configured walk/Pareto
+  seed and per-site validation/cache/allowance. This is observable:
+  actual source factory seed 4, configured seed 7, three Choice holes
+  yields Choice_b / f / Choice_a; a source control constructing a new
+  factory TDSyn per owner with the same original judgment inventory
+  yields Choice_b / Choice_c / Choice_c. The installed actual public
+  source/native fixture tests the shared-RNG result, not the control.
+- The objective-free independent FIFO validator allows only the exact
+  original unrelated hole inventory to remain, preserving original
+  full-sketch QTT/type/refinement validation and alias expansion.
+  Ordinary full single/joint and product validators still require
+  complete programs. Native require/fitness is not evaluated over open
+  sibling sketches. Source multi-open independent objective/property
+  and multiple bounded-CNF rejection messages/exit 2 are ported.
+  Joint RandomSearch remains on its original dispatch.
+- The native independent driver returns a source-ordered optional
+  mapping (ordinary FIFO failure is None, and later owners still
+  search). TDSyn no-valid-candidate exhaustion still raises its
+  distinct source error. Apply non-None terms to the original linked
+  program only after the schedule is finished. Exact residual source
+  names, including binder IDs, appear in exit 2 if not all real holes
+  are filled; no partial display as complete, no executable/artifact
+  promotion. Preserve independent final raw linked QTT/type/CNF proof.
+- New actual installed-process corpus compares the original
+  AeonDriver/synthesize_holes against native for implicit TDSyn,
+  explicit random/backward and eager/lazy variants, FIFO including
+  zero budget, real/synthetic/no-main, same text distinct identities
+  and JSON overwrite order, typeclass aliases, linear contexts,
+  multi-owner partials, failed first FIFO followed by successful
+  second, singleton mutual-group ordering, objective/require/property
+  and bounded-CNF errors, and a discriminating shared RNG ADT case.
+  Source progress rows are omitted under the prior CLI comparison
+  contract; source fixture checks which owners are visited and their
+  order on partial/failure/singleton-mutual cases. Two native tests
+  on actual compiled source check mapping leaves original sketch
+  unchanged and retains later successful mapping after first None.
+  True multi-open-member mutual-group guards replace obsolete
+  "multi-hole independent unsupported" guards. No source production
+  or test edits. Remaining mutual/relational co-synthesis, other
+  backends/explicit tactics, PBE/deterministic opcode budgets, public
+  API, LSP and GPU still separate.
+- A first CLI test run compared the actual source and native output
+  for two linear sites successfully, but its additional fixture
+  assertion incorrectly expected the second body to be just y.
+  Actual source and native both choose f y, retaining the original
+  in-scope first function while consuming y once. Corrected that
+  test assertion from actual source evidence, kept exact stdout,
+  stderr and exit comparisons unchanged. No production rebuild or
+  modification to the regression probe was needed.
+- Locked all-target/all-feature build, strict Clippy/fmt, source
+  generated-table checks and required LLVM Rust tests **329 library
+  + 1 CLI** passed. Focused original Python **117 passed** (mutual,
+  joint, ordinary enumerative, typeclass, scope, specification tests).
+  Dedicated PATH-absent assessment/search smoke **577 requests,
+  zero mismatches** (86 first-valid and two budget results, 1,018
+  random attempts; 92 accepted, 120 scored, 225 invalid, 71 joint
+  invalid and 211 joint valid events). Final native normal CLI 49
+  exact, error class, five guards and two cache checks; both LLVM
+  source-comparing/native-only modes 65 exact results each plus
+  contract/unsupported/resource/library guards. Check mode 43
+  invocations (30 exact streams, 3 binder-only normalized and 3
+  assertion-message comparisons), runtime contracts 10 exact successes,
+  15 blame, 14 disabled, one unsupported, artifact test 46 native
+  invocations including 14 independent source comparisons; all pass
+  with final native binary checksums verified.
+- Final exact installed native synthesis CLI **77 source process
+  comparisons (31 new independent-site cases, 46 earlier ordinary
+  and single-site TDSyn) and eight native guards, zero
+  comparison-contract mismatches**. Test runs compared source
+  and native as installed processes outside checkout with Python
+  absent from native PATH; final fixture has the actual source
+  linear second body f y. Full CLI mapping, linked display,
+  stderr and exit code matched. Objective/require/property and
+  bounded-CNF rejections are genuine source errors (exit 2);
+  actual multi-member mutual remains a native guard (exit 16),
+  not source parity. Fixture-only formatting and expected literal
+  corrected without altering the production code or probe.
+- Independent exact final native LLVM NDArray smoke: **588 actual
+  checked-source machine comparisons, zero mismatches**, LLVM
+  19.1.7; probe checksum verified before/after. Prior checkpoint 89
+  hosted Rust migration and Docs completed successfully. Checkpoint
+  90 hosted Docs, all 16 example shards and synthesis-examples
+  succeeded. Optional RL MCTS failure again matches the known cvc5
+  1.5.0 constructor API break (42 passed); separate from this native
+  change. No Python production or dependency edits.
+- Previous checkpoint 90 hosted Python finished 28/30 successes,
+  including all 16 example shards and synthesis-examples. Actual
+  full-suite log: **33 failures, 7,549 passed / 303 skipped / 30
+  subtests**. Of these, 31 are the established cvc5 1.5.0 constructor
+  API issue, one is the established scikit-learn 1.10.0 removed
+  PassiveAggressiveClassifier, and the additional source AFTA
+  deterministic test hit its worker safety watchdog (not an
+  assertion of a wrong native result). Re-ran that unchanged
+  original test in the frozen local Python environment; **1 passed**
+  in 2.83 seconds. Thus 118 focused original cases pass across
+  suites/retry. Hosted checkpoint90 Rust workflow still in progress
+  at this check. No source production/test/dependency edits to
+  resolve these separate failures.
+- Final full aggregate finished at **13:09 UTC: 69,423 actual requests,
+  zero comparison-contract mismatches**. Two pre-existing nonunique
+  SMT model sequences independently validated (17 native / 12 source
+  terms). Exact final probe checksum verified before/after. The 77
+  installed synthesis CLI comparisons are separate from this
+  denominator. All staged changes are Rust plus native parity
+  fixtures, documentation and CI label only.
+- Next: actual source objective-free mutual-group co-synthesis. Port
+  the three-round member schedule, temporary typed-carrier stubs,
+  current sibling substitutions into the original program, common
+  refined judgments and persistent backend RNG, per-member budget
+  and genuine joint acceptance. Preserve source distinctions between
+  unsuccessful member, returned None and real solution; never
+  display a temporary stub as a solution. Then source relational
+  example/property acceptance, trace-based obligation refinement,
+  other backends/explicit tactics, PBE/deterministic budgets, public
+  API, LSP versioned apply-or-discard, and GPU. No release, merge
+  or cutover.

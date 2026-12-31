@@ -19,7 +19,7 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "Usage: aeon-native [--check] [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Concrete verified programs run natively; scalar LLVM CPU is available with LLVM 19.1 on Linux x86_64; other LLVM/GPU execution and additional synthesis backends are still incomplete.\n-s, --synthesizer random_search|enumerative|tdsyn_enumerative|tdsyn|tdsyn_random|tdsyn_backward selects native synthesis (TDSyn single-site only).\n--tdsyn-expansion eager|lazy (default eager).\n--budget SECONDS (default 60), --seed INTEGER (default 0), --synthesis-format default|json.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\n--runtime-verification enables native runtime refinement contracts.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
+const HELP: &str = "Usage: aeon-native [--check] [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Concrete verified programs run natively; scalar LLVM CPU is available with LLVM 19.1 on Linux x86_64; other LLVM/GPU execution and additional synthesis backends are still incomplete.\n-s, --synthesizer random_search|enumerative|tdsyn_enumerative|tdsyn|tdsyn_random|tdsyn_backward selects native synthesis (TDSyn independent sites; mutual incomplete).\n--tdsyn-expansion eager|lazy (default eager).\n--budget SECONDS (default 60), --seed INTEGER (default 0), --synthesis-format default|json.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\n--runtime-verification enables native runtime refinement contracts.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
 struct Args {
     path: PathBuf,
     check: bool,
@@ -619,6 +619,10 @@ fn synthesize(options: &Args, out: &CompileOutcome, compiler: &mut CompilationSe
         Ok(solved) => solved,
         Err(SynthesisFailure::NoHoles) => {
             eprintln!("No holes to synthesize.");
+            return 2;
+        }
+        Err(SynthesisFailure::SourceUnsupportedGoal(reason)) => {
+            eprintln!("Unsupported synthesis goal: {reason}");
             return 2;
         }
         Err(SynthesisFailure::TdsynBudgetExhausted) => {

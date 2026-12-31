@@ -1,8 +1,8 @@
-//! Draft public synthesis dispatch for ordinary and single-site TDSyn
+//! Draft public synthesis dispatch for ordinary and independent-site TDSyn
 //! backends. Return the original linked core with verified substitutions;
 //! never execute the completed program or mark a compiled artifact checked.
 use crate::{
-    ast::{Term, Type, TypeNode, default_location},
+    ast::{DecimalInt, Term, TermNode, Type, TypeNode, default_location},
     bounded_cnf::{CnfCheckEnd, check_program},
     compilation::{CompilationSession, CompileOutcome},
     decorators::GoalKind,
@@ -52,6 +52,7 @@ pub enum SynthesisFailure {
     TdsynBudgetExhausted,
     Unfilled(Vec<Name>),
     Unsupported(String),
+    SourceUnsupportedGoal(String),
     NativeGuard(JointRandomEnd),
     Search(WalkError),
     Unverified(String),
@@ -65,6 +66,50 @@ impl From<WalkError> for SynthesisFailure {
 
 fn unsupported(reason: impl Into<String>) -> SynthesisFailure {
     SynthesisFailure::Unsupported(reason.into())
+}
+
+/// The source visits ungrouped owners first, then singleton mutual
+/// groups in their own insertion order. True mutual groups are a separate
+/// co-synthesis algorithm, not another independent search.
+fn independent_targets(core: &Term, targets: &[(Name, Vec<Name>)]) -> (Vec<(Name, Name)>, bool) {
+    let mut group_ids = HashMap::new();
+    let mut cur = core;
+    while let TermNode::Rec {
+        var_name,
+        mutual_group_id,
+        body,
+        ..
+    } = &*cur.node
+    {
+        if let Some(id) = mutual_group_id {
+            group_ids.insert(var_name.clone(), id.clone());
+        }
+        cur = body;
+    }
+    let mut singles = Vec::new();
+    let mut groups: Vec<(DecimalInt, Vec<(Name, Name)>)> = Vec::new();
+    for (owner, holes) in targets {
+        let Some(first) = holes.first() else { continue };
+        let item = (owner.clone(), first.clone());
+        if let Some(id) = group_ids.get(owner) {
+            if let Some((_, members)) = groups.iter_mut().find(|(gid, _)| gid == id) {
+                members.push(item);
+            } else {
+                groups.push((id.clone(), vec![item]));
+            }
+        } else {
+            singles.push(item);
+        }
+    }
+    let mut mutual = false;
+    for (_, members) in groups {
+        if members.len() > 1 {
+            mutual = true;
+        } else {
+            singles.extend(members);
+        }
+    }
+    (singles, mutual)
 }
 
 pub fn synthesize(
@@ -128,107 +173,149 @@ pub fn synthesize(
     });
     let joint =
         options.backend == OrdinaryBackend::RandomSearch && (names.len() > 1 || external_goals);
-    // The source per-hole path supports independent partial and mutual
-    // scheduling. Neither can yet be exposed as a complete native run.
-    if !joint && (names.len() != 1 || targets.len() != 1) {
-        return Err(unsupported(
-            if matches!(options.backend, OrdinaryBackend::Tdsyn { .. }) {
-                "multi-site TDSyn requires native per-hole scheduling"
-            } else {
-                "multi-site ordinary enumeration or repeated owners require native per-hole scheduling"
-            },
-        ));
-    }
-    let selected = if let OrdinaryBackend::Tdsyn { random, both, lazy } = options.backend {
-        // Cluster-feature and PBE-specific backends are separate paths.
-        if linked
+    if matches!(options.backend, OrdinaryBackend::Tdsyn { .. })
+        && linked
             .metadata
             .functions
             .iter()
             .any(|(_, entry)| entry.cluster.is_some())
-        {
-            return Err(unsupported(
-                "native TDSyn cluster metadata is not implemented",
-            ));
-        }
-        let run = session.synthesis_public_tdsyn(
-            unit,
-            options.seed,
-            options.tdsyn_expansion_seed,
-            crate::search_walk::FullSearchOptions {
-                budget: options.budget,
-                timeout_ms: options.timeout_ms,
-                both,
-                recursive_guidance: false,
-            },
-            random,
-            lazy,
-        )?;
-        if run.report.selected.is_none()
-            && run.report.archive.is_empty()
-            && !run.report.events.iter().any(|e| {
-                matches!(
-                    e,
-                    crate::synthesis_assessment::AssessmentOutcome::Accepted { .. }
-                )
-            })
-        {
-            return Err(SynthesisFailure::TdsynBudgetExhausted);
-        }
-        run.report.selected.map(|term| vec![term])
-    } else {
-        let (report, end): (JointAssessmentReport, JointRandomEnd) = if joint {
-            let run = session.synthesis_joint_random_search(
-                unit,
-                options.seed,
-                options.budget,
-                options.timeout_ms,
-                4096,
-                4096,
-            )?;
-            (run.report, run.end)
-        } else {
-            let run = session.synthesis_single_search(
-                unit,
-                options.seed,
-                options.budget,
-                options.timeout_ms,
-                options.backend == OrdinaryBackend::RandomSearch,
-                4096,
-                4096,
-                65536,
-            )?;
-            (run.report, run.end)
-        };
-        if matches!(
-            end,
-            JointRandomEnd::AttemptLimit
-                | JointRandomEnd::PrefixLimit
-                | JointRandomEnd::ExpansionLimit
-                | JointRandomEnd::WorklistLimit
-        ) {
-            return Err(SynthesisFailure::NativeGuard(end));
-        }
-        if report.names != names {
-            return Err(SynthesisFailure::Unverified(
-                "search returned a different target set".into(),
-            ));
-        }
-        report.selected
-    };
-    let Some(terms) = selected else {
-        let unfinished =
-            without_main_placeholder(&linked.core).map_err(|e| unsupported(format!("{e:?}")))?;
-        return Err(SynthesisFailure::Unfilled(
-            get_holes(&unfinished).map_err(|e| unsupported(format!("{e:?}")))?,
-        ));
-    };
-    if terms.len() != names.len() {
-        return Err(SynthesisFailure::Unverified(
-            "search returned an incomplete assignment".into(),
+    {
+        return Err(unsupported(
+            "native TDSyn cluster metadata is not implemented",
         ));
     }
-    let terms = names.into_iter().zip(terms).collect::<Vec<_>>();
+    let independent = !joint && (names.len() != 1 || targets.len() != 1);
+    let terms = if independent {
+        if options.backend == OrdinaryBackend::RandomSearch {
+            return Err(unsupported(
+                "repeated hole identity requires distinct owner judgments",
+            ));
+        }
+        if names.len() > 1
+            && linked
+                .metadata
+                .functions
+                .iter()
+                .any(|(_, m)| m.bounded_cnf.is_some())
+        {
+            return Err(SynthesisFailure::SourceUnsupportedGoal(
+                "multiple @bounded_cnf holes require a joint synthesizer".into(),
+            ));
+        }
+        let (ordered, mutual) = independent_targets(&linked.core, &targets);
+        if names.len() > 1
+            && !ordered.is_empty()
+            && linked.metadata.functions.iter().any(|(_, m)| {
+                m.goals.as_ref().is_some_and(|g| !g.is_empty()) || m.property.is_some()
+            })
+        {
+            return Err(SynthesisFailure::SourceUnsupportedGoal(
+                "This backend cannot evaluate objectives or properties over multiple open holes; use a joint backend (random_search, gp, smt or sygus).".into(),
+            ));
+        }
+        if mutual {
+            return Err(unsupported(
+                "mutual TDSyn/FIFO groups require native co-synthesis",
+            ));
+        }
+        // Identical spellings with distinct bound Name IDs are independent;
+        // the same actual hole identity across two owners is still a guard.
+        let mut owners = HashMap::new();
+        for (owner, holes) in &targets {
+            for hole in holes {
+                if let Some(previous) = owners.insert(hole, owner)
+                    && previous != owner
+                {
+                    return Err(unsupported("repeated hole identity across owners"));
+                }
+            }
+        }
+        session
+            .synthesis_independent_sites(unit, &ordered, &options)?
+            .into_iter()
+            .filter_map(|(name, term)| term.map(|value| (name, value)))
+            .collect::<Vec<_>>()
+    } else {
+        let selected = if let OrdinaryBackend::Tdsyn { random, both, lazy } = options.backend {
+            let run = session.synthesis_public_tdsyn(
+                unit,
+                options.seed,
+                options.tdsyn_expansion_seed,
+                crate::search_walk::FullSearchOptions {
+                    budget: options.budget,
+                    timeout_ms: options.timeout_ms,
+                    both,
+                    recursive_guidance: false,
+                },
+                random,
+                lazy,
+            )?;
+            if run.report.selected.is_none()
+                && run.report.archive.is_empty()
+                && !run.report.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        crate::synthesis_assessment::AssessmentOutcome::Accepted { .. }
+                    )
+                })
+            {
+                return Err(SynthesisFailure::TdsynBudgetExhausted);
+            }
+            run.report.selected.map(|term| vec![term])
+        } else {
+            let (report, end): (JointAssessmentReport, JointRandomEnd) = if joint {
+                let run = session.synthesis_joint_random_search(
+                    unit,
+                    options.seed,
+                    options.budget,
+                    options.timeout_ms,
+                    4096,
+                    4096,
+                )?;
+                (run.report, run.end)
+            } else {
+                let run = session.synthesis_single_search(
+                    unit,
+                    options.seed,
+                    options.budget,
+                    options.timeout_ms,
+                    options.backend == OrdinaryBackend::RandomSearch,
+                    4096,
+                    4096,
+                    65536,
+                )?;
+                (run.report, run.end)
+            };
+            if matches!(
+                end,
+                JointRandomEnd::AttemptLimit
+                    | JointRandomEnd::PrefixLimit
+                    | JointRandomEnd::ExpansionLimit
+                    | JointRandomEnd::WorklistLimit
+            ) {
+                return Err(SynthesisFailure::NativeGuard(end));
+            }
+            if report.names != names {
+                return Err(SynthesisFailure::Unverified(
+                    "search returned a different target set".into(),
+                ));
+            }
+            report.selected
+        };
+        let Some(terms) = selected else {
+            let unfinished = without_main_placeholder(&linked.core)
+                .map_err(|e| unsupported(format!("{e:?}")))?;
+            return Err(SynthesisFailure::Unfilled(
+                get_holes(&unfinished).map_err(|e| unsupported(format!("{e:?}")))?,
+            ));
+        };
+        if terms.len() != names.len() {
+            return Err(SynthesisFailure::Unverified(
+                "search returned an incomplete assignment".into(),
+            ));
+        }
+        names.into_iter().zip(terms).collect::<Vec<_>>()
+    };
     let mut core = linked.core.clone();
     for (name, value) in &terms {
         core = crate::search_worklist::substitute_holes_map(
