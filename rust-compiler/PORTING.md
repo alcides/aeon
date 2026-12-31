@@ -5849,3 +5849,70 @@ synthesis and public LSP/CLI.
   32 known upstream dependency failures (31 cvc5 API, one
   scikit-learn removed class) and optional RL MCTS failure.
   No claim of full application parity or cutover readiness.
+
+### Checkpoint 79: deterministic lazy full TDSyn enumeration
+
+- The full source enumerator now selects the real deterministic
+  lazy generator when requested, not eager expansion and not
+  the already-ported randomized lazy walk. A resumable native
+  cursor retains the focal original scoped sketch and owned
+  production descriptions. The source-exclusive abstraction,
+  eager fold list, literal descriptions, indexed closes and
+  applications, delayed abduction or ordinary conditional,
+  and independent forward variable/function-pair iterator
+  execute in source demand order. Later siblings neither
+  allocate new holes nor perform candidate checking/Horn
+  inference until demanded; ordinary unsupported action
+  errors isolate the affected direction, while native hard
+  resource/timeout status stays explicit.
+- The full fair loop enqueues the pending lazy cursor using
+  the original constructive flag at each yielded child, before
+  complete/SMT assessment and ordinary/guided child insertion.
+  Resume exactly one child per turn. Source eager suspension of
+  root eliminator or recursive incomplete siblings is not
+  applied in lazy mode. The shared FIFO/constructor heap,
+  visited tickets, scoped QTT, source hole selection and
+  typed complete assessment cache remain in use. No RNG draw
+  or expansion shuffle in deterministic lazy mode. The linked
+  real single ordinary-site compiler seam now respects lazy
+  enumerative mode with actual native whole-program checking.
+- Existing PATH-absent assessment/search smoke expanded:
+  **210 actual source requests, zero mismatches**, 62 new:
+  30 direct lazy-prefix observations (limit zero, first,
+  several, exhaustion, both/backward; Bool, Int and recursive
+  constructor components) including exact fresh allocator
+  deltas, term/depth/hole count and unchanged RNG; 25 full
+  deterministic lazy fair-search requests, including source
+  zero budget; seven actual compiled linked lazy enumerations.
+  Across all search modes 80 accepted and two source-budget
+  stops, 16 guided heap pops, 22 eager suspensions, 1,016
+  random attempts; lazy itself adds eight guided pops and
+  zero eager suspensions. Full linked cases include scalar
+  refinement, linear variables, ADTs and recursive metadata.
+- **312 required-LLVM Rust tests** pass (two new direct tests:
+  first demand leaves later sibling allocations untouched,
+  abstraction is the exclusive backward production). 154
+  focused original Python tests pass (TD search expansion,
+  direction, typed cache, recursion/abduction, two long list
+  or Synquid tests deselected). No Python production or
+  dependency changes. Full aggregate in progress at writing.
+  Runtime numeric/mandatory/property and resource fitness,
+  typeclass expansion, joint candidate products/backend
+  scheduling and public product integration remain.
+- Final exact full differential: **68,912 actual requests,
+  zero mismatches** (68,850 + 62); two existing nonunique
+  SMT streams independently validated (17 native / 12 source
+  distinct terms, not ordered equality). Independent machine
+  smoke: 588 actual checked-source NDArray CPU calls, zero
+  mismatches, LLVM 19.1.7. Installed LLVM CLI reference and
+  native-only modes each 65 exact results, one contract, three
+  unsupported, three resource and three library guards, zero
+  mismatches. Previous 551-case PATH-absent grammar/walk
+  smoke passes unchanged. All-target/all-feature build,
+  strict Clippy/fmt, generated-table checks and pre-commit
+  pass. Preceding checkpoint 78 hosted Rust and Docs workflows
+  passed; Python full suite retained 32 upstream dependency
+  failures (31 cvc5 construction API, one scikit-learn removed
+  class; 7,551 passed, 302 skipped, 30 subtests) and optional
+  RL MCTS the same cvc5 failure. No Python source change or
+  claim of complete product migration.

@@ -363,6 +363,63 @@ def corpus():
         budget_ms=0,
         registry=EMPTY_REG,
     )
+    # Direct actual source iterator prefixes: the first literal must not
+    # construct later application/conditional holes or consume random draws.
+    for entries, goal, reg in (
+        ([], B, EMPTY_REG),
+        (ordinary_entries, I, EMPTY_REG),
+        (recursive_entries, BOX, REG),
+    ):
+        for both in (True, False):
+            for limit in (0, 1, 2, 4, 20):
+                yield request(
+                    "lazy_prefix",
+                    entries=entries,
+                    goal=encode("type", goal),
+                    policy=policy(),
+                    seed="7",
+                    both=both,
+                    limit=limit,
+                    registry=reg,
+                )
+    # Full deterministic lazy enumeration: exact actual source fair queue,
+    # including resumed siblings, never the randomized/constructor-first walk.
+    for seed in (0, 7):
+        for entries, goal, reg, accept, recursive in (
+            ([], B, EMPTY_REG, 1, False),
+            ([], B, EMPTY_REG, 4, False),
+            (ordinary_entries, I, EMPTY_REG, 5, False),
+            (recursive_entries, BOX, REG, 6, False),
+            (recursive_entries, BOX, REG, 6, True),
+            ([], ref(I, lit(True)), EMPTY_REG, 3, False),
+        ):
+            for both in (True, False):
+                yield request(
+                    "full_eager",
+                    entries=entries,
+                    goal=encode("type", goal),
+                    policy=policy(),
+                    seed=str(seed),
+                    accept_after=accept,
+                    both=both,
+                    recursive_guidance=recursive,
+                    budget_ms=5000,
+                    lazy=True,
+                    registry=reg,
+                )
+    yield request(
+        "full_eager",
+        entries=[],
+        goal=encode("type", B),
+        policy=policy(),
+        seed="0",
+        accept_after=1,
+        both=True,
+        recursive_guidance=False,
+        budget_ms=0,
+        lazy=True,
+        registry=EMPTY_REG,
+    )
     for seed in (0, 7):
         for lazy in (False, True):
             for entries, goal, reg, accept in (
@@ -416,6 +473,20 @@ def corpus():
         q = source_request(source)
         q["op"] = "assessment"
         q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=5000)
+        yield q
+
+    for source in (
+        "def f:Bool:=?h;",
+        "def f:{v:Int|v=37}:=?h;",
+        "def f(x:Int):Int:=?h;",
+        "def f(1 x:Int):Int:=?h;",
+        "inductive Choice | a : Choice | b : Choice\ndef f:Choice:=?h;",
+        "inductive Nat | zero : Nat | succ (prev:Nat) : Nat\ndef f:Nat:=?h;",
+        "def f(n:{v:Int|v>=0}):Int decreasing_by [n] := ?h;",
+    ):
+        q = source_request(source)
+        q["op"] = "assessment"
+        q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=5000, lazy=True)
         yield q
 
     for lazy in (False, True):
@@ -627,6 +698,41 @@ def oracle(q):
                 except (InvalidIndividualException, AttributeError):
                     fitness = None
                 return {"sizes": sizes, "fitness": fitness}
+            if kind == "lazy_prefix":
+                import time
+                from itertools import islice
+                from aeon.synthesis.modules.tdsyn import synthesizer as synth
+                from aeon.synthesis.modules.tdsyn.helpers import make_skip_fn
+                from aeon.synthesis.modules.tdsyn.constraints import deadline
+                from search_walk_differential import rng_witness
+
+                context = ctx(r["entries"])
+                goal = decode("type", r["goal"])
+                pol = r["policy"]
+                target = decode("name", pol["target"])
+                skip = make_skip_fn(target, {target: {"recursion": pol["recursion"]}})
+                search = TDSynSynthesizer(
+                    "enumerative", int(r["seed"]), direction="both" if r["both"] else "backward", expansion="lazy"
+                )
+                synth.clear_tdsyn_caches()
+                initial, _, _, holes = synth._peel_abstractions(goal, context)
+                p = PartialAST(initial, holes, 0, expected_type=goal, context=context)
+                start = fresh_counter.counter
+                deadline_token = deadline.set(time.monotonic() + 5)
+                try:
+                    prefix = []
+                    for expanded in islice(search._iter_expansions(p, holes[0], skip), r["limit"]):
+                        prefix.append(
+                            {
+                                "term": term(expanded.term),
+                                "depth": expanded.depth,
+                                "holes": len(expanded.holes),
+                                "fresh_delta": str(fresh_counter.counter - start),
+                            }
+                        )
+                    return normalize({"prefix": prefix, "random_witness": rng_witness(search._rng)})
+                finally:
+                    deadline.reset(deadline_token)
             if kind == "full_eager":
                 from aeon.synthesis.modules.tdsyn.helpers import make_skip_fn
 
@@ -818,7 +924,7 @@ def oracle(q):
 
 def compare(q, native):
     expected = oracle(q)
-    if q["request"]["kind"] == "source":
+    if q["request"]["kind"] in ("source", "lazy_prefix"):
         return normalize(native), expected
     if q["request"]["kind"] in ("full_eager", "source_full_eager") and "full" in native:
         full = native["full"]

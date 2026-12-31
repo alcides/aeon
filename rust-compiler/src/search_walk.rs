@@ -461,6 +461,59 @@ impl LazyWalker {
         walk.first(partial, hole)
     }
 
+    /// Test seam for the actual resumable deterministic cursor. A prefix
+    /// does not force any remaining sibling or consume a random draw.
+    #[allow(clippy::too_many_arguments)]
+    pub fn deterministic_prefix(
+        &mut self,
+        ctx: &TypingContext,
+        state: &WalkInitial,
+        index: usize,
+        policy: &SkipPolicy,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        options: WalkOptions,
+        limit: usize,
+    ) -> Result<Vec<DemandObservation>> {
+        if limit > 4096 {
+            return Err(WalkError::ResourceLimit);
+        }
+        let hole = state
+            .partial
+            .holes
+            .get(index)
+            .ok_or_else(|| unsupported("invalid hole index"))?;
+        let deadline = Instant::now() + Duration::from_millis(options.timeout_ms.into());
+        let start = fresh.count().clone();
+        let mut step = WalkStep {
+            engine: self,
+            ctx: state.context_for(ctx, index),
+            root_ctx: ctx,
+            child_scope: None,
+            policy,
+            fresh,
+            registry,
+            check: None,
+            options,
+            deadline,
+        };
+        let mut cursor = DeterministicCursor::default();
+        let mut result = vec![];
+        for _ in 0..limit {
+            let Some(selected) = cursor.next(&mut step, &state.partial, hole)? else {
+                break;
+            };
+            let partial = selected.selection.partial;
+            result.push(DemandObservation {
+                term: partial.term,
+                depth: partial.depth,
+                holes: partial.holes.len(),
+                fresh_delta: (step.fresh.count() - &start).to_string(),
+            });
+        }
+        Ok(result)
+    }
+
     /// Non-consuming RNG checkpoint for deterministic process-boundary tests.
     pub fn random_witness(&self) -> u64 {
         self.random.clone().random().to_bits()
@@ -1554,10 +1607,25 @@ impl Ord for GuidedTicket {
             .then_with(|| rhs.ticket.cmp(&self.ticket))
     }
 }
+enum FairChildren {
+    Eager(VecDeque<WalkInitial>),
+    Lazy(Box<DeterministicCursor>),
+}
+impl FairChildren {
+    fn empty() -> Self {
+        Self::Eager(VecDeque::new())
+    }
+    fn push_front(&mut self, child: WalkInitial) {
+        match self {
+            Self::Eager(children) => children.push_front(child),
+            Self::Lazy(_) => unreachable!("only eager siblings are suspended"),
+        }
+    }
+}
 struct PendingChildren {
     state: Rc<WalkInitial>,
     index: usize,
-    children: VecDeque<WalkInitial>,
+    children: FairChildren,
 }
 enum FairWork {
     Partial(Rc<WalkInitial>),
@@ -1757,7 +1825,50 @@ impl FullSearchRun<'_> {
             .collect())
     }
 
-    fn pass(&mut self, initial: &WalkInitial) -> Result<SearchEnd> {
+    fn demand(
+        &mut self,
+        children: &mut FairChildren,
+        state: &WalkInitial,
+        index: usize,
+    ) -> Result<Option<WalkInitial>> {
+        match children {
+            FairChildren::Eager(children) => Ok(children.pop_front()),
+            FairChildren::Lazy(cursor) => {
+                let deadline = self.deadline();
+                let mut step = WalkStep {
+                    engine: self.engine,
+                    ctx: state.context_for(self.ctx, index),
+                    root_ctx: self.ctx,
+                    child_scope: None,
+                    policy: self.policy,
+                    fresh: self.fresh,
+                    registry: self.registry,
+                    check: self.check,
+                    options: WalkOptions {
+                        max_depth: usize::MAX,
+                        eager: true,
+                        both: self.options.both,
+                        timeout_ms: remaining_ms(deadline)?,
+                    },
+                    deadline,
+                };
+                let selected =
+                    cursor.next(&mut step, &state.partial, &state.partial.holes[index])?;
+                Ok(selected.map(|choice| {
+                    let mut next = state.snapshot();
+                    next.accept_scoped(
+                        index,
+                        choice.selection.partial,
+                        choice.child_scope,
+                        self.ctx,
+                    );
+                    next
+                }))
+            }
+        }
+    }
+
+    fn pass(&mut self, initial: &WalkInitial, lazy: bool) -> Result<SearchEnd> {
         self.stats.iterations += 1;
         let mut next_ticket = 1usize;
         let mut ticket = || -> Result<usize> {
@@ -1814,20 +1925,40 @@ impl FullSearchRun<'_> {
                         return Ok(SearchEnd::Budget);
                     }
                     let index = full_selected_hole(&state.partial);
-                    let children = self.expand(&state, index, true)?;
+                    let children = if lazy {
+                        FairChildren::Lazy(Box::default())
+                    } else {
+                        FairChildren::Eager(self.expand(&state, index, true)?)
+                    };
                     (state, index, children)
                 }
             };
             let hole = &state.partial.holes[index];
             let mut saw_value = false;
-            while let Some(child) = children.pop_front() {
+            while let Some(child) = self.demand(&mut children, &state, index)? {
                 if self.budget_ended()? {
                     return Ok(SearchEnd::Budget);
+                }
+                if lazy {
+                    // The pending ordinary turn is enqueued before any assessment
+                    // or guided child, exactly at the source generator yield.
+                    worklist.push_back((
+                        ticket()?,
+                        FairWork::Pending(PendingChildren {
+                            state: state.clone(),
+                            index,
+                            children: std::mem::replace(&mut children, FairChildren::empty()),
+                        }),
+                        constructive,
+                    ));
                 }
                 if child.partial.holes.is_empty() {
                     saw_value = true;
                     if self.assess(&child.partial)? {
                         return Ok(SearchEnd::Exhausted);
+                    }
+                    if lazy {
+                        break;
                     }
                     continue;
                 }
@@ -1842,6 +1973,7 @@ impl FullSearchRun<'_> {
                     && has_refinement(&hole.hole.expected)
                     && bound_eliminator(placed, &hole.hole.expected);
                 if self.options.recursive_guidance
+                    && !lazy
                     && !guide
                     && state.partial.depth > 0
                     && saw_value
@@ -1863,13 +1995,13 @@ impl FullSearchRun<'_> {
                     saw_value = true;
                 }
                 let follows = constructive && (is_constructor(placed, self.registry) || guide);
-                if guide {
+                if guide && !lazy {
                     suspended.push_back((
                         ticket()?,
                         PendingChildren {
                             state: state.clone(),
                             index,
-                            children: std::mem::take(&mut children),
+                            children: std::mem::replace(&mut children, FairChildren::empty()),
                         },
                     ));
                     self.stats.suspended += 1;
@@ -1884,7 +2016,7 @@ impl FullSearchRun<'_> {
                         state: child,
                     });
                 }
-                if guide {
+                if lazy || guide {
                     break;
                 }
             }
@@ -2033,11 +2165,11 @@ impl FullSearchRun<'_> {
     }
 }
 
-/// Actual source full eager loop: restart an exhausted fair pass with
+/// Actual source full enumerative loop (eager or lazy): restart an exhausted fair pass with
 /// original partial and retained typed assessments/RNG until source budget
 /// expires, or first validated no-objective candidate succeeds.
 #[allow(clippy::too_many_arguments)]
-pub fn full_eager_search<'a>(
+pub fn full_enumerative_search<'a>(
     engine: &'a mut LazyWalker,
     ctx: &'a TypingContext,
     initial: &WalkInitial,
@@ -2046,6 +2178,7 @@ pub fn full_eager_search<'a>(
     registry: &'a ConstructorRegistry,
     options: FullSearchOptions,
     seed: &BigInt,
+    lazy: bool,
     has_goals: bool,
     minimize: Vec<bool>,
     capacity: Option<usize>,
@@ -2077,7 +2210,7 @@ pub fn full_eager_search<'a>(
         if run.stats.iterations >= 100_000 {
             return Err(WalkError::ResourceLimit);
         }
-        match run.pass(initial) {
+        match run.pass(initial, lazy) {
             Ok(SearchEnd::Budget) => break,
             Ok(_) => {}
             Err(WalkError::Timeout) if run.budget_ended()? => break,
@@ -2381,6 +2514,306 @@ enum Action {
     Apply,
     Literal,
     Conditional,
+}
+#[derive(Debug, Serialize)]
+pub struct DemandObservation {
+    pub term: Term,
+    pub depth: usize,
+    pub holes: usize,
+    pub fresh_delta: String,
+}
+
+/// A suspended deterministic generator owns descriptions, never a borrow
+/// of the mutable engine. Feasibility and fresh allocations occur only on
+/// demand, except for the source's explicitly eager fold/branch lists.
+#[derive(Default)]
+enum DemandStage {
+    #[default]
+    Start,
+    Folds,
+    Literals(VecDeque<Term>),
+    Close(VecDeque<crate::search_components::Entry>),
+    Apply(VecDeque<crate::search_components::Entry>),
+    Branches,
+    ForwardStart,
+    Forward {
+        variables: VecDeque<(Name, Type)>,
+        variable: Option<(Name, Type)>,
+        entries: VecDeque<crate::search_components::Entry>,
+        library: Rc<ComponentLibrary>,
+    },
+    End,
+}
+#[derive(Default)]
+struct DeterministicCursor {
+    stage: DemandStage,
+    pending: VecDeque<ScopedProduction>,
+    forward_started: bool,
+}
+impl DeterministicCursor {
+    fn next(
+        &mut self,
+        step: &mut WalkStep<'_>,
+        partial: &Partial,
+        hole: &TypedHole,
+    ) -> Result<Option<ScopedSelection>> {
+        loop {
+            remaining_ms(step.deadline)?;
+            let next = match self.production(step, hole) {
+                Ok(next) => next,
+                // Source isolates exceptions in each direction generator.
+                Err(WalkError::Unsupported { .. }) => {
+                    self.pending.clear();
+                    self.stage = if self.forward_started {
+                        DemandStage::End
+                    } else {
+                        DemandStage::ForwardStart
+                    };
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let Some((p, family, child_scope)) = next else {
+                return Ok(None);
+            };
+            match step.accept(partial, hole, p, family) {
+                Ok(Some(selection)) => {
+                    return Ok(Some(ScopedSelection {
+                        selection,
+                        child_scope,
+                    }));
+                }
+                Ok(None) => {}
+                Err(WalkError::Unsupported { .. }) => {
+                    self.pending.clear();
+                    self.stage = if self.forward_started {
+                        DemandStage::End
+                    } else {
+                        DemandStage::ForwardStart
+                    };
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn production(
+        &mut self,
+        step: &mut WalkStep<'_>,
+        hole: &TypedHole,
+    ) -> Result<Option<ScopedProduction>> {
+        loop {
+            remaining_ms(step.deadline)?;
+            if let Some(p) = self.pending.pop_front() {
+                return Ok(Some(p));
+            }
+            // Replacing the variant lets each stage move its owned iterator
+            // state back into the cursor, even when it yields a candidate.
+            match std::mem::replace(&mut self.stage, DemandStage::End) {
+                DemandStage::Start => {
+                    if let Some((p, scope)) = step.abstraction_production(hole)? {
+                        self.stage = DemandStage::ForwardStart;
+                        return Ok(Some((p, Family::Abstraction, Some(scope))));
+                    }
+                    self.stage = DemandStage::Folds;
+                }
+                DemandStage::Folds => {
+                    if base_name(&hole.hole.expected).is_some()
+                        && !scalar(&hole.hole.expected)
+                        && !hole.hole.refinement_domain
+                    {
+                        let library = step.library(hole)?;
+                        self.pending.extend(
+                            recursive_fold_candidates(
+                                step.ctx,
+                                &library,
+                                hole,
+                                step.policy,
+                                step.fresh,
+                                step.registry,
+                                step.options.eager,
+                                remaining_ms(step.deadline)?,
+                            )?
+                            .into_iter()
+                            .map(|p| (p, Family::RecursiveFold, None)),
+                        );
+                    }
+                    self.stage = DemandStage::Literals(scalar_descriptions(hole).into());
+                }
+                DemandStage::Literals(mut literals) => {
+                    if let Some(replacement) = literals.pop_front() {
+                        self.stage = DemandStage::Literals(literals);
+                        let o = obligations(
+                            step.ctx,
+                            hole,
+                            &replacement,
+                            &[],
+                            None,
+                            step.fresh,
+                            step.registry,
+                        )?;
+                        if candidate_feasible(
+                            step.ctx,
+                            &o,
+                            step.options.eager,
+                            step.fresh,
+                            step.registry,
+                            remaining_ms(step.deadline)?,
+                        )? {
+                            return Ok(Some((
+                                Production {
+                                    replacement,
+                                    children: vec![],
+                                },
+                                Family::Literal,
+                                None,
+                            )));
+                        }
+                    } else {
+                        let lib = step.library(hole)?;
+                        self.stage = DemandStage::Close(
+                            lib.matching(&hole.hole.expected)
+                                .into_iter()
+                                .cloned()
+                                .collect(),
+                        );
+                    }
+                }
+                DemandStage::Close(mut entries) => {
+                    if let Some(entry) = entries.pop_front() {
+                        self.stage = DemandStage::Close(entries);
+                        if let Some(p) = close_candidate(
+                            step.ctx,
+                            &entry,
+                            hole,
+                            false,
+                            step.options.eager,
+                            step.fresh,
+                            step.registry,
+                            remaining_ms(step.deadline)?,
+                        )? {
+                            return Ok(Some((p, Family::Close, None)));
+                        }
+                    } else {
+                        let lib = step.library(hole)?;
+                        self.stage = DemandStage::Apply(
+                            lib.returning(&hole.hole.expected)
+                                .into_iter()
+                                .cloned()
+                                .collect(),
+                        );
+                    }
+                }
+                DemandStage::Apply(mut entries) => {
+                    if let Some(entry) = entries.pop_front() {
+                        self.stage = DemandStage::Apply(entries);
+                        if let Some(p) = application_candidate(
+                            step.ctx,
+                            &entry,
+                            hole,
+                            false,
+                            step.options.eager,
+                            step.fresh,
+                            step.registry,
+                            remaining_ms(step.deadline)?,
+                        )? {
+                            return Ok(Some((p, Family::Application, None)));
+                        }
+                    } else {
+                        self.stage = DemandStage::Branches;
+                    }
+                }
+                DemandStage::Branches => {
+                    let mut branches = vec![];
+                    if !hole.hole.refinement_domain && has_refinement(&hole.hole.expected) {
+                        let lib = step.library(hole)?;
+                        branches = abduced_if_candidates(
+                            step.ctx,
+                            &lib,
+                            hole,
+                            step.policy,
+                            step.fresh,
+                            step.registry,
+                            step.options.eager,
+                            remaining_ms(step.deadline)?,
+                        )?;
+                    }
+                    self.stage = DemandStage::ForwardStart;
+                    if branches.is_empty() {
+                        return Ok(Some((
+                            step.ordinary_conditional(hole),
+                            Family::Conditional,
+                            None,
+                        )));
+                    }
+                    self.pending.extend(
+                        branches
+                            .into_iter()
+                            .map(|p| (p, Family::AbducedConditional, None)),
+                    );
+                }
+                DemandStage::ForwardStart => {
+                    self.forward_started = true;
+                    if !step.options.both {
+                        self.stage = DemandStage::End;
+                        continue;
+                    }
+                    let library = step.library(hole)?;
+                    self.stage = DemandStage::Forward {
+                        variables: concrete_vars(
+                            step.ctx,
+                            hole.hole.refinement_domain,
+                            step.policy,
+                        )
+                        .into(),
+                        variable: None,
+                        entries: VecDeque::new(),
+                        library,
+                    };
+                }
+                DemandStage::Forward {
+                    mut variables,
+                    mut variable,
+                    mut entries,
+                    library,
+                } => {
+                    if let Some(entry) = entries.pop_front() {
+                        let result = forward_candidate(
+                            step.ctx,
+                            &entry,
+                            variable.as_ref().expect("forward variable"),
+                            hole,
+                            step.options.eager,
+                            step.fresh,
+                            step.registry,
+                            remaining_ms(step.deadline)?,
+                        );
+                        self.stage = DemandStage::Forward {
+                            variables,
+                            variable,
+                            entries,
+                            library,
+                        };
+                        if let Some(p) = result? {
+                            return Ok(Some((p, Family::Forward, None)));
+                        }
+                    } else if let Some(v) = variables.pop_front() {
+                        entries = library.accepting(&v.1).into_iter().cloned().collect();
+                        variable = Some(v);
+                        self.stage = DemandStage::Forward {
+                            variables,
+                            variable,
+                            entries,
+                            library,
+                        };
+                    } else {
+                        self.stage = DemandStage::End;
+                    }
+                }
+                DemandStage::End => return Ok(None),
+            }
+        }
+    }
 }
 impl WalkStep<'_> {
     fn first(&mut self, partial: &Partial, hole: &TypedHole) -> Result<Option<Selection>> {
@@ -3183,6 +3616,96 @@ mod tests {
     }
     fn root(ty: Type) -> Partial {
         Partial::leaf(LiteralHole::new(Name::new("h", 701), ty))
+    }
+
+    #[test]
+    fn deterministic_prefix_does_not_allocate_unrequested_siblings() {
+        let ctx = TypingContext::new(vec![])
+            .with_var(Name::new("x", 910), Type::builtin("Bool"))
+            .with_var(
+                Name::new("identity", 911),
+                Type::new(
+                    TypeNode::Abstraction {
+                        var_name: Name::new("arg", 912),
+                        var_type: Type::builtin("Bool"),
+                        result: Type::builtin("Bool"),
+                        multiplicity: Multiplicity::Omega,
+                    },
+                    crate::ast::default_location(),
+                ),
+            );
+        let reg = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut walker = LazyWalker::new(&7.into()).unwrap();
+        let state = initial_partial(&ctx, &Type::builtin("Bool"), false, &mut fresh, &reg).unwrap();
+        let before = fresh.count().clone();
+        let rng = walker.random_witness();
+        let options = WalkOptions {
+            max_depth: usize::MAX,
+            both: true,
+            eager: true,
+            timeout_ms: 5000,
+        };
+        let prefix = walker
+            .deterministic_prefix(&ctx, &state, 0, &policy(), &mut fresh, &reg, options, 1)
+            .unwrap();
+        assert_eq!(prefix.len(), 1);
+        assert!(matches!(
+            &*prefix[0].term.node,
+            TermNode::Literal {
+                literal: crate::ast::CoreValue::Bool(true),
+                ..
+            }
+        ));
+        assert_eq!(fresh.count(), &before);
+        assert_eq!(rng, walker.random_witness());
+        let complete = walker
+            .deterministic_prefix(&ctx, &state, 0, &policy(), &mut fresh, &reg, options, 20)
+            .unwrap();
+        assert_eq!(complete.len(), 6);
+        assert_eq!(complete[0].fresh_delta, "0");
+        assert_eq!(complete[3].holes, 1);
+        assert_eq!(complete[4].holes, 3);
+        assert_eq!(complete[5].holes, 0);
+        assert_eq!(rng, walker.random_witness());
+    }
+
+    #[test]
+    fn deterministic_cursor_abstraction_is_only_backward_production() {
+        let ctx = TypingContext::new(vec![]);
+        let reg = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut walker = LazyWalker::new(&7.into()).unwrap();
+        let ty = Type::new(
+            TypeNode::Abstraction {
+                var_name: Name::new("arg", 912),
+                var_type: Type::builtin("Bool"),
+                result: Type::builtin("Bool"),
+                multiplicity: Multiplicity::Omega,
+            },
+            crate::ast::default_location(),
+        );
+        let initial = WalkInitial::from_partial(root(ty));
+        let p = walker
+            .deterministic_prefix(
+                &ctx,
+                &initial,
+                0,
+                &policy(),
+                &mut fresh,
+                &reg,
+                WalkOptions {
+                    max_depth: usize::MAX,
+                    both: false,
+                    eager: true,
+                    timeout_ms: 5000,
+                },
+                20,
+            )
+            .unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].holes, 1);
+        assert!(matches!(&*p[0].term.node, TermNode::Abstraction { .. }));
     }
 
     #[test]

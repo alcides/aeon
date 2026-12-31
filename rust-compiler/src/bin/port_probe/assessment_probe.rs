@@ -85,6 +85,16 @@ pub enum Request {
         #[serde(default)]
         registry: ConstructorRegistry,
     },
+    LazyPrefix {
+        entries: Vec<Entry>,
+        goal: aeon_compiler::ast::Type,
+        policy: aeon_compiler::search_components::SkipPolicy,
+        seed: DecimalInt,
+        both: bool,
+        limit: usize,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
     SourceFullEager {
         cwd: std::path::PathBuf,
         package: std::path::PathBuf,
@@ -311,7 +321,7 @@ pub fn run(request: Request) -> Value {
                 registry,
             } => {
                 use aeon_compiler::search_walk::{
-                    FullSearchOptions, LazyWalker, full_eager_search, initial_partial,
+                    FullSearchOptions, LazyWalker, full_enumerative_search, initial_partial,
                 };
                 let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
                 let mut fresh = FreshCounter::default();
@@ -358,7 +368,7 @@ pub fn run(request: Request) -> Value {
                         &mut evaluate,
                     )?
                 } else {
-                    full_eager_search(
+                    full_enumerative_search(
                         &mut walker,
                         &ctx,
                         &initial,
@@ -367,6 +377,7 @@ pub fn run(request: Request) -> Value {
                         &registry,
                         options,
                         &seed.0,
+                        lazy,
                         false,
                         vec![],
                         Some(4096),
@@ -376,6 +387,37 @@ pub fn run(request: Request) -> Value {
                     )?
                 };
                 Ok(json!({"full":result,"validated":count.get()}))
+            }
+            Request::LazyPrefix {
+                entries,
+                goal,
+                policy,
+                seed,
+                both,
+                limit,
+                registry,
+            } => {
+                use aeon_compiler::search_walk::{LazyWalker, WalkOptions, initial_partial};
+                let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+                let mut fresh = FreshCounter::default();
+                let mut walker = LazyWalker::new(&seed.0)?;
+                let initial = initial_partial(&ctx, &goal, false, &mut fresh, &registry)?;
+                let result = walker.deterministic_prefix(
+                    &ctx,
+                    &initial,
+                    0,
+                    &policy,
+                    &mut fresh,
+                    &registry,
+                    WalkOptions {
+                        max_depth: usize::MAX,
+                        both,
+                        eager: true,
+                        timeout_ms: 5000,
+                    },
+                    limit,
+                )?;
+                Ok(json!({"prefix":result,"random_witness":walker.random_witness().to_string()}))
             }
             Request::SourceFullEager {
                 cwd,

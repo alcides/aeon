@@ -3593,14 +3593,39 @@ candidate or seeded archive member at the source wall-budget
 boundary. Source and native hard deadlines remain distinct; no
 source-timing equality or native-resource-success claim.
 
+Full deterministic lazy enumeration uses the same fair scheduler,
+but the queue retains a resumable cursor at the source generator
+yield instead of a generated list of children. First demand opens
+an abstraction exclusively, or generates the source eager recursive
+fold slice, then requests literals, close values, applications, and
+finally the refined branch inference/fallback. Forward is a separate
+generator, consuming the concrete variable/function pairs in source
+order. Later application siblings do not allocate holes, ask the
+solver or perform branch inference until demanded. Cache and retain
+the lexical context identity while a cursor is suspended. Before each
+yield, apply actual local candidate constraints and whole-partial
+ownership admission; propagate native resource/deadline guards rather
+than claiming exhaustion. Ordinary source generator exceptions end
+that direction, not the other direction. No constructor-first random
+walk, expansion shuffle or local random draw occurs. Re-enqueue the
+pending generator with its inherited constructive flag before any
+child assessment or ticket insertion. Take exactly one yielded child
+per ordinary turn; keep shared guided/ordinary ticket identity, and
+do not eagerly suspend siblings of a bound eliminator in lazy mode.
+Source-direct prefix comparisons include exact fresh allocation deltas
+for unrefined literals/components/conditional/forward applications,
+plus exact source terms, depth, hole count and unchanged RNG state.
+Only the explicitly bounded diagnostic probe limits requested yields;
+full source search uses its wall budget and separate hard guards.
+
 The actual compiled linked single ordinary-site seam now assesses
-supplied candidates and drives full eager enumeration and eager/lazy
+supplied candidates and drives full eager/lazy enumeration and eager/lazy
 random with whole surrounding ownership, bounded-CNF, validation
 constructor sharing and native whole-program checking, plus static
 size or no declared objectives. Other objective classes remain an
 explicit unavailable seam here, not size approximations. Typeclass
-component expansion, lazy full enumerative production continuations,
-runtime/resource/multiobjective fitness and product backend/CLI/LSP
+component expansion, runtime/resource/multiobjective fitness and
+product backend/CLI/LSP
 scheduling remain separate stages. Source direct complete-assessment
 protocols, real full source search schedules and actual linked
 source validators are independently compared.

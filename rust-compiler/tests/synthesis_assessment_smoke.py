@@ -35,6 +35,9 @@ def main():
         kind = q["request"]["kind"]
         if kind == "full_eager" and q["request"].get("random"):
             kind = "full_random_lazy" if q["request"].get("lazy") else "full_random_eager"
+        elif kind in ("full_eager", "source_full_eager") and q["request"].get("lazy"):
+            if not q["request"].get("random"):
+                kind = kind.replace("eager", "lazy_enumerative")
         counts[kind] += 1
         if "full" in native:
             report = native["full"]["report"]

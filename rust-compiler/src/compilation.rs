@@ -908,7 +908,7 @@ impl CompilationSession {
         lazy: bool,
     ) -> Result<crate::search_walk::FullSearchReport, crate::search_walk::WalkError> {
         use crate::search_components::SkipPolicy;
-        use crate::search_walk::{LazyWalker, full_eager_search, initial_partial};
+        use crate::search_walk::{LazyWalker, full_enumerative_search, initial_partial};
         let site = self.linked_size_assessment(unit, options.timeout_ms)?;
         let policy = SkipPolicy {
             target: site.site.function.clone(),
@@ -959,7 +959,7 @@ impl CompilationSession {
                 &mut evaluate,
             )
         } else {
-            full_eager_search(
+            full_enumerative_search(
                 &mut walker,
                 &ctx,
                 &initial,
@@ -968,6 +968,7 @@ impl CompilationSession {
                 &unit.registry,
                 options,
                 seed,
+                lazy,
                 site.has_goals,
                 site.minimize.clone(),
                 capacity,
