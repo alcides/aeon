@@ -794,8 +794,8 @@ impl CompilationSession {
     }
 
     /// Assess real candidate expressions for one ordinary linked site.
-    /// Static size and actual runtime numeric/mandatory fitness; joint,
-    /// property, resource and typeclass search retain explicit gates.
+    /// Static size, actual numeric/mandatory and fixed property fitness;
+    /// joint, resource and typeclass search retain explicit gates.
     fn linked_assessment<'registry>(
         &mut self,
         unit: &'registry CompiledUnit,
@@ -830,11 +830,20 @@ impl CompilationSession {
                 .into());
         }
         let spec = sites.pop().expect("single checked site");
+        let property_plan = crate::property_sampling::prepare(
+            &linked.context,
+            &linked.core,
+            &linked.metadata,
+            &unit.registry,
+            &self.fresh,
+            timeout_ms,
+        );
         crate::synthesis_assessment::LinkedAssessment::new(
             program,
             linked.context,
             spec,
             linked.metadata,
+            property_plan,
             &unit.registry,
             timeout_ms,
         )
@@ -898,8 +907,8 @@ impl CompilationSession {
     }
 
     /// The full source eager fair grammar loop, connected to the same
-    /// whole linked single-site ownership/type/CNF and static size fitness
-    /// gate. Typeclass component expansion and other objectives remain
+    /// whole linked single-site ownership/type/CNF and runtime fitness
+    /// gate. Typeclass component expansion and resource objectives remain
     /// explicit subsequent stages rather than an implicit fallback.
     pub fn synthesis_full_search(
         &mut self,

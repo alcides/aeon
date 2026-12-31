@@ -822,10 +822,23 @@ def oracle(q):
                             )
                             result.pop("validated", None)
                             return result
-                        goals = driver.metadata.get(fun, {}).get("goals", [])
+                        from aeon.synthesis.pbt.runner import property_corpora_for_target, make_property_fitness
+                        from aeon.synthesis.decorators import Goal
+
+                        goals = list(driver.metadata.get(fun, {}).get("goals", []))
                         driver.prepare_execution()
-                        driver.prepare_execution()
-                        score = make_bundled_fitness_evaluator(goals, driver.evaluation_ctx, fun, program)
+                        corpora = property_corpora_for_target(
+                            context,
+                            program,
+                            driver.metadata,
+                            fun,
+                            {fun},
+                            constructor_names=driver.constructor_names,
+                            evaluation_ctx=driver.evaluation_ctx,
+                        )
+                        goals.extend(Goal(True, 1, corpus.spec.name, "property") for corpus in corpora)
+                        properties = [make_property_fitness(c, driver.evaluation_ctx, target=fun) for c in corpora]
+                        score = make_bundled_fitness_evaluator(goals, driver.evaluation_ctx, fun, program, properties)
                         count = 0
 
                         def validate(candidate):

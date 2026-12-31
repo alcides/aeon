@@ -5991,3 +5991,64 @@ synthesis and public LSP/CLI.
   shard 5 again timed out checking wordsquare.ae (600.4 seconds,
   252 passed), as previously observed in checkpoint 75.
   Python production remains unchanged; no merge or cutover.
+
+## Checkpoint 81 — native fixed property fitness at a linked site
+
+- The actual single-hole linked assessment constructs the deterministic
+  native property sampling plan once, selects only relevant properties
+  reaching the open function, and appends minimized failure-count goals
+  in source order without modifying the metadata used for QTT/CNF or
+  whole-program validation. A property unrelated to the target does not
+  block assessment. Preparation failure, unsupported input and hard
+  resource/timeout states remain explicit.
+- Source correspondence: `property_corpora_for_target` and
+  `make_property_fitness` in `aeon/synthesis/pbt/runner.py`;
+  `entrypoint.py` appends synthesis-local goals, and
+  `fitness_eval.make_bundled_fitness_evaluator` scores the ordered
+  vector after mandatory checks and numeric helper collection.
+  Call spines are prepared once; the actual prefix is evaluated anew
+  per property and candidate (not the cached problem-level numeric
+  prefix), then each case executes the full suffix. Property-only
+  scoring does not prebind the numeric prefix. False, non-Bool and
+  ordinary per-case errors contribute finite counts. Hard native
+  faults remain unscored, prefix exceptions invalidate the candidate,
+  and strict property satisfaction retains per-case observations and
+  ordinary error outcomes separately. No fake satisfaction gate,
+  duplicate CPU measurement or Python runtime path.
+- Source characterization: 16 new repeated fixed corpus requests
+  (five candidate invocations each) use actual source
+  `make_property_fitness`, checking scores, printed effects, exact
+  prefix binding order, mixed numeric/size/mandatory goals, repeated
+  candidates, ordinary exceptions and non-Bool returns. Eight new
+  actual linked source requests use actual source
+  `property_corpora_for_target` and `make_property_fitness`, including
+  Bool/Int and refined inputs, multiple relevant properties, irrelevant
+  properties (also unavailable input type), mixed and mandatory goals.
+  Source runtime sampler and strict gate remain independently tested.
+  The dedicated PATH-absent assessment/search smoke has **478
+  requests, zero mismatches** (454 + 24). Required LLVM Rust suite:
+  **316 tests passed**, including a new hard-fault/prefix distinction
+  test. 91 focused original Python tests passed, one skipped.
+  Existing strict scalar runtime specifications (104 actual checked
+  source candidates) and solver-selected runtime checks (13 queries,
+  26 candidates) passed, as did 21 runtime and 17 refinement/precheck
+  native execution smokes. Independent LLVM machine smoke: 588 actual
+  NDArray checked-source calls, zero mismatches, LLVM 19.1.7.
+  Both native installed LLVM CLI modes: 65 exact results each plus
+  contract/unsupported/resource/library guards. Normal installed CLI:
+  49 exact, one error class, five guards and two cache cases.
+  Strict all-target/all-feature build, required LLVM tests, Clippy,
+  format, generated tables and pre-commit passed. No Python
+  production/dependency changes. Remaining: real resource objectives,
+  typeclasses, joint products/backends and product CLI/LSP/GPU/public
+  integration; no merge or cutover.
+- Checkpoint 80 hosted Docs and all example shards (including shard 5)
+  succeeded; Python full-suite remained at 32 known upstream
+  dependency failures (31 cvc5 construction API and one removed
+  scikit-learn class; 7,551 passed/302 skipped/30 subtests);
+  optional RL MCTS had the same cvc5 failure and 42 passing tests.
+  Rust hosted workflow still running at 02:56 UTC.
+- Final exact full differential: **69,180 actual requests, zero
+  mismatches** (69,156 + 24). Two existing nonunique SMT streams
+  independently source-validated (17 native / 12 source terms),
+  not ordered equality. Full aggregate completed 03:01 UTC.

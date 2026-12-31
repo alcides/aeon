@@ -180,6 +180,8 @@ struct LastCandidate {
 /// speculatively: a retained prefix array could hold a candidate closure.
 /// Runtime's binding budget remains a hard, explicit resource guard.
 pub struct BundledFitness<'registry> {
+    registry: &'registry ConstructorRegistry,
+    properties: Vec<(Name, Vec<Term>)>,
     evaluator: Option<Evaluator<'registry>>,
     goals: Vec<Goal>,
     sizes: Vec<Option<SizePlan>>,
@@ -230,6 +232,38 @@ impl<'registry> BundledFitness<'registry> {
         registry: &'registry ConstructorRegistry,
         timeout_ms: u32,
     ) -> Result<Self> {
+        Self::with_properties(original, function, goals, &[], registry, timeout_ms)
+    }
+
+    pub fn with_properties(
+        original: &Term,
+        function: &Name,
+        goals: &[Goal],
+        corpora: &[crate::property_sampling::PropertyCorpus],
+        registry: &'registry ConstructorRegistry,
+        timeout_ms: u32,
+    ) -> Result<Self> {
+        let properties: Vec<_> = corpora
+            .iter()
+            .map(|corpus| {
+                (
+                    corpus.name.clone(),
+                    corpus
+                        .cases
+                        .iter()
+                        .map(|args| property_call(corpus, args))
+                        .collect(),
+                )
+            })
+            .collect();
+        if !goals
+            .iter()
+            .filter(|g| g.kind == GoalKind::Property)
+            .map(|g| &g.function)
+            .eq(properties.iter().map(|(name, _)| name))
+        {
+            return Err(unsupported("missing or misordered native property corpus"));
+        }
         if goals.iter().any(|g| {
             !matches!(
                 g.kind,
@@ -239,10 +273,11 @@ impl<'registry> BundledFitness<'registry> {
                     | GoalKind::Example
                     | GoalKind::Csv
                     | GoalKind::Constraint
+                    | GoalKind::Property
             )
         }) {
             return Err(unsupported(
-                "property and resource fitness require their native runtime plans",
+                "resource fitness requires a native runtime plan",
             ));
         }
         let sizes = goals
@@ -273,24 +308,28 @@ impl<'registry> BundledFitness<'registry> {
                 break;
             }
         }
-        let needs_runtime = goals.iter().any(|g| g.kind != GoalKind::Size);
+        let needs_runtime = goals
+            .iter()
+            .any(|g| !matches!(g.kind, GoalKind::Size | GoalKind::Property));
         let mut result = Self {
+            registry,
+            properties,
             evaluator: None,
             goals: goals.to_vec(),
             sizes,
             spine,
             anchor,
-            dynamic,
+            dynamic: needs_runtime && dynamic,
             prefix_env: 0,
             prefix_computed: HashMap::new(),
             setup_order: vec![],
             last: None,
         };
-        if needs_runtime {
+        if needs_runtime || !result.properties.is_empty() {
             let mut runtime =
                 make_runtime(Evaluator::new(registry), source, anchor, 0, HashMap::new());
             runtime.evaluator.deadline = Some(deadline(timeout_ms)?);
-            if !dynamic {
+            if needs_runtime && !dynamic {
                 for i in 0..anchor {
                     runtime.bind(i)?;
                 }
@@ -313,14 +352,16 @@ impl<'registry> BundledFitness<'registry> {
     }
 
     fn score_inner(
-        goals: &[Goal],
-        sizes: &[Option<SizePlan>],
+        &self,
         completed: &Term,
         runtime: &mut CandidateRuntime<'_, '_>,
         prefix_env: Env,
         failures: &mut HashSet<Name>,
         sliced: bool,
     ) -> Result<Vec<f64>> {
+        let goals = &self.goals;
+        let sizes = &self.sizes;
+        let mut properties = self.properties.iter();
         let compute_cached = |runtime: &mut CandidateRuntime<'_, '_>,
                               failures: &mut HashSet<Name>,
                               goal: &Goal|
@@ -399,6 +440,39 @@ impl<'registry> BundledFitness<'registry> {
             }
             if let Some(size) = size {
                 scores.push(size.score(completed).map_err(walk_error)?);
+            } else if goal.kind == GoalKind::Property {
+                let (name, calls) = properties
+                    .next()
+                    .ok_or_else(|| unsupported("missing property calls"))?;
+                let deadline = runtime.evaluator.deadline.ok_or(RuntimeSpecEnd::Timeout)?;
+                let mut property = make_runtime(
+                    Evaluator::new(self.registry),
+                    bindings(completed)?,
+                    self.anchor,
+                    0,
+                    HashMap::new(),
+                );
+                property.evaluator.deadline = Some(deadline);
+                let result = (|| {
+                    for i in 0..property.anchor {
+                        property.bind(i)?;
+                    }
+                    let (outcome, error) =
+                        evaluate_property_calls(&mut property, name, calls, deadline);
+                    outcome
+                        .failures
+                        .map(|n| n as f64)
+                        .ok_or_else(|| error.unwrap_or(RuntimeSpecEnd::ResourceLimit))
+                })();
+                runtime.order.extend(property.order);
+                runtime
+                    .evaluator
+                    .output
+                    .push_str(&property.evaluator.output);
+                scores.extend(objective_vector(
+                    &super::super::val(RuntimeValue::Float(result?)),
+                    &goal.length,
+                )?);
             } else if is_expression(goal) {
                 let value = if let Some(value) = expression_values.get(&goal.function) {
                     value.clone()
@@ -483,15 +557,7 @@ impl<'registry> BundledFitness<'registry> {
                 failures = last.failures;
             }
             invoked = true;
-            Self::score_inner(
-                &self.goals,
-                &self.sizes,
-                completed,
-                &mut runtime,
-                prefix_env,
-                &mut failures,
-                sliced,
-            )
+            self.score_inner(completed, &mut runtime, prefix_env, &mut failures, sliced)
         })();
         // Preserve the most recent source candidate cache, including ordinary
         // helper failures. Hard native faults are not cached as rejections.
@@ -695,6 +761,62 @@ mod tests {
         assert!(matches!(failed.end, RuntimeSpecEnd::Error { .. }));
         assert_eq!(failed.output, "");
         assert!(!failed.evaluated_bindings.contains(&obj)); // the failing binding never completed
+    }
+
+    #[test]
+    fn fixed_property_counts_ordinary_case_errors_but_not_hard_faults() {
+        let f = Name::new("f", 10);
+        let pre = Name::new("pre", 11);
+        let law = Name::new("law", 12);
+        let make = |candidate: Term, prefix: Term, property: Term| {
+            let_chain(vec![
+                (pre.clone(), prefix),
+                (f.clone(), candidate),
+                (law.clone(), property),
+            ])
+        };
+        let hole = Term::new(
+            TermNode::Hole {
+                name: Name::new("h", 13),
+            },
+            default_location(),
+        );
+        let registry = ConstructorRegistry::default();
+        let goals = [goal(law.clone(), 1, GoalKind::Property)];
+        let corpora = [crate::property_sampling::PropertyCorpus {
+            name: law.clone(),
+            args: vec![],
+            cases: vec![vec![], vec![]],
+            case_types: vec![vec![], vec![]],
+        }];
+        let original = make(hole, app("print", integer(99)), integer(0));
+        assert!(BundledFitness::new(&original, &f, &goals, &registry, 5000).is_err());
+        let mut scorer =
+            BundledFitness::with_properties(&original, &f, &goals, &corpora, &registry, 5000)
+                .unwrap();
+        assert_eq!(scorer.take_setup_effects(), (vec![], String::new()));
+        for value in [integer(1), app("native", text("1 // 0"))] {
+            let result = scorer.evaluate(&make(integer(1), app("print", integer(99)), value), 5000);
+            assert!(matches!(result.end, RuntimeSpecEnd::Passed));
+            assert_eq!(result.score_bits, vec![2f64.to_bits().to_string()]);
+            assert_eq!(result.output, "99\n");
+        }
+        let result = scorer.evaluate(
+            &make(
+                integer(1),
+                app("print", integer(99)),
+                app("native", text("abs(-3)")),
+            ),
+            5000,
+        );
+        assert!(matches!(result.end, RuntimeSpecEnd::Unsupported { .. }));
+        assert!(result.score_bits.is_empty());
+        let result = scorer.evaluate(
+            &make(integer(1), app("native", text("1 // 0")), integer(0)),
+            5000,
+        );
+        assert!(matches!(result.end, RuntimeSpecEnd::Error { .. }));
+        assert!(result.score_bits.is_empty());
     }
 
     #[test]

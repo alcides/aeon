@@ -827,7 +827,7 @@ pub fn scalar_samples(
         .collect()
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct PropertyCorpus {
     pub name: Name,
     pub args: Vec<(Name, Type)>,

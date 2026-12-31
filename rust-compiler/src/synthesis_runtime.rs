@@ -624,6 +624,81 @@ fn replace_suffix_tail(bindings: &[Binding<'_>], mut tail: Term) -> Term {
     tail
 }
 
+/// Execute prebuilt call spines with a separately bound property prefix.
+fn evaluate_property_calls(
+    runtime: &mut CandidateRuntime<'_, '_>,
+    name: &Name,
+    calls: &[Term],
+    deadline: std::time::Instant,
+) -> (PropertyOutcome, Option<RuntimeSpecEnd>) {
+    let mut outcome = PropertyOutcome {
+        name: name.clone(),
+        trials: vec![],
+        failures: None,
+    };
+    let mut failures = 0;
+    let mut first_error = None;
+    for call in calls {
+        if std::time::Instant::now() >= deadline {
+            outcome.trials.push(PropertyTrial::Timeout);
+
+            return (outcome, Some(RuntimeSpecEnd::Timeout));
+        }
+        let term = replace_suffix_tail(&runtime.bindings[runtime.anchor..], call.clone());
+        let evaluated = runtime.evaluator.eval(&term, runtime.env, 0);
+        let evaluated = if std::time::Instant::now() >= deadline {
+            Err(RuntimeError::Timeout)
+        } else {
+            evaluated
+        };
+        match evaluated.as_deref() {
+            Ok(RuntimeValue::Bool(true)) => outcome.trials.push(PropertyTrial::Passed),
+            Ok(RuntimeValue::Bool(false)) => {
+                outcome.trials.push(PropertyTrial::False);
+                failures += 1;
+            }
+            Ok(_) => {
+                outcome.trials.push(PropertyTrial::NonBoolean);
+                failures += 1;
+            }
+            Err(RuntimeError::Timeout) => {
+                outcome.trials.push(PropertyTrial::Timeout);
+
+                return (outcome, Some(RuntimeSpecEnd::Timeout));
+            }
+            Err(RuntimeError::ResourceLimit) => {
+                outcome.trials.push(PropertyTrial::ResourceLimit);
+
+                return (outcome, Some(RuntimeSpecEnd::ResourceLimit));
+            }
+            Err(RuntimeError::UnsupportedNative(reason)) => {
+                outcome.trials.push(PropertyTrial::Unsupported {
+                    reason: reason.clone(),
+                });
+
+                return (outcome, Some(unsupported(reason.clone())));
+            }
+            Err(error) => {
+                // Source counts a raised case as failure, but it does not
+                // constitute an independently observed false predicate.
+                let category = error.category().to_owned();
+                outcome.trials.push(PropertyTrial::Error {
+                    category: category.clone(),
+                });
+                failures += 1;
+                if first_error.is_none() {
+                    first_error = Some(RuntimeSpecEnd::Error {
+                        category,
+                        reason: format!("property {name} execution: {error:?}"),
+                    });
+                }
+            }
+        }
+    }
+    outcome.failures = Some(failures);
+    (outcome, first_error)
+}
+
 /// Execute each fixed source-shaped corpus against the checked completed
 /// program, as source make_property_fitness does. The static prefix is
 /// evaluated once per property; each argument tuple executes the entire
@@ -679,81 +754,22 @@ pub(crate) fn check_properties(
                 return report;
             }
         }
-        let mut outcome = PropertyOutcome {
-            name: corpus.name.clone(),
-            trials: vec![],
-            failures: None,
+        let calls: Vec<_> = corpus
+            .cases
+            .iter()
+            .map(|args| property_call(corpus, args))
+            .collect();
+        let (outcome, error) =
+            evaluate_property_calls(&mut runtime, &corpus.name, &calls, deadline);
+        let Some(failures) = outcome.failures else {
+            report.end = error.unwrap_or(RuntimeSpecEnd::ResourceLimit);
+            report.properties.push(outcome);
+            report.output.push_str(&runtime.evaluator.output);
+            return report;
         };
-        let mut failures = 0;
-        for args in &corpus.cases {
-            if std::time::Instant::now() >= deadline {
-                outcome.trials.push(PropertyTrial::Timeout);
-                report.end = RuntimeSpecEnd::Timeout;
-                report.properties.push(outcome);
-                report.output.push_str(&runtime.evaluator.output);
-                return report;
-            }
-            let term = replace_suffix_tail(
-                &runtime.bindings[runtime.anchor..],
-                property_call(corpus, args),
-            );
-            let evaluated = runtime.evaluator.eval(&term, runtime.env, 0);
-            let evaluated = if std::time::Instant::now() >= deadline {
-                Err(RuntimeError::Timeout)
-            } else {
-                evaluated
-            };
-            match evaluated.as_deref() {
-                Ok(RuntimeValue::Bool(true)) => outcome.trials.push(PropertyTrial::Passed),
-                Ok(RuntimeValue::Bool(false)) => {
-                    outcome.trials.push(PropertyTrial::False);
-                    failures += 1;
-                }
-                Ok(_) => {
-                    outcome.trials.push(PropertyTrial::NonBoolean);
-                    failures += 1;
-                }
-                Err(RuntimeError::Timeout) => {
-                    outcome.trials.push(PropertyTrial::Timeout);
-                    report.end = RuntimeSpecEnd::Timeout;
-                    report.properties.push(outcome);
-                    report.output.push_str(&runtime.evaluator.output);
-                    return report;
-                }
-                Err(RuntimeError::ResourceLimit) => {
-                    outcome.trials.push(PropertyTrial::ResourceLimit);
-                    report.end = RuntimeSpecEnd::ResourceLimit;
-                    report.properties.push(outcome);
-                    report.output.push_str(&runtime.evaluator.output);
-                    return report;
-                }
-                Err(RuntimeError::UnsupportedNative(reason)) => {
-                    outcome.trials.push(PropertyTrial::Unsupported {
-                        reason: reason.clone(),
-                    });
-                    report.end = unsupported(reason.clone());
-                    report.properties.push(outcome);
-                    report.output.push_str(&runtime.evaluator.output);
-                    return report;
-                }
-                Err(error) => {
-                    // Source counts a raised case as failure, but it does not
-                    // constitute an independently observed false predicate.
-                    let category = error.category().to_owned();
-                    outcome.trials.push(PropertyTrial::Error {
-                        category: category.clone(),
-                    });
-                    failures += 1;
-                    if first_error.is_none() {
-                        first_error = Some(RuntimeSpecEnd::Error {
-                            category,
-                            reason: format!("property {} execution: {error:?}", corpus.name),
-                        });
-                    }
-                }
-            }
+        if first_error.is_none() {
+            first_error = error;
         }
-        outcome.failures = Some(failures);
         if failures > 0 && first_failure.is_none() {
             first_failure = Some(RuntimeSpecEnd::Rejected {
                 function: corpus.name.clone(),

@@ -46,6 +46,8 @@ pub enum Request {
         original: Term,
         function: Name,
         goals: Vec<aeon_compiler::decorators::Goal>,
+        #[serde(default)]
+        corpora: Vec<aeon_compiler::property_sampling::PropertyCorpus>,
         completed: Vec<Term>,
         #[serde(default)]
         registry: ConstructorRegistry,
@@ -207,11 +209,14 @@ pub fn run(request: Request) -> Value {
                 original,
                 function,
                 goals,
+                corpora,
                 completed,
                 registry,
             } => {
                 use aeon_compiler::runtime::BundledFitness;
-                match BundledFitness::new(&original, &function, &goals, &registry, 5000) {
+                match BundledFitness::with_properties(
+                    &original, &function, &goals, &corpora, &registry, 5000,
+                ) {
                     Ok(mut fitness) => {
                         let (setup_bindings, setup_output) = fitness.take_setup_effects();
                         let scores: Vec<_> = completed

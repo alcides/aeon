@@ -267,6 +267,41 @@ def corpus():
     ):
         for length in (1, 2):
             yield scenario(nd_prefix + [(FUN, int_lit(0)), (arr_owner, make_nd), (OBJ, expr)], [goal(OBJ, length)])
+    # Property prefix is run per candidate per property, unlike the bundled
+    # numeric prefix. Each case executes the whole suffix, including errors.
+    law, law2, arg = [n(s, 880 + j) for j, s in enumerate(("law", "law2", "arg"))]
+    fixture = {
+        "name": encode("name", law),
+        "args": [[encode("name", arg), encode("type", I)]],
+        "cases": [[term(int_lit(v))] for v in (0, 1, 2, 1)],
+        "case_types": [[encode("type", I)]] * 4,
+    }
+    fixture2 = {**fixture, "name": encode("name", law2)}
+    for expr in (
+        app("==", T.Var(FUN), T.Var(arg)),
+        T.If(app("==", T.Var(arg), int_lit(0)), app("native", T.Literal("1 // 0", S)), T.Literal(True, B)),
+        T.Var(FUN),
+        T.Literal(True, B),
+    ):
+        entries = [
+            (PRE, prefix),
+            (FUN, int_lit(0)),
+            (SHARED, printed(T.Var(FUN), int_lit(1))),
+            (REQ, guard),
+            (OBJ, T.Var(SHARED)),
+            (law, T.Abstraction(arg, expr)),
+            (law2, T.Abstraction(arg, T.Literal(False, B))),
+        ]
+        for goals, corpora in (
+            ([goal(law, kind="property")], [fixture]),
+            ([goal(law, kind="property"), goal(law2, kind="property")], [fixture, fixture2]),
+            ([goal(OBJ), goal(law, kind="property"), goal(FUN, kind="size")], [fixture]),
+            ([goal(REQ, 0, "require"), goal(law, kind="property"), goal(OBJ)], [fixture]),
+        ):
+            query = scenario(entries, goals)
+            query["request"]["corpora"] = corpora
+            yield query
+
     # Actual compiled, QTT+CNF and independent source validator/evaluator.
     from llvm_cpu_differential import request as source_request
 
@@ -283,6 +318,14 @@ def corpus():
         "open Array; @multi_minimize_int(Array.mk_2{Int} f (f+1), 2) def f:Int:=?h;",
         "open Array; @require(f >= 1) @multi_minimize_int(Array.mk_2{Int} f (f+1), 2) def f:Int:=?h;",
         "@minimize_int(f 0) def f(n:Int):Int:=?h;",
+        "def f:Int:=?h; @property(6) def law(x:Bool):Bool:=(f=1)||x;",
+        "def f:Int:=?h; @property(6) def law(x:Int):Bool:=f=x;",
+        "@minimize_int(f) def f:Int:=?h; @property(6) def law(x:Bool):Bool:=(f=1)||x;",
+        "@require(f >= 1) @minimize_size def f:Int:=?h; @property(6) def law(x:Bool):Bool:=(f=1)||x;",
+        "def f:Int:=?h; @property(6) def law(x:Bool):Bool:=(f=1)||x; @property(4) def law2(x:Bool):Bool:=(f=2)||x;",
+        "def f:Int:=?h; @property(6) def irrelevant(x:Bool):Bool:=x;",
+        "type Empty; def f:Int:=?h; @property(3) def irrelevant(x:Empty):Bool:=true;",
+        "def f:Int:=?h; @property(3) def law(x:{v:Int|v=1}):Bool:=f=x;",
     ):
         query = source_request(source)
         query["op"] = "assessment"
@@ -326,9 +369,25 @@ def oracle(r):
         setup = io.StringIO()
         try:
             with contextlib.redirect_stdout(setup):
-                scorer = fitness_eval.make_bundled_fitness_evaluator(
-                    goals, EvaluationContext(evaluation_vars, reject_holes=True), target, original
-                )
+                from aeon.synthesis.pbt.runner import PropertyCorpus, PropertySpec, make_property_fitness
+
+                ectx = EvaluationContext(evaluation_vars, reject_holes=True)
+                properties = [
+                    make_property_fitness(
+                        PropertyCorpus(
+                            PropertySpec(
+                                decode("name", c["name"]),
+                                tuple((decode("name", n), decode("type", t)) for n, t in c["args"]),
+                                len(c["cases"]),
+                            ),
+                            tuple(tuple(decode("term", t) for t in case) for case in c["cases"]),
+                        ),
+                        ectx,
+                        target=target,
+                    )
+                    for c in r.get("corpora", [])
+                ]
+                scorer = fitness_eval.make_bundled_fitness_evaluator(goals, ectx, target, original, properties)
         except Exception as e:
             return {"setup_status": type(e).__name__}
         result = {"setup_output": setup.getvalue(), "setup_bindings": order.copy(), "scores": []}

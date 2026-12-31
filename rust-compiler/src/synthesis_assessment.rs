@@ -977,24 +977,34 @@ impl<'registry> LinkedAssessment<'registry> {
         context: TypingContext,
         site: crate::synthesis_problem::HoleSpec,
         metadata: crate::decorators::Metadata,
+        property_plan: crate::property_sampling::PropertyPlan,
         registry: &'registry ConstructorRegistry,
         timeout_ms: u32,
     ) -> Result<Self> {
-        let goals = metadata
+        let mut goals = metadata
             .get(&site.function)
-            .and_then(|m| m.goals.as_deref())
+            .and_then(|m| m.goals.clone())
             .unwrap_or_default();
-        if metadata.functions.iter().any(|(_, m)| m.property.is_some()) {
-            return Err(WalkError::Unsupported {
-                reason: "property fitness requires a native problem-local corpus plan".into(),
-            });
-        }
+        use crate::property_sampling::PropertyPlan;
+        let corpora = match property_plan {
+            PropertyPlan::Ready { corpora } => corpora,
+            PropertyPlan::Unsupported { reason } => return Err(WalkError::Unsupported { reason }),
+            PropertyPlan::ResourceLimit => return Err(WalkError::ResourceLimit),
+            PropertyPlan::Timeout => return Err(WalkError::Timeout),
+        };
+        goals.extend(corpora.iter().map(|corpus| Goal {
+            minimize: true,
+            length: crate::decorators::GoalLength::Integer(crate::ast::DecimalInt(1.into())),
+            function: corpus.name.clone(),
+            kind: crate::decorators::GoalKind::Property,
+        }));
         let has_goals = !goals.is_empty();
-        let minimize = minimize_flags(goals)?;
-        let fitness = crate::runtime::BundledFitness::new(
+        let minimize = minimize_flags(&goals)?;
+        let fitness = crate::runtime::BundledFitness::with_properties(
             &program,
             &site.function,
-            goals,
+            &goals,
+            &corpora,
             registry,
             timeout_ms,
         )

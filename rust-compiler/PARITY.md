@@ -3665,7 +3665,19 @@ String-tagged tuple displays (literal or computed) are explicitly
 unavailable outside the registered constructor ABI; no general host
 execution or constructor-forgery fallback.
 
-Property corpus fitness, CPU/energy objectives, typeclass component
+Property fitness for one ordinary linked site uses the independently
+prepared, fixed relevant corpora from the source-shaped property sampler.
+Append one minimized count per corpus to synthesis-local goals in source
+order, leaving global validation metadata unchanged. Irrelevant properties
+do not block ordinary synthesis. Prepare each corpus once and prebuild its
+call spines. Per candidate, mandatory goals run before numeric collection
+and ordered scoring; each property obtains its own actual newly evaluated
+prefix and executes the full suffix for each case. Non-True (including
+ordinary case exceptions) counts as a finite failure, not a verifier
+rejection. Prefix errors invalidate a candidate; hard native unsupported,
+timeout or resource failures never become scores. The strict property
+satisfaction gate still distinguishes ordinary case exceptions from
+observed false outcomes. CPU/energy objectives, typeclass component
 expansion, joint candidate products/backend scheduling and product
 CLI/LSP/GPU/public integration remain explicitly separate stages.
 Source direct complete-assessment protocols, actual repeated
