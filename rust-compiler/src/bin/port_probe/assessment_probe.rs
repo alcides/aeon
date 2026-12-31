@@ -37,6 +37,19 @@ pub enum Request {
         #[serde(default)]
         registry: ConstructorRegistry,
     },
+    ObjectiveVector {
+        value: aeon_compiler::ast::CoreValue,
+        tuple: bool,
+        length: aeon_compiler::decorators::GoalLength,
+    },
+    BundledFitness {
+        original: Term,
+        function: Name,
+        goals: Vec<aeon_compiler::decorators::Goal>,
+        completed: Vec<Term>,
+        #[serde(default)]
+        registry: ConstructorRegistry,
+    },
     TypedKeys {
         terms: Vec<Term>,
     },
@@ -181,6 +194,36 @@ pub fn run(request: Request) -> Value {
                 Ok(
                     json!({"changed":!std::sync::Arc::ptr_eq(&term.node,&out.node),"term":out,"fresh":fresh.count().to_string()}),
                 )
+            }
+            Request::ObjectiveVector {
+                value,
+                tuple,
+                length,
+            } => match aeon_compiler::runtime::objective_bits(&value, tuple, &length) {
+                Ok(bits) => Ok(json!({"status":"passed","score_bits":bits})),
+                Err(end) => Ok(json!({"end":end})),
+            },
+            Request::BundledFitness {
+                original,
+                function,
+                goals,
+                completed,
+                registry,
+            } => {
+                use aeon_compiler::runtime::BundledFitness;
+                match BundledFitness::new(&original, &function, &goals, &registry, 5000) {
+                    Ok(mut fitness) => {
+                        let (setup_bindings, setup_output) = fitness.take_setup_effects();
+                        let scores: Vec<_> = completed
+                            .iter()
+                            .map(|p| fitness.evaluate(p, 5000))
+                            .collect();
+                        Ok(
+                            json!({"setup_output":setup_output,"setup_bindings":setup_bindings,"scores":scores}),
+                        )
+                    }
+                    Err(end) => Ok(json!({"setup_end":end})),
+                }
             }
             Request::TypedKeys { terms } => {
                 let mut keys = vec![];

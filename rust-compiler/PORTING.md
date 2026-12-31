@@ -5916,3 +5916,78 @@ synthesis and public LSP/CLI.
   class; 7,551 passed, 302 skipped, 30 subtests) and optional
   RL MCTS the same cvc5 failure. No Python source change or
   claim of complete product migration.
+
+## Checkpoint 80 — native bundled numeric and mandatory runtime fitness
+
+- Replace the linked single ordinary-site size-only scorer with the
+  actual native bundled source runtime objective plan. Retain the
+  previous whole-QTT/CNF and verification-only constructor-sharing
+  validator, actual complete-assessment cache, and all four TDSyn
+  search modes. Numeric expression/example/CSV/constraint metadata
+  and mixed static size are scored; property and CPU/energy
+  objectives stay explicitly unavailable, not approximated. The
+  source strict satisfaction-only runtime/property gate is unchanged.
+- Problem-local evaluator prebinds the original exact target prefix
+  once before assessing candidates and retains actual closure
+  environment IDs and shared mutable arrays. An earlier open
+  prefix defers prebinding to each complete candidate; size-only
+  or no objectives do not evaluate even a failing prefix.
+  Runtime binding budget remains a native hard guard across
+  retained frames; no source memory or timing equivalence claim.
+- Mandatory requirements first, raw comparison to zero and
+  zero vector dimensions. Dependency slicing and most-recent
+  source-equal program cache share actual computed bindings or
+  ordinary helper failures through requirements/objectives; do
+  not reuse candidate values across different programs. With no
+  requirement the source entire suffix is walked before conversion,
+  including unrelated failures. Finite nonzero error objectives
+  are genuine scores, not hard specification rejection. Metadata
+  vector order, actual scalar/sequence conversion and normal
+  rejection vs unsupported/timeout/resource distinction retained.
+- Python 3.12 numeric conversion tests preserve exact float bits,
+  finite signed zero and huge-integer overflow, list/tuple dimension
+  and singleton rules, malformed numbers, underscores, Unicode 15.0
+  decimal digits, and actual list subclass vs custom NDArray/view
+  identity. No fabricated NumPy/scoring behavior. Restricted native
+  scalar expression AST supports real list and numeric tuple
+  displays with lexical dependency reads; string-tagged tuple
+  displays, including computed tags, cannot bypass the registry
+  checked constructor ABI. No arbitrary Python execution.
+- Dedicated PATH-absent assessment/search smoke **454 actual
+  source requests, zero mismatches**: 244 new including 179
+  real CPython scalar/vector conversions (all Unicode 15.0
+  decimal-zero blocks), 53 actual repeated bundled evaluations
+  (exact result bits, prefix/suffix output and binding order,
+  requirement-first rejection, failing prefix, shared alias
+  mutation, source cache, dynamic prefix, invalid dimensions,
+  actual managed Array vs NDArray/read-only views); 12 actual
+  checked-source linked numeric/mandatory mixed-objective
+  assessments (expression/min/max, examples, CSV, size,
+  require-only, multi-objective Array/native literal, require
+  plus vector). Source constraint metadata directly scored as
+  expression without claiming additional decorator/backend coverage.
+  315 required-LLVM Rust tests pass (three new direct tests)
+  and restored constructor registry guard including dynamic tag.
+  63 original focused Python tests passed, five skipped; prior
+  strict scalar runtime specification and native execution
+  smokes pass. Final full aggregate in progress at writing.
+  No Python production or dependency changes.
+- Final exact full differential: **69,156 actual requests,
+  zero mismatches** (68,912 + 244). Two existing nonunique
+  SMT streams independently validated (17 native / 12 source
+  terms, not ordered equality). Independent machine smoke:
+  588 actual checked-source NDArray CPU calls, zero mismatches,
+  LLVM 19.1.7. Installed LLVM CLI reference and native-only
+  modes each 65 exact results, one contract, three unsupported,
+  three resource and three library guards, zero mismatches.
+  Installed normal CLI: 49 exact, one error class, five guards
+  and two cache cases, zero mismatches. Required LLVM tests,
+  all-target/all-feature build, strict Clippy/fmt, generated
+  tables and final pre-commit pass. Prior checkpoint 79 hosted
+  Rust and Docs workflows passed. Python full suite retained
+  32 known upstream dependency failures (31 cvc5 construction
+  API, one scikit-learn removed class; 7,551 passed/302 skipped/
+  30 subtests), optional RL MCTS same cvc5 failure. Example
+  shard 5 again timed out checking wordsquare.ae (600.4 seconds,
+  252 passed), as previously observed in checkpoint 75.
+  Python production remains unchanged; no merge or cutover.

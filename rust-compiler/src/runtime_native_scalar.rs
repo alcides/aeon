@@ -1,4 +1,4 @@
-//! Restricted pure/scalar native expression ABI. RustPython is used only
+//! Restricted scalar and list/tuple-display native expression ABI. RustPython is used only
 //! as a syntax parser: no Python evaluator, module runtime, attributes,
 //! global/builtin lookup, dynamic imports, lambdas or comprehensions.
 //! The whole supported grammar is validated before evaluation.
@@ -20,6 +20,15 @@ fn supported(expr: &py::Expr, depth: usize, work: &mut usize) -> bool {
                 | py::Constant::Float(_)
                 | py::Constant::Str(_)
         ),
+        List(list) => list.elts.iter().all(|v| supported(v, depth + 1, work)),
+        Tuple(tuple) => {
+            // String-tagged tuples use the separate registry-checked ADT
+            // ABI. Never admit a literal forged constructor through the
+            // generic display grammar.
+            !tuple.elts.first().is_some_and(
+                |v| matches!(v, Constant(c) if matches!(c.value, py::Constant::Str(_))),
+            ) && tuple.elts.iter().all(|v| supported(v, depth + 1, work))
+        }
         Name(_) => true,
         UnaryOp(u) => {
             matches!(
@@ -117,6 +126,27 @@ impl Evaluator<'_> {
                 py::Constant::Str(s) => val(RuntimeValue::String(s.clone())),
                 _ => return Err(unsupported()),
             }),
+            List(list) => {
+                let values = list
+                    .elts
+                    .iter()
+                    .map(|value| self.scalar_expr(value, env, depth + 1, source))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(val(RuntimeValue::Array(RefCell::new(values))))
+            }
+            Tuple(tuple) => {
+                let mut values = Vec::with_capacity(tuple.elts.len());
+                for expr in &tuple.elts {
+                    let value = self.scalar_expr(expr, env, depth + 1, source)?;
+                    // A computed string tag is also not a valid general
+                    // tuple display. Preserve the checked constructor ABI.
+                    if values.is_empty() && matches!(&*value, RuntimeValue::String(_)) {
+                        return Err(unsupported());
+                    }
+                    values.push(value);
+                }
+                Ok(val(RuntimeValue::Tuple(values)))
+            }
             Name(n) => self.bare(env, n.id.as_str()).map_err(|_| unsupported()),
             UnaryOp(u) => {
                 let v = self.scalar_expr(&u.operand, env, depth + 1, source)?;
@@ -289,6 +319,16 @@ pub(super) fn scalar_native_names(source: &str) -> Option<Vec<String>> {
         use py::Expr::*;
         match e {
             Constant(_) => {}
+            List(list) => {
+                for value in &list.elts {
+                    collect(value, reads);
+                }
+            }
+            Tuple(tuple) => {
+                for value in &tuple.elts {
+                    collect(value, reads);
+                }
+            }
             Name(n) => reads.push(n.id.to_string()),
             UnaryOp(u) => collect(&u.operand, reads),
             BinOp(b) => {

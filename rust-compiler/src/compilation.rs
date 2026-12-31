@@ -794,15 +794,16 @@ impl CompilationSession {
     }
 
     /// Assess real candidate expressions for one ordinary linked site.
-    /// Currently static size objectives and the no-objective path are
-    /// available; runtime fitness or joint/typeclass search must not be
-    /// silently approximated by a size objective.
-    fn linked_size_assessment(
+    /// Static size and actual runtime numeric/mandatory fitness; joint,
+    /// property, resource and typeclass search retain explicit gates.
+    fn linked_assessment<'registry>(
         &mut self,
-        unit: &CompiledUnit,
+        unit: &'registry CompiledUnit,
         timeout_ms: u32,
-    ) -> Result<crate::synthesis_assessment::LinkedSizeAssessment, crate::search_walk::WalkError>
-    {
+    ) -> Result<
+        crate::synthesis_assessment::LinkedAssessment<'registry>,
+        crate::search_walk::WalkError,
+    > {
         if !unit.is_main || unit.remaining_holes.len() != 1 || !unit.deferred.is_empty() {
             return Err(
                 "candidate assessment requires one ordinary hole and no deferred work"
@@ -829,11 +830,13 @@ impl CompilationSession {
                 .into());
         }
         let spec = sites.pop().expect("single checked site");
-        crate::synthesis_assessment::LinkedSizeAssessment::new(
+        crate::synthesis_assessment::LinkedAssessment::new(
             program,
             linked.context,
             spec,
             linked.metadata,
+            &unit.registry,
+            timeout_ms,
         )
     }
 
@@ -848,7 +851,7 @@ impl CompilationSession {
         use crate::search_walk::WalkError;
         use crate::search_worklist::Partial;
         use crate::synthesis_assessment::{AssessmentOutcome, AssessmentState};
-        let site = self.linked_size_assessment(unit, timeout_ms)?;
+        let site = self.linked_assessment(unit, timeout_ms)?;
         let mut state =
             AssessmentState::new(site.has_goals, site.minimize.clone(), capacity, timeout_ms)?;
         let gate = |term: &crate::ast::Term| site.gate(term);
@@ -860,7 +863,7 @@ impl CompilationSession {
         let mut evaluate = |candidate: &crate::ast::Term,
                             _: &mut crate::name::FreshCounter,
                             _: &crate::inductives::ConstructorRegistry,
-                            _: u32| site.evaluate(candidate);
+                            ms: u32| site.evaluate(candidate, ms);
         let mut events = vec![];
         for term in candidates {
             let holes =
@@ -909,7 +912,7 @@ impl CompilationSession {
     ) -> Result<crate::search_walk::FullSearchReport, crate::search_walk::WalkError> {
         use crate::search_components::SkipPolicy;
         use crate::search_walk::{LazyWalker, full_enumerative_search, initial_partial};
-        let site = self.linked_size_assessment(unit, options.timeout_ms)?;
+        let site = self.linked_assessment(unit, options.timeout_ms)?;
         let policy = SkipPolicy {
             target: site.site.function.clone(),
             recursion: site
@@ -939,7 +942,7 @@ impl CompilationSession {
         let mut evaluate = |candidate: &crate::ast::Term,
                             _: &mut crate::name::FreshCounter,
                             _: &crate::inductives::ConstructorRegistry,
-                            _: u32| site.evaluate(candidate);
+                            ms: u32| site.evaluate(candidate, ms);
         if random {
             crate::search_walk::full_random_search(
                 &mut walker,

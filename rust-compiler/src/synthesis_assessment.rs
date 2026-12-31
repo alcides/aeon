@@ -17,6 +17,7 @@ use crate::{
 use num_bigint::BigInt;
 use serde::Serialize;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     sync::Arc,
     time::{Duration, Instant},
@@ -938,44 +939,66 @@ impl AssessmentState {
     }
 }
 
-/// Actual single linked site, shared by explicit assessment and eager
-/// grammar search. Only static size/no objectives are supported here.
-pub(crate) struct LinkedSizeAssessment {
+fn runtime_fitness_setup(end: crate::runtime::RuntimeSpecEnd) -> WalkError {
+    use crate::runtime::RuntimeSpecEnd;
+    match end {
+        RuntimeSpecEnd::ResourceLimit => WalkError::ResourceLimit,
+        RuntimeSpecEnd::Timeout => WalkError::Timeout,
+        RuntimeSpecEnd::Unsupported { reason } | RuntimeSpecEnd::Skipped { reason } => {
+            WalkError::Unsupported { reason }
+        }
+        other => WalkError::Unsupported {
+            reason: format!("fitness setup failed: {other:?}"),
+        },
+    }
+}
+fn runtime_fitness_fault(end: crate::runtime::RuntimeSpecEnd) -> AssessmentFault {
+    use crate::runtime::RuntimeSpecEnd;
+    match end {
+        RuntimeSpecEnd::Rejected { .. } | RuntimeSpecEnd::Error { .. } => AssessmentFault::Invalid,
+        other => AssessmentFault::Hard(runtime_fitness_setup(other)),
+    }
+}
+
+/// Actual single linked site, shared by explicit assessment and full
+/// grammar search. Runtime fitness owns problem-local prefix state.
+pub(crate) struct LinkedAssessment<'registry> {
     pub program: Term,
     pub context: TypingContext,
     pub site: crate::synthesis_problem::HoleSpec,
     pub metadata: crate::decorators::Metadata,
     pub has_goals: bool,
     pub minimize: Vec<bool>,
-    plans: Vec<SizePlan>,
+    fitness: RefCell<crate::runtime::BundledFitness<'registry>>,
 }
-impl LinkedSizeAssessment {
+impl<'registry> LinkedAssessment<'registry> {
     pub(crate) fn new(
         program: Term,
         context: TypingContext,
         site: crate::synthesis_problem::HoleSpec,
         metadata: crate::decorators::Metadata,
+        registry: &'registry ConstructorRegistry,
+        timeout_ms: u32,
     ) -> Result<Self> {
-        use crate::decorators::GoalKind;
         let goals = metadata
             .get(&site.function)
             .and_then(|m| m.goals.as_deref())
             .unwrap_or_default();
-        if goals.iter().any(|g| g.kind != GoalKind::Size)
-            || metadata.functions.iter().any(|(_, m)| m.property.is_some())
-        {
+        if metadata.functions.iter().any(|(_, m)| m.property.is_some()) {
             return Err(WalkError::Unsupported {
-                reason:
-                    "native assessment seam currently accepts only static size or no objectives"
-                        .into(),
+                reason: "property fitness requires a native problem-local corpus plan".into(),
             });
         }
         let has_goals = !goals.is_empty();
         let minimize = minimize_flags(goals)?;
-        let plans = goals
-            .iter()
-            .map(|g| SizePlan::new(&program, &g.function))
-            .collect::<Result<Vec<_>>>()?;
+        let fitness = crate::runtime::BundledFitness::new(
+            &program,
+            &site.function,
+            goals,
+            registry,
+            timeout_ms,
+        )
+        .map_err(runtime_fitness_setup)?;
         Ok(Self {
             program,
             context,
@@ -983,7 +1006,7 @@ impl LinkedSizeAssessment {
             metadata,
             has_goals,
             minimize,
-            plans,
+            fitness: RefCell::new(fitness),
         })
     }
     fn replacements(&self, term: &Term) -> HashMap<Name, Term> {
@@ -1034,16 +1057,16 @@ impl LinkedSizeAssessment {
     pub(crate) fn evaluate(
         &self,
         candidate: &Term,
+        ms: u32,
     ) -> std::result::Result<Observed<Vec<f64>>, AssessmentFault> {
         let completed = self
             .replace(candidate)
             .map_err(|reason| AssessmentFault::Hard(reason.into()))?;
         let score = self
-            .plans
-            .iter()
-            .map(|plan| plan.score(&completed))
-            .collect::<Result<Vec<_>>>()
-            .map_err(AssessmentFault::Hard)?;
+            .fitness
+            .borrow_mut()
+            .evaluate_scores(&completed, ms)
+            .map_err(runtime_fitness_fault)?;
         Ok(Observed {
             value: score,
             conclusive: true,

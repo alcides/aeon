@@ -258,9 +258,9 @@ fn references(
     Ok(())
 }
 
-struct CandidateRuntime<'a> {
-    evaluator: Evaluator<'a>,
-    bindings: Vec<Binding<'a>>,
+struct CandidateRuntime<'term, 'registry> {
+    evaluator: Evaluator<'registry>,
+    bindings: Vec<Binding<'term>>,
     indices: HashMap<Name, usize>,
     env: Env,
     computed: HashMap<Name, Value>,
@@ -268,11 +268,11 @@ struct CandidateRuntime<'a> {
     anchor: usize,
     observations: Vec<Observation>,
 }
-impl<'a> CandidateRuntime<'a> {
+impl<'term, 'registry> CandidateRuntime<'term, 'registry> {
     fn new(
-        original: &'a Term,
-        completed: &'a Term,
-        registry: &'a ConstructorRegistry,
+        original: &Term,
+        completed: &'term Term,
+        registry: &'registry ConstructorRegistry,
     ) -> Result<Self> {
         let source = bindings(original)?;
         let mut anchor = None;
@@ -1023,3 +1023,7 @@ mod tests {
         assert_eq!(expired.properties[0].failures, None);
     }
 }
+
+#[path = "runtime_fitness.rs"]
+mod runtime_fitness;
+pub use runtime_fitness::{BundledFitness, FitnessReport, objective_bits};

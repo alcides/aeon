@@ -500,6 +500,10 @@ def corpus():
             q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=5000, random=True, lazy=lazy)
             yield q
 
+    from runtime_fitness_differential import corpus as fitness_corpus
+
+    yield from fitness_corpus()
+
 
 class UI(SilentSynthesisUI):
     def __init__(self):
@@ -654,6 +658,10 @@ def oracle(q):
                     constructors.prepare_candidate if r["validation_only"] else constructors.bind_constructor_arguments
                 )(original)
                 return {"changed": value is not original, "term": term(value), "fresh": str(fresh_counter.counter)}
+            if kind in ("objective_vector", "bundled_fitness"):
+                from runtime_fitness_differential import oracle as fitness_oracle
+
+                return fitness_oracle(r)
             if kind == "typed_keys":
                 keys = []
                 classes = []
@@ -924,6 +932,10 @@ def oracle(q):
 
 def compare(q, native):
     expected = oracle(q)
+    if q["request"]["kind"] in ("objective_vector", "bundled_fitness"):
+        from runtime_fitness_differential import normalize_native
+
+        return normalize_native(q["request"], native), expected
     if q["request"]["kind"] in ("source", "lazy_prefix"):
         return normalize(native), expected
     if q["request"]["kind"] in ("full_eager", "source_full_eager") and "full" in native:

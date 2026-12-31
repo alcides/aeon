@@ -25,6 +25,7 @@ pub enum GoalKind {
     Size,
     Example,
     Csv,
+    Constraint,
     Require,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

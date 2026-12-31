@@ -3621,11 +3621,53 @@ full source search uses its wall budget and separate hard guards.
 The actual compiled linked single ordinary-site seam now assesses
 supplied candidates and drives full eager/lazy enumeration and eager/lazy
 random with whole surrounding ownership, bounded-CNF, validation
-constructor sharing and native whole-program checking, plus static
-size or no declared objectives. Other objective classes remain an
-explicit unavailable seam here, not size approximations. Typeclass
-component expansion, runtime/resource/multiobjective fitness and
-product backend/CLI/LSP
-scheduling remain separate stages. Source direct complete-assessment
-protocols, real full source search schedules and actual linked
-source validators are independently compared.
+constructor sharing and native whole-program checking, plus actual
+bundled runtime numeric/mandatory fitness and static size or no
+declared goals. The problem-local evaluator prebinds the exact
+original binding prefix before the target function once, before
+candidate admission. A dynamic prefix containing earlier holes
+instead evaluates from the completed program per invocation.
+Size-only/no-goal preparation never evaluates even a failing
+prefix. Retained prefix environment IDs and mutable list aliases are
+shared across candidates, not cloned or rebuilt. Runtime's hard
+binding budget remains cumulative and explicit; no claim of
+equivalence of memory reclamation or wall time.
+
+Mandatory requirements evaluate first in metadata order, comparing
+the actual helper value to numeric zero (including false/float
+signed zero), not coercing strings or vectors. A nonzero result
+rejects the candidate and contributes no dimensions. With any
+requirement, use the actual lexical dependency slice and share
+computed helper values/failures across goals for the most recent
+source-equal program, resetting the candidate cache for a different
+program. Without requirements walk the entire suffix once before
+converting scores, including potentially failing unrelated bindings.
+Collect expression/example/CSV/constraint helper values by identity
+in source order, then flatten together with size by metadata order.
+Nonzero finite example/CSV/constraint scores remain objective values;
+strict candidate satisfaction checks are a distinct existing gate.
+Ordinary evaluation exceptions invalidate a candidate; hard native
+unsupported, timeout or resource limits are not scored or cached as
+ordinary rejection. The present seam does not claim mutual recursive
+runtime dependency groups or arbitrary native host snippets.
+
+Numeric vector conversion follows CPython 3.12 scalar/list/tuple
+rules: exact dimension including singleton containers, finite
+IEEE-754 scores, Python Bool/Int/Float and numeric strings (Unicode
+15.0 decimal blocks, signs, exponents, whitespace and legal
+underscore separators). ManagedArray is a list subclass; Aeon's
+custom NDArray and read-only/borrowed views are not Python lists
+or float-convertible objects. No implicit NumPy conversion.
+Native list and numeric tuple displays execute actual supported AST
+elements in order under the bounded scalar expression parser; both
+lexical dependency inventory and evaluation use the same grammar.
+String-tagged tuple displays (literal or computed) are explicitly
+unavailable outside the registered constructor ABI; no general host
+execution or constructor-forgery fallback.
+
+Property corpus fitness, CPU/energy objectives, typeclass component
+expansion, joint candidate products/backend scheduling and product
+CLI/LSP/GPU/public integration remain explicitly separate stages.
+Source direct complete-assessment protocols, actual repeated
+runtime effects and numeric score vectors, real full source search
+schedules and actual linked source validators are independently compared.

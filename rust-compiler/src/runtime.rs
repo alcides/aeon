@@ -26,8 +26,8 @@ mod synthesis_runtime;
 pub use runtime_contracts::{Blame, ContractViolation};
 use runtime_contracts::{ContractClosure, ContractState};
 pub use synthesis_runtime::{
-    Observation, PropertyOutcome, PropertyRuntimeReport, PropertyTrial, RuntimeSpecEnd,
-    RuntimeSpecReport,
+    BundledFitness, FitnessReport, Observation, PropertyOutcome, PropertyRuntimeReport,
+    PropertyTrial, RuntimeSpecEnd, RuntimeSpecReport, objective_bits,
 };
 pub(crate) use synthesis_runtime::{check_properties, check_runtime};
 
@@ -1338,6 +1338,19 @@ mod tests {
             e.generated("('D_nil', )", 0, 0),
             Err(RuntimeError::UnsupportedNative(_))
         ));
+        let tagged = e
+            .child(
+                0,
+                Name::new("tag", 1),
+                val(RuntimeValue::String("D_nil".into())),
+            )
+            .unwrap();
+        assert!(matches!(
+            e.generated("(tag,)", tagged, 0),
+            Err(RuntimeError::UnsupportedNative(_))
+        ));
+        let displayed = e.generated("(1, 2)", 0, 0).unwrap();
+        assert!(matches!(&*displayed, RuntimeValue::Tuple(values) if values.len() == 2));
     }
     #[test]
     fn math_provider_must_be_present_and_does_not_leak_between_evaluators() {
