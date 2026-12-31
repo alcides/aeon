@@ -1,16 +1,21 @@
 """Actual source type universe, kind-aware matching and checked evidence."""
 
 from aeon.compilation.session import CompilationSession
-from aeon.core import types as Y
+from aeon.core import types as Y, terms as T
 from aeon.core.multiplicity import M1
-from aeon.synthesis.typeclasses import DictionaryResolver, match_types, type_universe
+from aeon.synthesis.typeclasses import DictionaryResolver, match_types, type_universe, prepare_typeclass_components
 from aeon.verification.constructor_registry import register_constructors
 from aeon.utils.name import fresh_counter
 from aeon.utils.location import FileLocation
 from ast_differential import encode, decode
 from core_typing_differential import ctx, n, v, ab, ref, lit, app, vr, ctor_entry, type_entry, var_entry
 
-KINDS = ("synthesis_type_universe", "synthesis_type_match", "synthesis_dictionary_resolve")
+KINDS = (
+    "synthesis_type_universe",
+    "synthesis_type_match",
+    "synthesis_dictionary_resolve",
+    "synthesis_typeclass_prepare",
+)
 I, B, F, S = Y.t_int, Y.t_bool, Y.t_float, Y.t_string
 BASE, STAR = Y.Kind.BASE, Y.Kind.STAR
 ARROW = Y.ArrowKind(BASE, BASE)
@@ -66,7 +71,103 @@ def resolve(entries, goal, goals, given=(), exclude=(), expired=False, registry=
     )
 
 
+def prepare(entries, goal, exclude=(), owner=None, expired=False, registry=None):
+    return req(
+        KINDS[3],
+        entries,
+        goal=encode("type", goal),
+        exclude=encode("names", exclude),
+        owner=encode("name", owner) if owner is not None else None,
+        expired=expired,
+        registry=registry
+        or {"groups": {}, "parameter_counts": {}, "fields": {}, "measures": {}, "structural_measures": {}},
+    )
+
+
+def prepare_corpus():
+    cty, dty = tc(C, A), tc(D, A)
+    dict_arg, second, method, owner, global_dict, local_dict, arg = (
+        n("evidence", 401),
+        n("second", 402),
+        n("methodÜ", 403),
+        n("owner", 404),
+        n("global", 405),
+        n("local", 406),
+        n("x", 407),
+    )
+    concrete = [cls(C, [a]), cls(D, [a]), ctor_entry(LIST, [a]), cls(H, [f], [ARROW]), ctor_entry(PAIR, [a, b])]
+    owner_entry = var_entry(owner, ab(I, I, x))
+    global_entry = var_entry(global_dict, tc(C, I))
+    local_entry = var_entry(local_dict, tc(C, I))
+    method_entry = var_entry(method, forall(a, ab(cty, ab(A, A, x), dict_arg)))
+    simple = concrete + [global_entry, method_entry, owner_entry, var_entry(arg, I)]
+    for es in (
+        [],
+        [ctor_entry(C, [a]), method_entry],
+        concrete + [method_entry, owner_entry],
+        simple,
+        simple + [local_entry],
+    ):
+        for goal in (I, B):
+            yield prepare(es, goal, exclude=(owner,))
+    yield prepare(simple, I, exclude=(owner,), expired=True)
+    yield prepare(simple, I, exclude=(owner, method))
+    yield prepare(simple + [local_entry], I, exclude=(owner,), owner=global_dict)
+    yield prepare(simple + [local_entry], I, exclude=(owner, local_dict))
+    yield prepare(simple + [local_entry], I, exclude=(owner, local_dict), owner=owner)
+    yield prepare(simple + [var_entry(n("x", 408), I)], I, exclude=(owner,))
+    # Multiple arguments, source refinement-check rejects the wrong existing value.
+    refined = ref(I, app(">", vr("v", 133), lit(0)))
+    method2 = var_entry(n("refined", 410), ab(tc(C, I), ab(refined, ab(I, B, second), arg), dict_arg))
+    yield prepare(
+        concrete + [global_entry, method2, var_entry(arg, I), var_entry(second, refined), owner_entry],
+        B,
+        exclude=(owner,),
+    )
+    # Several dictionaries, superclass projection, nested prerequisite, and all-dictionary providers.
+    project = var_entry(n("project", 411), forall(a, ab(dty, cty, dict_arg)))
+    combined = var_entry(n("multi", 412), forall(a, ab(cty, ab(dty, ab(A, A, x), second), dict_arg)))
+    given_d = var_entry(n("given_d", 413), tc(D, I))
+    recurse = var_entry(n("recurse", 414), forall(a, ab(cty, tc(C, tc(LIST, A)), dict_arg)))
+    for es in (
+        simple + [project, given_d, combined],
+        simple + [project, combined],
+        simple + [recurse, var_entry(n("seq", 415), tc(LIST, I))],
+    ):
+        yield prepare(es, I, exclude=(owner,))
+        yield prepare(es, tc(LIST, I), exclude=(owner,))
+    # Unrelated polymorphic arguments are enumerated only after the
+    # now-kind-correct dictionary constraint succeeds.
+    poly = var_entry(n("poly", 416), forall(a, forall(b, ab(cty, ab(Y.TypeVar(b), A, x), dict_arg))))
+    yield prepare(simple + [poly, var_entry(n("bool", 417), B)], I, exclude=(owner,))
+    yield prepare(concrete + [poly], I)
+    # Higher-kinded scoped class and partial constructor instantiation.
+    higher = var_entry(n("higher", 418), forall(f, forall(a, ab(tc(H, tc(f)), ab(A, tc(f, A), x), dict_arg)), ARROW))
+    for ctor in (tc(LIST), tc(PAIR, I)):
+        yield prepare(
+            concrete + [higher, var_entry(n("higher_given", 419), tc(H, ctor)), var_entry(arg, I)],
+            tc(ctor.name, *ctor.args, I),
+        )
+    # No raw constructor can manufacture evidence.
+    registry = {
+        "groups": {"C": ["C_make"]},
+        "parameter_counts": {"C": 1},
+        "fields": {},
+        "measures": {},
+        "structural_measures": {},
+    }
+    yield prepare(
+        concrete + [method_entry, var_entry(n("C_make", 420), tc(C, I)), var_entry(arg, I)], I, registry=registry
+    )
+    # Non-class datatype, absent owner, same-spelling distinct binder ID.
+    yield prepare(
+        concrete + [method_entry, global_entry, var_entry(n("owner", 450), B), var_entry(arg, I)], I, owner=owner
+    )
+    yield prepare(concrete + [method_entry, global_entry, var_entry(n("global", 451), B), var_entry(arg, I)], I)
+
+
 def corpus():
+    yield from prepare_corpus()
     constructors = [
         ctor_entry(PAIR, [a, b]),
         ctor_entry(LIST, [a]),
@@ -231,6 +332,38 @@ def _oracle(r):
     reg = r["registry"]
     for name, cs in reg["groups"].items():
         register_constructors(name, cs, reg["parameter_counts"].get(name, 0), reg["fields"])
+    if r["kind"] == KINDS[3]:
+        prepared = prepare_typeclass_components(
+            context,
+            decode("type", r["goal"]),
+            exclude=frozenset(decode("names", r["exclude"])),
+            owner=decode("name", r["owner"]) if r["owner"] is not None else None,
+            deadline=0 if r["expired"] else float("inf"),
+        )
+        definitions = []
+        expanded = []
+        simplified = []
+        from aeon.optimization.normal_form import simplify_boolean_conditionals
+
+        for name, term in prepared.definitions.items():
+            definitions.append(
+                [encode("name", name), encode("type", prepared.context.type_of(name)), encode("term", term)]
+            )
+            variable, hole = T.Var(name), T.Hole(name)
+            for candidate in (variable, hole, T.Application(variable, hole), T.Abstraction(name, variable)):
+                expanded.append(encode("term", prepared.expand(candidate)))
+            identity = T.If(variable, T.Literal(True, B), T.Literal(False, B))
+            reversed_cond = T.If(variable, T.Literal(False, B), T.Literal(True, B))
+            refinement = T.RefinementApplication(identity, identity)
+            for candidate in (identity, reversed_cond, refinement):
+                simplified.append(encode("term", simplify_boolean_conditionals(prepared.expand(candidate))))
+        return {
+            "definitions": definitions,
+            "vars": [[encode("name", n), encode("type", ty)] for n, ty in prepared.context.concrete_vars()],
+            "expanded": expanded,
+            "simplified": simplified,
+            "fresh": str(fresh_counter.counter),
+        }
     resolver = DictionaryResolver(
         context,
         type_universe(context, decode("type", r["goal"])),

@@ -639,6 +639,309 @@ struct ProviderSelection<'a> {
     only_given: bool,
 }
 
+/// Definitions are ordered exactly as their ordinary lexical aliases were
+/// appended. The original context remains the only evidence/validation scope.
+pub struct TypeclassComponents {
+    pub context: TypingContext,
+    pub definitions: Vec<(Name, Type, Term)>,
+}
+impl TypeclassComponents {
+    pub fn expand(&self, candidate: &Term) -> Result<Term> {
+        let mut candidate = candidate.clone();
+        for (name, _, definition) in &self.definitions {
+            candidate = crate::core_liquid::substitute_term(&candidate, definition, name)
+                .map_err(|e| format!("typeclass alias substitution: {e:?}"))?;
+        }
+        Ok(candidate)
+    }
+}
+
+/// Source final synthesis-result Boolean identity simplification. It does
+/// not evaluate/in-line terms, rewrite a refinement argument, or change
+/// recorded grammar candidates and scores.
+pub fn simplify_boolean_conditionals(term: &Term) -> Result<Term> {
+    fn visit(term: &Term, depth: usize, work: &mut usize) -> Result<Term> {
+        use crate::ast::CoreValue;
+        *work += 1;
+        if depth > 512 || *work > 100_000 {
+            return Err("result simplification resource limit".into());
+        }
+        let mut node = (*term.node).clone();
+        let mut go = |child: &mut Term| -> Result<()> {
+            *child = visit(child, depth + 1, work)?;
+            Ok(())
+        };
+        match &mut node {
+            TermNode::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                go(cond)?;
+                go(then)?;
+                go(otherwise)?;
+                let bool_ty = Type::builtin("Bool");
+                if matches!(&*then.node, TermNode::Literal { literal: CoreValue::Bool(true), ty } if ty.source_eq(&bool_ty))
+                    && matches!(&*otherwise.node, TermNode::Literal { literal: CoreValue::Bool(false), ty } if ty.source_eq(&bool_ty))
+                {
+                    return Ok(cond.clone());
+                }
+            }
+            TermNode::Let {
+                var_value, body, ..
+            }
+            | TermNode::Rec {
+                var_value, body, ..
+            } => {
+                go(var_value)?;
+                go(body)?;
+            }
+            TermNode::Application { fun, arg } => {
+                go(fun)?;
+                go(arg)?;
+            }
+            TermNode::Annotation { expr, .. } => go(expr)?,
+            TermNode::Abstraction { body, .. }
+            | TermNode::TypeAbstraction { body, .. }
+            | TermNode::RefinementAbstraction { body, .. }
+            | TermNode::TypeApplication { body, .. }
+            | TermNode::RefinementApplication { body, .. } => go(body)?,
+            _ => return Ok(term.clone()),
+        }
+        Ok(Term::new(node, term.loc.clone()))
+    }
+    visit(term, 0, &mut 0)
+}
+/// Source prepare_typeclass_components, producing executable checked
+/// dictionary applications hidden behind monomorphic grammar bindings.
+pub struct PreparationOptions<'a> {
+    pub exclude: &'a HashSet<Name>,
+    pub owner: Option<&'a Name>,
+    pub deadline: Option<Instant>,
+    pub timeout_ms: u32,
+}
+pub fn prepare_typeclass_components(
+    ctx: &TypingContext,
+    goal: &Type,
+    registry: &ConstructorRegistry,
+    fresh: &mut FreshCounter,
+    options: PreparationOptions<'_>,
+) -> Result<TypeclassComponents> {
+    let PreparationOptions {
+        exclude,
+        owner,
+        deadline,
+        timeout_ms,
+    } = options;
+    let empty = TypeclassComponents {
+        context: ctx.snapshot(),
+        definitions: vec![],
+    };
+    if deadline.is_some_and(|d| Instant::now() >= d)
+        || !ctx.scope.entries().iter().any(|e| {
+            matches!(
+                e.data(),
+                BinderData::TypeConstructor {
+                    is_typeclass: true,
+                    ..
+                }
+            )
+        })
+    {
+        return Ok(empty);
+    }
+    let universe = type_universe(ctx, goal)?;
+    let owner = owner.or_else(|| {
+        if exclude.len() == 1 {
+            exclude.iter().next()
+        } else {
+            None
+        }
+    });
+    let mut local = HashSet::new();
+    let mut in_body = false;
+    for (name, _) in ctx.vars() {
+        if owner == Some(&name) {
+            in_body = true;
+        } else if in_body {
+            local.insert(name);
+        }
+    }
+    let resolver = DictionaryResolver::new(
+        ctx, &universe, registry, local, exclude, deadline, timeout_ms,
+    );
+    let mut preparation = Preparation {
+        resolver,
+        goal,
+        fresh,
+        prepared: empty,
+        values: ctx
+            .concrete_vars()
+            .into_iter()
+            .filter(|(n, _)| !exclude.contains(n))
+            .collect(),
+    };
+    for (name, ty) in ctx.concrete_vars() {
+        if exclude.contains(&name) {
+            continue;
+        }
+        let (_, body) = schema(&ty);
+        if matches!(&*body.node, TypeNode::Abstraction { var_type, .. } if preparation.resolver.is_dictionary(var_type))
+        {
+            preparation.instantiate(&name, variable(name.clone()), ty, 0)?;
+        }
+    }
+    Ok(preparation.prepared)
+}
+struct Preparation<'a, 'b> {
+    resolver: DictionaryResolver<'a>,
+    goal: &'a Type,
+    fresh: &'b mut FreshCounter,
+    prepared: TypeclassComponents,
+    values: Vec<(Name, Type)>,
+}
+impl Preparation<'_, '_> {
+    fn publish(&mut self, method: &Name, term: Term, ty: Type) {
+        let id = self.fresh.fresh();
+        let alias = Name::new(&format!("_method_{}_{id}", method.pretty()), id);
+        self.prepared.context = self.prepared.context.with_var(alias.clone(), ty.clone());
+        self.prepared.definitions.push((alias, ty, term));
+    }
+    fn checked_step(&mut self, depth: usize) -> Result<bool> {
+        if depth > 256 {
+            return Err("typeclass preparation depth limit".into());
+        }
+        self.resolver.tick()
+    }
+    fn instantiate(
+        &mut self,
+        method: &Name,
+        mut term: Term,
+        mut current: Type,
+        depth: usize,
+    ) -> Result<()> {
+        if !self.checked_step(depth)? {
+            return Ok(());
+        }
+        let (_, tail) = schema(&current);
+        if let TypeNode::Abstraction { var_type, .. } = &*tail.node
+            && self.resolver.is_dictionary(var_type)
+            && scoped_kind(self.resolver.ctx, var_type)?.is_some()
+            && self.resolver.resolve(var_type, self.fresh)?.is_none()
+        {
+            return Ok(());
+        }
+        if let TypeNode::Polymorphism { name, kind, body } = &*current.node {
+            for argument in self.resolver.universe {
+                if scoped_kind(self.resolver.ctx, argument)?
+                    .is_some_and(|k| k.compatible_with(kind))
+                {
+                    let applied = Term::new(
+                        TermNode::TypeApplication {
+                            body: term.clone(),
+                            ty: argument.clone(),
+                        },
+                        default_location(),
+                    );
+                    let ty = type_substitution(body, name, argument)
+                        .map_err(|e| format!("method type substitution: {e:?}"))?;
+                    self.instantiate(method, applied, ty, depth + 1)?;
+                }
+            }
+            return Ok(());
+        }
+        while let TypeNode::Abstraction {
+            var_name,
+            var_type,
+            result,
+            ..
+        } = &*current.node
+        {
+            if !self.resolver.is_dictionary(var_type) {
+                break;
+            }
+            let Some(evidence) = self.resolver.resolve(var_type, self.fresh)? else {
+                return Ok(());
+            };
+            current = substitution_in_type(
+                result,
+                &evidence,
+                var_name,
+                self.fresh,
+                self.resolver.registry,
+            )
+            .map_err(|e| format!("method evidence substitution: {e:?}"))?;
+            term = Term::new(
+                TermNode::Application {
+                    fun: term,
+                    arg: evidence,
+                },
+                default_location(),
+            );
+        }
+        if matches!(
+            &*current.node,
+            TypeNode::Polymorphism { .. } | TypeNode::RefinementPolymorphism { .. }
+        ) {
+            return Ok(());
+        }
+        // The source generator yields and publishes before visiting the next
+        // instantiation: available-call checks consume fresh names in between.
+        self.publish(method, term.clone(), current.clone());
+        if matches!(&*current.node, TypeNode::Abstraction { .. }) {
+            let mut result = &current;
+            while let TypeNode::Abstraction { result: r, .. } = &*result.node {
+                result = r;
+            }
+            if core_types_equal(&shape(result), &shape(self.goal)) {
+                self.available_calls(method, term, current, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+    fn available_calls(&mut self, method: &Name, term: Term, ty: Type, depth: usize) -> Result<()> {
+        if !self.checked_step(depth)? {
+            return Ok(());
+        }
+        let TypeNode::Abstraction {
+            var_name,
+            var_type,
+            result,
+            ..
+        } = &*ty.node
+        else {
+            if core_types_equal(&shape(&ty), &shape(self.goal)) {
+                self.publish(method, term, ty);
+            }
+            return Ok(());
+        };
+        // Only original concrete values, in source order. Never recursively
+        // apply previously published synthetic aliases.
+        for i in 0..self.values.len() {
+            let (name, value_ty) = &self.values[i];
+            if !core_types_equal(&shape(value_ty), &shape(var_type)) {
+                continue;
+            }
+            let value = variable(name.clone());
+            if !self.resolver.checked(&value, var_type, self.fresh)? {
+                continue;
+            }
+            let next_ty =
+                substitution_in_type(result, &value, var_name, self.fresh, self.resolver.registry)
+                    .map_err(|e| format!("method call substitution: {e:?}"))?;
+            let applied = Term::new(
+                TermNode::Application {
+                    fun: term.clone(),
+                    arg: value,
+                },
+                default_location(),
+            );
+            self.available_calls(method, applied, next_ty, depth + 1)?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -773,5 +1076,67 @@ mod tests {
             1000,
         );
         assert!(resolver.resolve(&goal, &mut fresh).unwrap().is_none());
+    }
+    #[test]
+    fn specialization_keeps_original_context_and_expands_calls() {
+        let a = Name::new("a", 19);
+        let class = Name::new("C", 20);
+        let method = Name::new("method", 21);
+        let evidence = Name::new("ev", 22);
+        let arg = Name::new("x", 23);
+        let i = Type::builtin("Int");
+        let ctx = TypingContext::new(vec![declaration(&class, &a, true)])
+            .with_var(
+                evidence.clone(),
+                constructor(class.clone(), vec![i.clone()]),
+            )
+            .with_var(
+                method.clone(),
+                abstraction(
+                    Name::new("d", 24),
+                    constructor(class, vec![i.clone()]),
+                    abstraction(Name::new("arg", 25), i.clone(), i.clone()),
+                ),
+            )
+            .with_var(arg.clone(), i.clone());
+        let registry = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let prepared = prepare_typeclass_components(
+            &ctx,
+            &i,
+            &registry,
+            &mut fresh,
+            PreparationOptions {
+                exclude: &HashSet::new(),
+                owner: None,
+                deadline: None,
+                timeout_ms: 1000,
+            },
+        )
+        .unwrap();
+        assert_eq!(prepared.definitions.len(), 2);
+        let (alias, ty, definition) = &prepared.definitions[1];
+        assert_eq!(ty, &i);
+        assert!(ctx.scope.type_of(alias).is_none());
+        assert_eq!(prepared.context.scope.type_of(alias), Some(i));
+        let expanded = prepared.expand(&variable(alias.clone())).unwrap();
+        assert_eq!(&expanded, definition);
+        let TermNode::Application {
+            fun,
+            arg: actual_arg,
+        } = &*expanded.node
+        else {
+            panic!("expected fully applied alias");
+        };
+        assert_eq!(actual_arg, &variable(arg));
+        let TermNode::Application {
+            fun,
+            arg: actual_evidence,
+        } = &*fun.node
+        else {
+            panic!("expected checked evidence");
+        };
+        assert_eq!(fun, &variable(method));
+        assert_eq!(actual_evidence, &variable(evidence));
     }
 }

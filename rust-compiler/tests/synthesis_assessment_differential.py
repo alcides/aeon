@@ -86,6 +86,41 @@ def install_registry(r):
         register_constructors(name, cs, r.get("parameter_counts", {}).get(name, 0), r.get("fields", {}))
 
 
+def source_alias_candidates(request, method):
+    """Characterize aliases from the actual source compiler's lexical hole scope."""
+    from aeon.facade.driver import AeonDriver, AeonConfig
+    from aeon.synthesis.identification import incomplete_functions_and_holes, get_holes_info
+    from aeon.synthesis.fitness_eval import without_main_placeholder
+    from aeon.synthesis.typeclasses import prepare_typeclass_components
+
+    old, cwd = fresh_counter.counter, os.getcwd()
+    try:
+        fresh_counter.counter = 0
+        os.chdir(request["cwd"])
+        driver = AeonDriver(AeonConfig("none", SilentSynthesisUI(), 0, no_main=True, check_only=True))
+        assert not driver.parse(request["path"])
+        with driver.session.activate():
+            program = without_main_placeholder(driver.core)
+            targets = incomplete_functions_and_holes(driver.typing_ctx, program)
+            [(fun, [name])] = targets
+            goal, local = get_holes_info(driver.typing_ctx, program, Y.Top(), targets, refined_types=True)[name]
+            components = prepare_typeclass_components(local, goal, exclude=frozenset({fun}))
+            from aeon.core.equality import core_type_equality
+            from aeon.synthesis.typeclasses import _shape
+
+            aliases = [
+                T.Var(n)
+                for n in components.definitions
+                if n.name.startswith(f"_method_{method}_")
+                and core_type_equality(_shape(components.context.type_of(n)), _shape(goal))
+            ]
+            assert aliases, (method, goal, list(components.definitions))
+            return aliases
+    finally:
+        fresh_counter.counter = old
+        os.chdir(cwd)
+
+
 def corpus():
     nested = app(MAKE, app(MAKE, NIL))
     pair = app(PAIR, app(MAKE, integer(1)), app(MAKE, integer(2)))
@@ -500,6 +535,62 @@ def corpus():
             q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=5000, random=True, lazy=lazy)
             yield q
 
+    # Actual source method selection: the goal is abstract, no ordinary
+    # value can fabricate it; the supplied Convert dictionary is required.
+    source = """class Convert (a:B) (b:B) where
+        convert : (x:a) -> b;
+        instance : Convert Int Bool where convert x := x > 0;
+        def applyConvert [Convert a b] (x:a) : b := ?body;
+        """
+    for random in (False, True):
+        for lazy in (False, True):
+            q = source_request(source)
+            q["op"] = "assessment"
+            q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=5000, lazy=lazy, random=random)
+            q["typeclass_linked"] = "convert"
+            yield q
+    source = """inductive Box a | box (x:a) : (Box a)
+        class Pointed (f:B -> B) where pure : forall a:B, (x:a) -> (f a);
+        instance : Pointed Box where pure x := Box.box x;
+        def wrap [Pointed f] (x:a) : (f a) := ?body;
+        """
+    for lazy in (False, True):
+        q = source_request(source)
+        q["op"] = "assessment"
+        q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=5000, lazy=lazy)
+        q["typeclass_linked"] = "pure"
+        yield q
+
+    # Fixed alias candidates exercise the actual linked whole checker, QTT,
+    # and bundled numeric/size evaluation without timing-dependent Pareto search.
+    source = """class Squares (a:B) where sumSquares : (x:a) -> {r:a | r=x*x};
+        instance : Squares Int where sumSquares x := x*x;
+        @minimize_int(square 7)
+        @minimize_size
+        def square(x:Int):{r:Int|r=x*x}:=?body;
+        """
+    q = source_request(source)
+    aliases = source_alias_candidates(q["request"], "sumSquares")
+    q["op"] = "assessment"
+    q["request"].update(
+        kind="source", candidates=[term(t) for t in (integer(0), *aliases, aliases[0])], capacity=8, seed="7"
+    )
+    q["typeclass_linked"] = "sumSquares"
+    yield q
+
+    # Alias itself appears to be one ordinary variable, but after expansion
+    # a call may consume the same linear argument twice. Whole-program QTT
+    # must reject it before the complete checker sees the candidate.
+    source = """class Combine (a:B) (b:B) where combine : (1 x:a) -> (1 y:a) -> b;
+        def result [Combine a b] (1 x:a) (1 y:a) : b := ?body;
+        """
+    q = source_request(source)
+    aliases = source_alias_candidates(q["request"], "combine")
+    q["op"] = "assessment"
+    q["request"].update(kind="source", candidates=[term(t) for t in aliases], capacity=8, seed="7")
+    q["typeclass_linked"] = "combine"
+    yield q
+
     from runtime_fitness_differential import corpus as fitness_corpus
 
     yield from fitness_corpus()
@@ -565,7 +656,9 @@ def assessments(candidates, validate, evaluate, has_goals, minimize, capacity, s
     }
 
 
-def observe_full(search, context, goal, validator, target, metadata, budget_ms, get_count, skip=None):
+def observe_full(
+    search, context, goal, validator, target, metadata, budget_ms, get_count, skip=None, selected_output=None
+):
     from unittest.mock import patch
     from contextlib import nullcontext
     from aeon.synthesis.api import SynthesisNotSuccessful
@@ -622,6 +715,8 @@ def observe_full(search, context, goal, validator, target, metadata, budget_ms, 
             )
         except SynthesisNotSuccessful:
             selected = None
+    if selected_output is not None:
+        selected_output.append(selected)
     result = normalize(
         {
             "report": {
@@ -807,19 +902,58 @@ def oracle(q):
                                 direction="both" if r["both"] else "backward",
                                 expansion="lazy" if r.get("lazy") else "eager",
                             )
-                            local = search.prepare_context(local, program, fun, driver.metadata)
+                            from time import monotonic
+                            from aeon.synthesis.typeclasses import prepare_typeclass_components
+                            from aeon.optimization.normal_form import simplify_boolean_conditionals
+
+                            prepared_at = monotonic()
+                            components = prepare_typeclass_components(
+                                local,
+                                goal,
+                                exclude=frozenset({fun}),
+                                deadline=prepared_at + r["budget_ms"] / 1000,
+                            )
+                            remaining_ms = max(0, r["budget_ms"] - 1000 * (monotonic() - prepared_at))
+                            local = search.prepare_context(components.context, program, fun, driver.metadata)
                             count = 0
                             actual_validate = validator.validate
 
                             def count_validate(candidate):
                                 nonlocal count
                                 count += 1
-                                return actual_validate(candidate)
+                                return actual_validate(components.expand(candidate))
 
-                            validator = QTTValidator(count_validate, replace_candidate, context)
-                            result = observe_full(
-                                search, local, goal, validator, fun, driver.metadata, r["budget_ms"], lambda: count
+                            validator = QTTValidator(
+                                count_validate,
+                                lambda candidate: replace_candidate(components.expand(candidate)),
+                                context,
                             )
+                            selected_output = []
+                            result = observe_full(
+                                search,
+                                local,
+                                goal,
+                                validator,
+                                fun,
+                                driver.metadata,
+                                remaining_ms,
+                                lambda: count,
+                                selected_output=selected_output,
+                            )
+                            if components.definitions and result["report"]["selected"] is not None:
+                                # Observe the backend trace raw; final entrypoint result expands the alias.
+                                selected = result["report"]["selected"]
+                                # observe_full normalizes locations; preserve the real selected term separately.
+                                raw = selected_output[0]
+                                if raw is not None:
+                                    if actual_validate(components.expand(raw)):
+                                        result["report"]["selected"] = normalize(
+                                            term(simplify_boolean_conditionals(components.expand(raw)))
+                                        )
+                                    else:
+                                        result["report"]["selected"] = None
+                                else:
+                                    raise AssertionError(f"missing raw selected for {selected}")
                             result.pop("validated", None)
                             return result
                         from aeon.synthesis.pbt.runner import property_corpora_for_target, make_property_fitness
@@ -843,6 +977,17 @@ def oracle(q):
                         goals.extend(Goal(True, 1, corpus.spec.name, "property") for corpus in corpora)
                         properties = [make_property_fitness(c, driver.evaluation_ctx, target=fun) for c in corpora]
                         score = make_bundled_fitness_evaluator(goals, driver.evaluation_ctx, fun, program, properties)
+                        from aeon.synthesis.typeclasses import prepare_typeclass_components
+                        from aeon.optimization.normal_form import simplify_boolean_conditionals
+
+                        components = prepare_typeclass_components(local, goal, exclude=frozenset({fun}))
+                        local = components.context
+                        actual_validate = validator.validate
+                        validator = QTTValidator(
+                            lambda candidate: actual_validate(components.expand(candidate)),
+                            lambda candidate: replace_candidate(components.expand(candidate)),
+                            context,
+                        )
                         count = 0
 
                         def validate(candidate):
@@ -864,13 +1009,18 @@ def oracle(q):
                         report = assessments(
                             candidates,
                             validate,
-                            lambda candidate: score(replace_candidate(candidate)),
+                            lambda candidate: score(replace_candidate(components.expand(candidate))),
                             bool(goals),
                             pareto.minimize_flags_from_goals(goals),
                             r["capacity"],
                             int(r["seed"]),
                             lambda: count,
                         )
+                        if components.definitions and report["selected"] is not None:
+                            expanded = components.expand(decode("term", report["selected"]))
+                            report["selected"] = (
+                                term(simplify_boolean_conditionals(expanded)) if actual_validate(expanded) else None
+                            )
                         if r.get("resource"):
                             from runtime_fitness_differential import resource_indices
 
@@ -952,6 +1102,19 @@ def oracle(q):
 
 
 def compare(q, native):
+    if method := q.get("typeclass_linked"):
+        report = native["full"]["report"] if "full" in native else native["report"]
+        assert report["selected"] is not None, (method, native)
+        selected = repr(report["selected"])
+        assert "_method_" not in selected and method in selected, (method, selected)
+        statuses = [event["status"] for event in report["events"]]
+        if method == "sumSquares":
+            assert statuses == ["invalid", "scored", "duplicate"], native
+            assert report["archive"][0]["score_bits"] == [bits(49.0), bits(6.0)], native
+        elif method == "combine":
+            assert statuses == ["ownership_rejected", "accepted"], native
+        else:
+            assert statuses[-1] == "accepted", native
     expected = oracle(q)
     if q["request"]["kind"] in ("objective_vector", "bundled_fitness"):
         from runtime_fitness_differential import normalize_native, compare_resource

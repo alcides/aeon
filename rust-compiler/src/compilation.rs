@@ -859,20 +859,50 @@ impl CompilationSession {
     ) -> Result<crate::synthesis_assessment::AssessmentReport, crate::search_walk::WalkError> {
         use crate::search_walk::WalkError;
         use crate::search_worklist::Partial;
-        use crate::synthesis_assessment::{AssessmentOutcome, AssessmentState};
+        use crate::synthesis_assessment::{AssessmentFault, AssessmentOutcome, AssessmentState};
+        use crate::synthesis_typeclasses::{PreparationOptions, prepare_typeclass_components};
         let site = self.linked_assessment(unit, timeout_ms)?;
+        let components = prepare_typeclass_components(
+            &site.site.ctx,
+            &site.site.ty,
+            &unit.registry,
+            &mut self.fresh,
+            PreparationOptions {
+                exclude: &std::collections::HashSet::from([site.site.function.clone()]),
+                owner: None,
+                deadline: Some(
+                    std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.into()),
+                ),
+                timeout_ms,
+            },
+        )?;
         let mut state =
             AssessmentState::new(site.has_goals, site.minimize.clone(), capacity, timeout_ms)?;
-        let gate = |term: &crate::ast::Term| site.gate(term);
-        let mut validate =
-            |candidate: &crate::ast::Term,
-             fresh: &mut crate::name::FreshCounter,
-             registry: &crate::inductives::ConstructorRegistry,
-             ms: u32| site.validate(candidate, fresh, registry, ms);
+        let gate = |term: &crate::ast::Term| site.gate(&components.expand(term)?);
+        let mut validate = |candidate: &crate::ast::Term,
+                            fresh: &mut crate::name::FreshCounter,
+                            registry: &crate::inductives::ConstructorRegistry,
+                            ms: u32| {
+            site.validate(
+                &components
+                    .expand(candidate)
+                    .map_err(|e| AssessmentFault::Hard(e.into()))?,
+                fresh,
+                registry,
+                ms,
+            )
+        };
         let mut evaluate = |candidate: &crate::ast::Term,
                             _: &mut crate::name::FreshCounter,
                             _: &crate::inductives::ConstructorRegistry,
-                            ms: u32| site.evaluate(candidate, ms);
+                            ms: u32| {
+            site.evaluate(
+                &components
+                    .expand(candidate)
+                    .map_err(|e| AssessmentFault::Hard(e.into()))?,
+                ms,
+            )
+        };
         let mut events = vec![];
         for term in candidates {
             let holes =
@@ -890,7 +920,7 @@ impl CompilationSession {
             };
             let event = state.assess(
                 &partial,
-                &site.site.ctx,
+                &components.context,
                 &mut self.fresh,
                 &unit.registry,
                 Some(&gate),
@@ -903,13 +933,21 @@ impl CompilationSession {
                 break;
             }
         }
-        state.finish(events, seed)
+        let mut report = state.finish(events, seed)?;
+        site.finish_typeclass_selection(
+            &components,
+            &mut report,
+            &mut self.fresh,
+            &unit.registry,
+            timeout_ms,
+        )?;
+        Ok(report)
     }
 
     /// The full source eager fair grammar loop, connected to the same
     /// whole linked single-site ownership/type/CNF and runtime fitness
-    /// gate. Typeclass component expansion and joint scheduling remain
-    /// explicit subsequent stages rather than an implicit fallback.
+    /// gate. Typeclass aliases are exposed to the grammar but expanded before
+    /// all linked checks and fitness; joint scheduling remains separate.
     pub fn synthesis_full_search(
         &mut self,
         unit: &CompiledUnit,
@@ -920,7 +958,9 @@ impl CompilationSession {
         lazy: bool,
     ) -> Result<crate::search_walk::FullSearchReport, crate::search_walk::WalkError> {
         use crate::search_components::SkipPolicy;
-        use crate::search_walk::{LazyWalker, full_enumerative_search, initial_partial};
+        use crate::search_walk::{LazyWalker, WalkError, full_enumerative_search, initial_partial};
+        use crate::synthesis_assessment::AssessmentFault;
+        use crate::synthesis_typeclasses::{PreparationOptions, prepare_typeclass_components};
         let site = self.linked_assessment(unit, options.timeout_ms)?;
         let policy = SkipPolicy {
             target: site.site.function.clone(),
@@ -933,8 +973,25 @@ impl CompilationSession {
         };
         options.recursive_guidance =
             crate::search_recursive::has_recursive_metric(&site.program, &policy.target);
-        let (ctx, policy) = crate::search_recursive::prepare_context(
+        let prepared_at = std::time::Instant::now();
+        let deadline = prepared_at
+            .checked_add(options.budget)
+            .ok_or(WalkError::ResourceLimit)?;
+        let components = prepare_typeclass_components(
             &site.site.ctx,
+            &site.site.ty,
+            &unit.registry,
+            &mut self.fresh,
+            PreparationOptions {
+                exclude: &std::collections::HashSet::from([policy.target.clone()]),
+                owner: None,
+                deadline: Some(deadline),
+                timeout_ms: options.timeout_ms,
+            },
+        )?;
+        options.budget = options.budget.saturating_sub(prepared_at.elapsed());
+        let (ctx, policy) = crate::search_recursive::prepare_context(
+            &components.context,
             &site.program,
             &policy,
             &mut self.fresh,
@@ -942,17 +999,26 @@ impl CompilationSession {
         )?;
         let initial = initial_partial(&ctx, &site.site.ty, false, &mut self.fresh, &unit.registry)?;
         let mut walker = LazyWalker::new(seed)?;
-        let gate = |term: &crate::ast::Term| site.gate(term);
-        let mut validate =
-            |candidate: &crate::ast::Term,
-             fresh: &mut crate::name::FreshCounter,
-             registry: &crate::inductives::ConstructorRegistry,
-             ms: u32| site.validate(candidate, fresh, registry, ms);
+        let gate = |term: &crate::ast::Term| site.gate(&components.expand(term)?);
+        let mut validate = |candidate: &crate::ast::Term,
+                            fresh: &mut crate::name::FreshCounter,
+                            registry: &crate::inductives::ConstructorRegistry,
+                            ms: u32| {
+            let expanded = components
+                .expand(candidate)
+                .map_err(|e| AssessmentFault::Hard(e.into()))?;
+            site.validate(&expanded, fresh, registry, ms)
+        };
         let mut evaluate = |candidate: &crate::ast::Term,
                             _: &mut crate::name::FreshCounter,
                             _: &crate::inductives::ConstructorRegistry,
-                            ms: u32| site.evaluate(candidate, ms);
-        if random {
+                            ms: u32| {
+            let expanded = components
+                .expand(candidate)
+                .map_err(|e| AssessmentFault::Hard(e.into()))?;
+            site.evaluate(&expanded, ms)
+        };
+        let mut full = if random {
             crate::search_walk::full_random_search(
                 &mut walker,
                 &ctx,
@@ -988,7 +1054,15 @@ impl CompilationSession {
                 &mut validate,
                 &mut evaluate,
             )
-        }
+        }?;
+        site.finish_typeclass_selection(
+            &components,
+            &mut full.report,
+            &mut self.fresh,
+            &unit.registry,
+            options.timeout_ms,
+        )?;
+        Ok(full)
     }
 
     /// Native random product proposals over the actual linked source

@@ -21,6 +21,14 @@ pub struct SurroundingSketch {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
+    SynthesisTypeclassPrepare {
+        entries: Vec<Entry>,
+        goal: Type,
+        exclude: Vec<aeon_compiler::name::Name>,
+        owner: Option<aeon_compiler::name::Name>,
+        registry: ConstructorRegistry,
+        expired: bool,
+    },
     SynthesisTypeUniverse {
         entries: Vec<Entry>,
         goal: Type,
@@ -378,6 +386,106 @@ pub fn run(req: Request) -> Value {
     };
     use aeon_compiler::theorem_completion::{get_holes, identify_holes, run_explicit_tactics};
     match req {
+        Request::SynthesisTypeclassPrepare {
+            entries,
+            goal,
+            exclude,
+            owner,
+            registry,
+            expired,
+        } => {
+            use aeon_compiler::{
+                ast::{CoreValue, TermNode, default_location},
+                synthesis_typeclasses::{
+                    PreparationOptions, prepare_typeclass_components, simplify_boolean_conditionals,
+                },
+            };
+            let context = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
+            let mut fresh = FreshCounter::default();
+            let prepared = match prepare_typeclass_components(
+                &context,
+                &goal,
+                &registry,
+                &mut fresh,
+                PreparationOptions {
+                    exclude: &exclude.into_iter().collect(),
+                    owner: owner.as_ref(),
+                    deadline: expired.then(std::time::Instant::now),
+                    timeout_ms: 5000,
+                },
+            ) {
+                Ok(value) => value,
+                Err(error) => return json!({"error":error}),
+            };
+            let mut expanded = vec![];
+            let mut simplified = vec![];
+            for (name, _, _) in &prepared.definitions {
+                let variable = Term::new(TermNode::Var { name: name.clone() }, default_location());
+                let hole = Term::new(TermNode::Hole { name: name.clone() }, default_location());
+                let combined = Term::new(
+                    TermNode::Application {
+                        fun: variable.clone(),
+                        arg: hole.clone(),
+                    },
+                    default_location(),
+                );
+                let shadow = Term::new(
+                    TermNode::Abstraction {
+                        var_name: name.clone(),
+                        body: variable.clone(),
+                    },
+                    default_location(),
+                );
+                let boolean = |value| {
+                    Term::new(
+                        TermNode::Literal {
+                            literal: CoreValue::Bool(value),
+                            ty: Type::builtin("Bool"),
+                        },
+                        default_location(),
+                    )
+                };
+                let identity = Term::new(
+                    TermNode::If {
+                        cond: variable.clone(),
+                        then: boolean(true),
+                        otherwise: boolean(false),
+                    },
+                    default_location(),
+                );
+                let reversed = Term::new(
+                    TermNode::If {
+                        cond: variable.clone(),
+                        then: boolean(false),
+                        otherwise: boolean(true),
+                    },
+                    default_location(),
+                );
+                let refinement = Term::new(
+                    TermNode::RefinementApplication {
+                        body: identity.clone(),
+                        refinement: identity.clone(),
+                    },
+                    default_location(),
+                );
+                for term in [identity, reversed, refinement] {
+                    match prepared
+                        .expand(&term)
+                        .and_then(|term| simplify_boolean_conditionals(&term))
+                    {
+                        Ok(term) => simplified.push(term),
+                        Err(error) => return json!({"error":error}),
+                    }
+                }
+                for term in [variable, hole, combined, shadow] {
+                    match prepared.expand(&term) {
+                        Ok(term) => expanded.push(term),
+                        Err(error) => return json!({"error":error}),
+                    }
+                }
+            }
+            json!({"definitions":prepared.definitions,"vars":prepared.context.concrete_vars(),"expanded":expanded,"simplified":simplified,"fresh":fresh.count().to_string()})
+        }
         Request::SynthesisTypeUniverse { entries, goal } => {
             let ctx = TypingContext::new(entries.into_iter().map(Entry::binder).collect());
             match aeon_compiler::synthesis_typeclasses::type_universe(&ctx, &goal) {

@@ -6189,3 +6189,73 @@ synthesis and public LSP/CLI.
   scikit-learn class; 7,550 passed, 303 skipped, 30 subtests);
   optional RL MCTS had the same cvc5 failure and 42 passing tests.
   Checkpoint 82 hosted Rust was still in progress at 04:56 UTC.
+
+### Checkpoint 84 — native typeclass method specialization and linked synthesis
+
+- Completed the source method component preparation and alias-expansion
+  layer in `synthesis_typeclasses.rs`: owner-specific local givens and
+  explicit exclusion set, finite ordered type arguments, earliest
+  well-kinded dictionary pruning, recursive checked discharge through
+  actual dependent substitution, ordinary alias bindings with exact
+  fresh IDs, and fully applied calls drawn solely from the original
+  concrete variables. Publish each alias and check available calls
+  before the next type instantiation (source generator/freshness order).
+  Empty/expired/missing-class contexts remain unchanged. Exact sequential
+  source term substitution respects scope and holes. The final source
+  Boolean-identity simplifier preserves bindings, source fields,
+  nonidentity branches and refinement argument; no evaluation or inlining.
+- Connected prepared grammar scopes to actual `CompilationSession`
+  single-site full eager/lazy enumerative/random search and linked fixed
+  candidate assessment. Typeclass preparation uses the source wall
+  budget and subtracts elapsed time before search. Raw aliases remain
+  in backend cache/event/archive evidence. Their expanded Core reaches
+  original whole-program QTT feasibility, final verifier, bounded CNF,
+  runtime mandatory/numeric/property/resource/size fitness; the selected
+  result expands, is checked against the original program again, and
+  is simplified. Inconclusive native final validation is explicit error.
+  No alias is returned as the selected expression.
+- Added 30 actual source preparation requests to the existing dedicated
+  PATH-absent typeclass smoke and aggregate (110 total): **67 aliases,
+  268 expanded terms, 201 simplification outputs**, with exact definition
+  and context order, type/term/location/binder IDs, fresh increments and
+  scope behavior. Missing or excluded dictionaries/owners, lexical
+  shadowing, repeated and multiple arguments, recursive prerequisites,
+  superclass evidence, unrelated type arguments, higher kinds and
+  partial constructors, time expiry, and non-class declarations.
+- Added eight actual compiled linked source/backend requests to the
+  existing PATH-absent assessment smoke (518 total): generic Convert
+  eager/lazy enumerative/random selection (4), higher-kinded Pointed Box
+  eager/lazy (2), a refined Squares alias with actual numerical/size
+  fitness (49 and 6 exactly; invalid/score/duplicate events), and a
+  linear Combine alias that uses one linear argument twice (ownership
+  rejection) followed by a valid two-distinct-argument alias. The source
+  differential directly invokes the actual Python preparation, backend
+  search, whole validator and bundled evaluator; exact alias IDs and
+  lexical IDs, search summaries, scores, and expanded selected result
+  matched. The test deliberately distinguishes raw backend evidence
+  from returned expanded terms. 320 required LLVM Rust tests and 87
+  focused original Python tests passed.
+- This connects the single-site native backend seams, not yet the whole
+  public product entrypoint: source fitness-helper shadowing and excluded
+  intrinsics scope preprocessing, joint per-hole typeclass preparation/
+  expansion and atomic products, other backends, output/PBE hooks,
+  deterministic-budget product mode and public CLI/LSP/GPU remain.
+  No Python production or dependency changes.
+- Final full differential: **69,330 actual requests, zero comparison-
+  contract mismatches** (69,292 + 38, including the 30 preparation and
+  eight compiled linked requests). Two pre-existing nonunique SMT streams
+  independently validated (17 native / 12 source terms). Finalized
+  PATH-absent typeclass and assessment smokes: 110 and 518 respectively,
+  zero mismatches; explicit final no-alias, expected score and QTT
+  outcomes asserted for all eight linked fixtures. Normal installed CLI:
+  49 exact, one error class, five guard, two cache; both LLVM CLI modes:
+  65 exact results each plus contract/unsupported/resource/library guards.
+  Independent LLVM machine smoke: 588 actual checked-source NDArray
+  calls, zero mismatches, LLVM 19.1.7. Strict all-target and all-feature
+  build, required LLVM tests, Clippy, formatting, generated tables and
+  final pre-commit passed. Full aggregate completed 06:08 UTC.
+- Checkpoints 82 and 83 hosted Rust and Docs succeeded. Checkpoint 83
+  hosted Python: all 16 example shards and 28/30 jobs successful; full
+  suite had the same 32 dependency API failures (31 cvc5 construction
+  and one removed scikit-learn class; 7,551 passed/302 skipped/30 subtests).
+  Optional RL MCTS had the same cvc5 failure and 42 passing tests.

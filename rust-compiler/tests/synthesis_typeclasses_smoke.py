@@ -35,9 +35,18 @@ def main():
         actual = json.loads(line)
         assert actual == expected, (q, actual, expected)
         counts[q["request"]["kind"]] += 1
+        counts["aliases"] += len(actual.get("definitions", []))
+        counts["expansions"] += len(actual.get("expanded", []))
+        counts["simplified"] += len(actual.get("simplified", []))
         for term in actual.get("terms", []):
             counts["resolved" if term is not None else "unresolved"] += 1
-    assert counts["resolved"] and counts["unresolved"]
+    assert (
+        counts["resolved"]
+        and counts["unresolved"]
+        and counts["aliases"]
+        and counts["expansions"]
+        and counts["simplified"]
+    )
     print(f"Native synthesis typeclasses: {len(requests)} requests, {dict(counts)}; zero mismatches")
 
 

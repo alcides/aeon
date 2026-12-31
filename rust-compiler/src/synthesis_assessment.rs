@@ -1073,6 +1073,37 @@ impl<'registry> LinkedAssessment<'registry> {
         );
         Ok(verification_observation(&report))
     }
+    /// Raw grammar cache, events and archive remain observable, but the
+    /// chosen product must be expanded and validated on the original scope.
+    pub(crate) fn finish_typeclass_selection(
+        &self,
+        components: &crate::synthesis_typeclasses::TypeclassComponents,
+        report: &mut AssessmentReport,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        timeout_ms: u32,
+    ) -> Result<()> {
+        if !components.definitions.is_empty()
+            && let Some(candidate) = report.selected.take()
+        {
+            let expanded = components.expand(&candidate)?;
+            match self.validate(&expanded, fresh, registry, timeout_ms) {
+                Ok(observed) if observed.value => {
+                    report.selected = Some(
+                        crate::synthesis_typeclasses::simplify_boolean_conditionals(&expanded)?,
+                    )
+                }
+                Ok(observed) if !observed.conclusive => {
+                    return Err(WalkError::Unsupported {
+                        reason: "typeclass final validation inconclusive".into(),
+                    });
+                }
+                Ok(_) | Err(AssessmentFault::Invalid) => {}
+                Err(AssessmentFault::Hard(error)) => return Err(error),
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn evaluate(
         &self,
         candidate: &Term,

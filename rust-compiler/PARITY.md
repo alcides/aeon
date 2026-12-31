@@ -3729,3 +3729,33 @@ results remain explicit failures, not missing instances or proof. Unstable
 placeholder/object-address repr is not a claimed cache-equivalence seam.
 This leaf comparison is not yet a comparison of alias generation/expansion
 or a complete backend synthesis invocation.
+
+## Synthesis typeclass method specialization and linked candidate expansion
+
+Compare the exact ordered aliases and ordinary prepared lexical types with
+source `prepare_typeclass_components`: the owner and excluded functions,
+given-only evidence, early well-kinded constraint pruning, ordered
+polymorphic instantiations and dictionary discharge, original-values-only
+complete calls, and all intervening fresh allocations. Alias IDs and source
+lexical/type IDs are exact, even in linked source traces; no renumbering of
+method aliases is allowed. Compare sequential expansion through variables,
+holes, applications and shadowed abstraction binders, and the final
+Boolean-identity simplification (not an evaluator or inliner; leaves
+refinement argument and nonidentity branches intact).
+
+For the linked single-site backend, grammar states and raw cache/events/archive
+retain their synthetic aliases, while the actual original program replacement,
+QTT gate, complete validation, CNF, runtime and fitness computation, and
+returned selected result use the expanded Core. The selected complete
+result is revalidated and simplified. Charge method preparation elapsed
+wall time against the search budget; unknown native proof/resource outcomes
+are not successful evidence. Compare actual compiled generic Convert,
+higher-kinded Pointed, numerical Squares and linear Combine sketches.
+In particular a raw alias cannot conceal two applications of one linear
+argument, nor can a size score count a surrogate variable instead of its
+full expanded term. Preserve independent exact scores, ownership rejection,
+deduplication and selection in the actual linked source/backend trace.
+This is not yet a full product entrypoint comparison: source
+fitness-helper shadowing/excluded-name scope preprocessing, joint per-hole
+scope/expansion, external backend dispatch, output/PBE wrappers and
+product deterministic-budget mode remain to be integrated.
