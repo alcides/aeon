@@ -597,6 +597,9 @@ def corpus():
     from runtime_fitness_differential import corpus as fitness_corpus
 
     yield from fitness_corpus()
+    from joint_assessment_differential import corpus as joint_corpus
+
+    yield from joint_corpus()
 
 
 class UI(SilentSynthesisUI):
@@ -744,6 +747,10 @@ def observe_full(
 def oracle(q):
     r = q["request"]
     kind = r["kind"]
+    if kind == "source_joint":
+        from joint_assessment_differential import oracle as joint_oracle
+
+        return joint_oracle(q)
     old = fresh_counter.counter
     fresh_counter.counter = 0
     token = inconclusive_evaluations.set(0)
@@ -1133,6 +1140,33 @@ def compare(q, native):
         from runtime_fitness_differential import compare_resource
 
         return compare_resource(q["request"], native, expected)
+    if q["request"]["kind"] == "source_joint":
+        report = native["report"]
+        event_scores = [event["score_bits"] for event in report["events"]]
+        case = q.get("joint_case")
+        if case == "convert":
+            assert event_scores == [None, None, []], report
+            assert "_method_" not in repr(report["selected"]), report
+            assert "_inst1" in repr(report["selected"][0]) and "_inst2" in repr(report["selected"][1]), report
+        elif case == "consume":
+            assert event_scores[:2] == [None, None] and all(s == [bits(7.0)] for s in event_scores[2:]), report
+            assert "_method_" not in repr(report["selected"]), report
+        elif case == "bounded_cnf":
+            assert event_scores[0] is None and event_scores[1:] == [[bits(1.0), bits(1.0)]] * 3, report
+        elif case == "constructors":
+            assert event_scores == [
+                [bits(5.0), bits(3.0)],
+                [bits(5.0), bits(3.0)],
+                [bits(1.0), bits(3.0)],
+                [bits(1.0), bits(1.0)],
+            ], report
+        elif case == "csv_example":
+            assert all(s is not None for s in event_scores), report
+            assert any(any(float_of(v) != 0.0 for v in s) for s in event_scores), report
+        elif case == "typed_key":
+            assert event_scores[0] is None and event_scores[1] is not None, report
+            assert report["cache"]["misses"] == 3, report
+        return normalize(native), expected
     if q["request"]["kind"] in ("source", "lazy_prefix"):
         actual = normalize(native)
         if q["request"].get("resource"):

@@ -357,9 +357,10 @@ impl<'registry> BundledFitness<'registry> {
         runtime: &mut CandidateRuntime<'_, '_>,
         prefix_env: Env,
         failures: &mut HashSet<Name>,
-        sliced: bool,
+        requirements_only: bool,
     ) -> Result<Vec<f64>> {
         let goals = &self.goals;
+        let sliced = goals.iter().any(|g| g.kind == GoalKind::Require);
         let sizes = &self.sizes;
         let mut properties = self.properties.iter();
         let compute_cached = |runtime: &mut CandidateRuntime<'_, '_>,
@@ -399,6 +400,9 @@ impl<'registry> BundledFitness<'registry> {
                     kind: GoalKind::Require,
                 });
             }
+        }
+        if requirements_only {
+            return Ok(vec![]);
         }
         let mut expression_values = HashMap::new();
         let expression_functions = goals
@@ -527,6 +531,7 @@ impl<'registry> BundledFitness<'registry> {
         &mut self,
         completed: &Term,
         timeout_ms: u32,
+        requirements_only: bool,
     ) -> (Result<Vec<f64>>, Vec<Name>, String) {
         let prepared = (|| {
             let deadline = deadline(timeout_ms)?;
@@ -586,7 +591,13 @@ impl<'registry> BundledFitness<'registry> {
                 failures = last.failures;
             }
             invoked = true;
-            self.score_inner(completed, &mut runtime, prefix_env, &mut failures, sliced)
+            self.score_inner(
+                completed,
+                &mut runtime,
+                prefix_env,
+                &mut failures,
+                requirements_only,
+            )
         })();
         // Preserve the most recent source candidate cache, including ordinary
         // helper failures. Hard native faults are not cached as rejections.
@@ -618,7 +629,7 @@ impl<'registry> BundledFitness<'registry> {
     }
 
     pub fn evaluate(&mut self, completed: &Term, timeout_ms: u32) -> FitnessReport {
-        let (result, evaluated_bindings, output) = self.score(completed, timeout_ms);
+        let (result, evaluated_bindings, output) = self.score(completed, timeout_ms, false);
         let (end, score_bits) = match result {
             Ok(scores) => (
                 RuntimeSpecEnd::Passed,
@@ -637,12 +648,23 @@ impl<'registry> BundledFitness<'registry> {
         }
     }
 
+    /// Mandatory checks contribute no objective dimensions. Joint native
+    /// search must check them even when the objective vector is empty, and
+    /// reuse the last candidate's runtime cache when subsequently scoring.
+    pub(crate) fn check_requirements(&mut self, completed: &Term, timeout_ms: u32) -> Result<()> {
+        if self.goals.iter().any(|g| g.kind == GoalKind::Require) {
+            self.score(completed, timeout_ms, true).0.map(|_| ())
+        } else {
+            Ok(())
+        }
+    }
+
     pub(crate) fn evaluate_scores(
         &mut self,
         completed: &Term,
         timeout_ms: u32,
     ) -> Result<Vec<f64>> {
-        self.score(completed, timeout_ms).0
+        self.score(completed, timeout_ms, false).0
     }
 }
 

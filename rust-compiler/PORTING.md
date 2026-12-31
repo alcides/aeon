@@ -6332,3 +6332,82 @@ synthesis and public LSP/CLI.
   confirm same 32 dependency API failures (31 cvc5 construction, one
   removed scikit-learn class; 7,551 passed/302 skipped/30 subtests).
   Optional RL MCTS had same cvc5 failure and 42 passing tests.
+
+## Checkpoint 86 — native atomic joint validation and bundled assessment
+
+- Implemented `joint_assessment.rs` and linked
+  `CompilationSession::synthesis_assess_joint_candidates` for a fixed finite
+  stream of raw products. Use original complete linked hole inventory/order,
+  original verifier context/program, combined deduplicated metadata goals
+  (including per-owner size), relevant fixed property corpus goals once,
+  derived `$joint` helper-shadow scope, all open owners excluded and
+  separately prepared per-hole evidence. Whole runtime anchor is the
+  earliest hole-bearing definition; no pre-evaluation of siblings. This is
+  the optimizing native search boundary, not the solver-specific lexical
+  problem or satisfaction-only backend driver.
+- Atomic checks reject wrong arity, any remaining program holes, illegal
+  linear uses and invalid bounded CNF before proof/fitness. Per-hole
+  component expansion and sequential substitution reproduce the actual
+  whole linked source program. Validation-only constructor sharing is
+  performed on raw elements before expansion, not on the runtime/size
+  candidate. Problem-local 256-entry LRU proof cache snapshots the entire
+  unprepared expanded typed program with locations erased only; context,
+  expected type, registry and timeout configuration remain fixed.
+  Inconclusive results are neither accepted nor cached. Cache unit test
+  exercises positive/negative reuse, eviction, bypass and inconclusive
+  results. Bounded CNF resource limits are explicit, not ordinary rejection.
+- Mandatory checks run before admission even if there are no Pareto
+  dimensions; reuse bundled runtime's last-candidate dependency cache.
+  Guarded scoring performs the second whole validation as source does.
+  Finite nonzero optimizing CSV/example/property observations remain
+  scores. Every repeated product calls validation again, even when its
+  proof or numeric score is reusable. Generic native Pareto archive holds
+  products directly, not synthetic Aeon term encodings. Fixed stream
+  returns first valid with no objectives, otherwise seeded Pareto member.
+  Final complete candidate is revalidated, raw terms simplified, and each
+  expanded in its own local scope for the returned product.
+- Raw fitness cache retains exact typed candidate snapshots with a bounded
+  64 MiB key budget; unlike the source pool structural equality/hash
+  behavior, it never conflates types. Exact pool memoization/equality
+  quirks, worker static-prefix/mandatory effects and deadline scheduling
+  remain unclaimed. Native timeout/resource/unsupported results are hard
+  faults rather than verified outcomes. Fixed input stream is not the
+  real joint random or enumerative product scheduler.
+- Added 20 actual compiled source requests through original
+  `_synthesize_joint`, real EvaluationPool and `native_search.drive_candidates`
+  (only the supplied candidate iterator is fixed); compare raw terms,
+  actual UI events/score bits and archive, expanded chosen product,
+  ordered hole names/goals and actual full typechecking-cache counters.
+  89 joint events (30 rejected, 59 valid). Explicit fixtures exercise
+  incorrect arity/open/refinement/type, duplicate and absent linear
+  consumption, per-owner generic Convert alias scope (cross-use rejected),
+  shared Consume and actual size, bounded CNF with guarded scoring,
+  constructor validation-only sharing without changing size, distinct typed
+  annotations, per-owner size Pareto, coupled numeric min/max, relational
+  property, require-only and require-plus-optimization, and finite nonzero
+  CSV/examples. Dedicated PATH-absent assessment smoke **538 requests,
+  zero mismatches** (518 + 20); 323 required LLVM Rust tests;
+  117 focused original Python tests passed, three skipped.
+- Full differential **69,384 actual requests, zero comparison-contract
+  mismatches** (69,364 + 20); two pre-existing nonunique SMT sequences
+  validated independently (17 native / 12 source terms). Independent
+  LLVM machine smoke 588 actual checked-source NDArray calls, zero
+  mismatches, LLVM 19.1.7. Both installed LLVM CLI modes: 65 exact results
+  each plus guards; installed normal CLI 49 exact plus error class,
+  five guards and two cache checks. Strict locked all-target/all-feature
+  build, required LLVM tests, Clippy, formatting, table generation and
+  pre-commit passed. Full aggregate completed 07:54 UTC.
+- Checkpoint 85 hosted Rust and Docs succeeded. Python: 28/30 jobs,
+  all 16 example shards; full-suite logs confirm the same 32 pre-existing
+  dependency API failures (31 cvc5 construction, one removed sklearn
+  PassiveAggressiveClassifier; 7,551 passed / 302 skipped / 30 subtests).
+  Optional RL MCTS had same cvc5 failure/42 passes. No Python production
+  or dependency edits.
+- Next: use the actual native random product iterator with this atomic
+  driver and source wall-budget/always-first contract, then enumerative
+  product scheduling, other backends and public entrypoint. Shared
+  proposal/assessment component preparation must include derived joint
+  property-helper metadata. Keep validation interleaved with pulls and
+  test source identity/fresh ordering. Public deterministic-budget mode,
+  one-step scope/aliases, output/PBE, external backend dispatch,
+  CLI/LSP/GPU/public interfaces still separate. No default switch or merge.

@@ -1067,6 +1067,59 @@ impl CompilationSession {
         Ok(full)
     }
 
+    /// Assess fixed joint products against the actual whole linked program.
+    pub fn synthesis_assess_joint_candidates(
+        &mut self,
+        unit: &CompiledUnit,
+        candidates: &[Vec<crate::ast::Term>],
+        seed: &num_bigint::BigInt,
+        timeout_ms: u32,
+    ) -> Result<crate::joint_assessment::JointAssessmentReport, crate::search_walk::WalkError> {
+        use crate::search_walk::WalkError;
+        if !unit.is_main || unit.remaining_holes.is_empty() || !unit.deferred.is_empty() {
+            return Err(
+                "joint assessment requires a main unit with ordinary holes and no deferred work"
+                    .to_string()
+                    .into(),
+            );
+        }
+        if candidates.len() > 4096 {
+            return Err(WalkError::ResourceLimit);
+        }
+        let linked = self.link_unit(unit).map_err(|e| format!("{e:?}"))?;
+        let program = crate::synthesis_problem::without_main_placeholder(&linked.core)
+            .map_err(|e| format!("{e:?}"))?;
+        let top = crate::ast::Type::new(crate::ast::TypeNode::Top, crate::ast::default_location());
+        let holes = crate::synthesis_problem::hole_specs(
+            &linked.context,
+            &program,
+            &top,
+            &mut self.fresh,
+            &unit.registry,
+            timeout_ms,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let plan = crate::property_sampling::prepare(
+            &linked.context,
+            &linked.core,
+            &linked.metadata,
+            &unit.registry,
+            &self.fresh,
+            timeout_ms,
+        );
+        let site = crate::joint_assessment::JointAssessment::new(
+            program,
+            linked.context,
+            holes,
+            linked.metadata,
+            plan,
+            &unit.registry,
+            &mut self.fresh,
+            timeout_ms,
+        )?;
+        site.assess(candidates, seed, &mut self.fresh)
+    }
+
     /// Native random product proposals over the actual linked source
     /// program. All sites share the surrounding ownership gate and one
     /// RNG; this does not evaluate fitness or assert full type validity.

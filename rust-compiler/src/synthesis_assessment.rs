@@ -573,9 +573,9 @@ pub fn minimize_flags(goals: &[Goal]) -> Result<Vec<bool>> {
 }
 
 #[derive(Clone, Debug)]
-pub struct ParetoEntry {
+pub struct ParetoEntry<T = Term> {
     pub score: Vec<f64>,
-    pub term: Term,
+    pub term: T,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DimensionError;
@@ -596,24 +596,24 @@ pub fn dominates(
         .any(|((x, y), min)| if *min { x < y } else { x > y });
     Ok(no_worse && better)
 }
-pub struct ParetoArchive {
+pub struct ParetoArchive<T = Term> {
     minimize: Vec<bool>,
-    front: Vec<ParetoEntry>,
+    front: Vec<ParetoEntry<T>>,
 }
-impl ParetoArchive {
+impl<T: Clone> ParetoArchive<T> {
     pub fn new(minimize: Vec<bool>) -> Self {
         Self {
             minimize,
             front: vec![],
         }
     }
-    pub fn front(&self) -> &[ParetoEntry] {
+    pub fn front(&self) -> &[ParetoEntry<T>] {
         &self.front
     }
     pub fn update(
         &mut self,
         score: Vec<f64>,
-        term: Term,
+        term: T,
     ) -> std::result::Result<bool, DimensionError> {
         if score.len() != self.minimize.len() {
             return Err(DimensionError);
@@ -632,7 +632,7 @@ impl ParetoArchive {
         self.front.push(ParetoEntry { score, term });
         Ok(true)
     }
-    pub fn pick(&self, seed: &BigInt) -> Result<Option<Term>> {
+    pub fn pick(&self, seed: &BigInt) -> Result<Option<T>> {
         if self.front.is_empty() {
             return Ok(None);
         }
@@ -824,12 +824,12 @@ impl AssessmentState {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ArchiveResult {
+pub struct ArchiveResult<T = Term> {
     pub score_bits: Vec<String>,
-    pub term: Term,
+    pub term: T,
 }
-impl ParetoArchive {
-    pub fn report(&self) -> Vec<ArchiveResult> {
+impl<T: Clone> ParetoArchive<T> {
+    pub fn report(&self) -> Vec<ArchiveResult<T>> {
         self.front
             .iter()
             .map(|entry| ArchiveResult {
@@ -939,7 +939,7 @@ impl AssessmentState {
     }
 }
 
-fn runtime_fitness_setup(end: crate::runtime::RuntimeSpecEnd) -> WalkError {
+pub(crate) fn runtime_fitness_setup(end: crate::runtime::RuntimeSpecEnd) -> WalkError {
     use crate::runtime::RuntimeSpecEnd;
     match end {
         RuntimeSpecEnd::ResourceLimit => WalkError::ResourceLimit,
@@ -952,7 +952,7 @@ fn runtime_fitness_setup(end: crate::runtime::RuntimeSpecEnd) -> WalkError {
         },
     }
 }
-fn runtime_fitness_fault(end: crate::runtime::RuntimeSpecEnd) -> AssessmentFault {
+pub(crate) fn runtime_fitness_fault(end: crate::runtime::RuntimeSpecEnd) -> AssessmentFault {
     use crate::runtime::RuntimeSpecEnd;
     match end {
         RuntimeSpecEnd::Rejected { .. } | RuntimeSpecEnd::Error { .. } => AssessmentFault::Invalid,

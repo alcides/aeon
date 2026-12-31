@@ -49,7 +49,10 @@ def main():
             report = native["report"]
         else:
             report = {}
-        events.update(e["status"] for e in report.get("events", []))
+        if kind == "source_joint":
+            events.update("joint_invalid" if e["score_bits"] is None else "joint_valid" for e in report["events"])
+        else:
+            events.update(e["status"] for e in report.get("events", []))
     assert counts["guided_pops"] > 0
     assert counts["random_attempts"] > 0
     print(

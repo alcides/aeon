@@ -122,6 +122,7 @@ pub mod resource_meters;
 pub mod runtime;
 
 pub mod bounded_cnf;
+pub mod joint_assessment;
 pub mod property_sampling;
 pub mod refinement_exec;
 pub mod refinement_warnings;

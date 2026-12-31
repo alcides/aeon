@@ -129,6 +129,13 @@ pub enum Request {
         #[serde(default)]
         lazy: bool,
     },
+    SourceJoint {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+        candidates: Vec<Vec<Term>>,
+        seed: DecimalInt,
+    },
     Source {
         cwd: std::path::PathBuf,
         package: std::path::PathBuf,
@@ -597,6 +604,44 @@ pub fn run(request: Request) -> Value {
                     lazy,
                 )?;
                 Ok(json!({"full":full}))
+            }
+            Request::SourceJoint {
+                cwd,
+                package,
+                path,
+                candidates,
+                seed,
+            } => {
+                use aeon_compiler::{
+                    compilation::{CompilationSession, CompileOptions},
+                    module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+                };
+                let mut session = CompilationSession::new(SourceSession::new(
+                    cwd,
+                    package_libraries_dir(&package),
+                    vec![],
+                    CompilationOptions::default(),
+                ));
+                let outcome = session.compile_file(
+                    &path,
+                    CompileOptions {
+                        is_main: true,
+                        is_main_hole: Some(false),
+                        ..Default::default()
+                    },
+                );
+                if !outcome.accepted() {
+                    return Ok(
+                        json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)}),
+                    );
+                }
+                let report = session.synthesis_assess_joint_candidates(
+                    &outcome.unit.expect("accepted unit"),
+                    &candidates,
+                    &seed.0,
+                    10_000,
+                )?;
+                Ok(json!({"report":report}))
             }
             Request::Source {
                 cwd,

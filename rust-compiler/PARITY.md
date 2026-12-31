@@ -3790,3 +3790,45 @@ once after expansion). This is a whole-program ownership-feasible **proposal**,
 not a complete joint typechecked solution, runtime fitness report, or product
 budget parity; joint derived property-helper metadata and final joint
 assessment/selection/return contracts remain separate work.
+
+## Atomic fixed-product joint validation and assessment
+
+For an ordered finite stream of raw joint products, use the source's actual
+linked hole inventory, original whole program and original verifier context.
+Prepare each site's own typeclass definitions after shadowing grammar helpers
+from all metadata, including the derived joint property goals. Exclude every
+open owner during component preparation. Gather distinct metadata goals in
+insertion order (including each owner's size objective), followed by relevant
+fixed property corpora once across all open targets. Anchor bundled scoring
+at the first hole-bearing definition; never pre-evaluate a sibling hole.
+
+Reject wrong arity, any remaining program hole, whole-program ownership
+violations, bounded CNF violations and failed complete type checks. Apply
+each site's own expansion and sequential substitution before the whole gate.
+Prepare nested constructor expressions in a validation-only copy of each raw
+element, then expand and substitute; runtime scoring and returned products use
+the original terms. A 256-entry proof cache keys the entire expanded, unshared
+typed program in the fixed verifier session/context/options, not raw product
+equality, individual hole or an erased annotation. Inconclusive proof results
+are not accepted or cached. Runtime mandatory requirements are checked even
+when they are the only goals; an optimizing backend retains finite nonzero
+CSV/example/property scores. Repeat full validation for guarded fitness and
+the final whole selected product. Do not skip repeated raw products in the
+driver. Native score memoization uses a bounded exact typed raw snapshot;
+source pool equality/hash quirks and exact worker side-effect/timeout
+scheduling remain separate, not claimed equivalent. Errors/resources are
+explicit and no inconclusive result becomes a score or verified solution.
+
+Compare actual source `_synthesize_joint` and `native_search.drive_candidates`
+(with actual source EvaluationPool, property sampling, verifier, UI events and
+typechecking cache) against the native linked fixed-product assessor. Compare
+ordered raw products and score bits, every UI event and archive insertion,
+selected per-hole expanded terms, ordered names/goals and proof cache counts.
+The fixture replaces only the candidate-production iterator with finite
+known products. Exercise invalid arity/open/ill-typed products, typeclass
+evidence cross-use, duplicate/missing linear use across holes, nested shared
+constructors scored unshared, typed annotation cache separation, bounded CNF,
+separate size goals, coupled numerical goals, relational property failures,
+CSV/examples, require-only and require-plus-optimization. No full joint
+backend scheduling, external process/repeated runtime side effects, resource
+objective bit equality, or public cutover is implied.
