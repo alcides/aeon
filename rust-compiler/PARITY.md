@@ -3876,3 +3876,58 @@ owners, and shared linear consumption. Preserve the existing typed/cache
 contract; no exact elapsed-time equivalence, source worker scheduling or
 raw equality/hash quirk parity is implied. Deterministic-budget product
 mode, other backend dispatch and public CLI integration remain separate.
+
+## Draft public ordinary synthesis and CLI
+
+For an accepted actual source compilation, use raw top-level hole targets
+before obtaining refined judgments, so dispatch consumes no fresh names.
+Keep hole order by first occurrence and separately record the original
+owners (including repeated holes). The synthetic unused tail is precisely
+`Hole(Name("main", 0))`, not a bound user `?main`. Ordinary random dispatches
+to the whole-program joint stream for multiple distinct holes or metadata
+goals on a separate owner; otherwise use the single ordinary stream.
+Ordinary FIFO uses the single-site stream, including its non-size external
+goal merge. Native multi-site independent/partial and mutual enumeration,
+explicit tactics, hard constraints and other synthesizers are explicitly
+incomplete; do not silently substitute FIFO for the source CLI's default
+TDSyn. Native finite attempt/expansion/worklist/prefix and hard timeout
+guards are distinct from source wall budget termination, and cannot report
+completion simply because the archive contains a candidate.
+
+Return the selected expanded/simplified terms substituted sequentially
+into the original whole linked core. Never print a validation-only
+constructor-shared surrogate, remove a genuine hole, or mutate the
+compiled unit's verification/artifact state. Independently validate the
+final complete raw core with the original context and constructor registry,
+the whole QTT/type/refinement checker and bounded CNF gate. Unknown,
+unverified, hard errors and residual real holes cannot be success. Retain
+the synthetic tail in the displayed original core only.
+
+At the installed CLI boundary, actual source startup parses the prelude
+signatures at import time before the initial source file. In particular
+the `$` signature allocates four refinement binder names. Preserve these
+allocations by parsing the same native signatures once against the CLI
+compiler's initial fresh counter; subsequent desugaring uses a separate
+prelude counter, as before. Direct compilation/probe requests still
+start with the explicit zero counter used by their source oracle.
+This matters to the raw `#str` output and generated typeclass names,
+not just alpha-equivalent type validity.
+
+For the supported explicit `-s random_search` and `-s enumerative`
+entrypoints, compare the actual source and installed native process exit
+code, output mapping, `#str` and `#pprint` output and stderr. The native
+binary is outside the checkout with Python absent from PATH. Omit only
+the original terminal's timing-dependent `# Synthesizing` and `# best t=`
+progress lines, not any other stdout. Match `--budget` integer seconds,
+negative allowance behavior, `--seed` signed arbitrary integer,
+default or ASCII-escaped ordered JSON hole display, no-hole failure,
+and check-mode precedence. The source's equals-form synthesizer option
+alone does not request synthesis on a concrete program. Result display
+does not run the synthesized program by default. Independent wall-clock
+optimization samples and native finite resource guards remain outside
+exact candidate-trace CLI parity; a fixed source result obtained in
+one implementation is not proof of the other's result. Deterministic
+CPython opcode/SMT budgets, synthesis with runtime refinement contracts,
+default TDSyn, other synthesis options,
+partial/mutual scheduling and full user CLI compatibility remain
+separate. No Python fallback, default switch or release implied.

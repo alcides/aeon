@@ -185,21 +185,16 @@ pub fn without_main_placeholder(program: &Term) -> Result<Term> {
     Ok(tail)
 }
 
-/// Source entrypoint target ordering (first hole occurrence, last
-/// owner when repeated), using the existing refined hole judgment.
-/// This is the raw lexical scope before grammar component preparation.
-pub fn hole_specs(
-    ctx: &TypingContext,
-    program: &Term,
-    expected: &Type,
-    fresh: &mut FreshCounter,
-    registry: &ConstructorRegistry,
-    timeout: u32,
-) -> Result<Vec<HoleSpec>> {
-    let program = without_main_placeholder(program)?;
-    let mut current = &program;
-    let mut order = vec![];
-    let mut owners = HashMap::new();
+/// Raw source entrypoint targets, without consuming fresh identifiers.
+/// Empty synthetic main at the end of the spine is not a body target.
+pub fn raw_hole_targets(program: &Term) -> Result<Vec<(Name, Vec<Name>)>> {
+    raw_hole_targets_without_main(&without_main_placeholder(program)?)
+}
+
+fn raw_hole_targets_without_main(program: &Term) -> Result<Vec<(Name, Vec<Name>)>> {
+    let mut current = program;
+    let mut targets = vec![];
+    let mut provided = HashSet::new();
     let mut definitions = 0;
     while let TermNode::Rec {
         var_name,
@@ -212,19 +207,17 @@ pub fn hole_specs(
         if definitions > MAX_DEFS {
             return Err(ProblemError::ResourceLimit);
         }
-        for hole in get_holes(var_value).map_err(proof_error)? {
-            if !owners.contains_key(&hole) {
-                if order.len() >= MAX_HOLES {
-                    return Err(ProblemError::ResourceLimit);
-                }
-                order.push(hole.clone());
+        let holes = get_holes(var_value).map_err(proof_error)?;
+        if !holes.is_empty() {
+            provided.extend(holes.iter().cloned());
+            if provided.len() > MAX_HOLES {
+                return Err(ProblemError::ResourceLimit);
             }
-            owners.insert(hole, var_name.clone());
+            targets.push((var_name.clone(), holes));
         }
         current = body;
     }
-    let provided = order.iter().cloned().collect::<HashSet<_>>();
-    let present = get_holes(&program)
+    let present = get_holes(program)
         .map_err(proof_error)?
         .into_iter()
         .collect::<HashSet<_>>();
@@ -232,6 +225,31 @@ pub fn hole_specs(
         return Err(unsupported(
             "joint search requires every program hole in target list",
         ));
+    }
+    Ok(targets)
+}
+
+/// Source entrypoint target ordering (first hole occurrence, last
+/// owner when repeated), using the existing refined hole judgment.
+/// This is the raw lexical scope before grammar component preparation.
+pub fn hole_specs(
+    ctx: &TypingContext,
+    program: &Term,
+    expected: &Type,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout: u32,
+) -> Result<Vec<HoleSpec>> {
+    let program = without_main_placeholder(program)?;
+    let mut order = vec![];
+    let mut owners = HashMap::new();
+    for (owner, holes) in raw_hole_targets_without_main(&program)? {
+        for hole in holes {
+            if !owners.contains_key(&hole) {
+                order.push(hole.clone());
+            }
+            owners.insert(hole, owner.clone());
+        }
     }
     let mut judgments =
         identify_holes(ctx, &program, expected, fresh, registry, timeout).map_err(proof_error)?;

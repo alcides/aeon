@@ -75,10 +75,16 @@ pub const BUILTIN_TYPES: &[&str] = &[
 /// Import-time prelude parsing has its own counter in the reference. Reusing
 /// the caller's counter here would shift all later bound and generated names.
 pub fn prelude_types() -> Result<TypeBinders, SurfaceError> {
-    let mut fresh = FreshCounter::default();
+    parse_prelude_types(&mut FreshCounter::default())
+}
+
+/// Parse exactly the startup signatures against the supplied counter.
+/// The CLI uses their allocation count once, matching source module import;
+/// normal desugaring must not allocate them again from the program counter.
+pub(crate) fn parse_prelude_types(fresh: &mut FreshCounter) -> Result<TypeBinders, SurfaceError> {
     PRELUDE
         .iter()
-        .map(|(n, t)| Ok((Name::new(n, 0), parse_type(t, "<prelude>", &mut fresh)?)))
+        .map(|(n, t)| Ok((Name::new(n, 0), parse_type(t, "<prelude>", fresh)?)))
         .collect()
 }
 fn update_var(vars: &mut TypeBinders, n: Name, t: SType) {

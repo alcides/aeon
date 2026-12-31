@@ -9,6 +9,7 @@ use aeon_compiler::{
     refinement_warnings::Warning,
     runtime::RuntimeError,
     smt_solver::Verdict,
+    synthesis_public::{self, OrdinaryBackend, SynthesisFailure, SynthesisOptions},
     vcs::{Constraint, ConstraintNode},
     verification_driver::Diagnostic,
 };
@@ -18,7 +19,7 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "Usage: aeon-native [--check] [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Concrete verified programs run natively; scalar LLVM CPU is available with LLVM 19.1 on Linux x86_64; other LLVM/GPU execution and synthesis are still incomplete.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\n--runtime-verification enables native runtime refinement contracts.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
+const HELP: &str = "Usage: aeon-native [--check] [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Concrete verified programs run natively; scalar LLVM CPU is available with LLVM 19.1 on Linux x86_64; other LLVM/GPU execution and other synthesis backends are still incomplete.\n-s, --synthesizer random_search|enumerative selects explicit native synthesis.\n--budget SECONDS (default 60), --seed INTEGER (default 0), --synthesis-format default|json.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\n--runtime-verification enables native runtime refinement contracts.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
 struct Args {
     path: PathBuf,
     check: bool,
@@ -27,6 +28,11 @@ struct Args {
     strict: bool,
     cache_dir: Option<PathBuf>,
     cache_stats: bool,
+    synthesizer: Option<String>,
+    synthesis_requested: bool,
+    budget: Option<num_bigint::BigInt>,
+    seed: num_bigint::BigInt,
+    synthesis_json: bool,
 }
 fn args() -> Result<Option<Args>, String> {
     let mut path = None;
@@ -35,6 +41,11 @@ fn args() -> Result<Option<Args>, String> {
     let mut cache_dir = None;
     let mut cache_stats = false;
     let mut runtime_contracts = false;
+    let mut synthesizer = None;
+    let mut synthesis_requested = false;
+    let mut budget = None;
+    let mut seed = 0.into();
+    let mut synthesis_json = false;
     while let Some(a) = args.next() {
         if !positional {
             match a.to_str() {
@@ -63,6 +74,62 @@ fn args() -> Result<Option<Args>, String> {
                 }
                 Some("--strict-decidable") => {
                     strict = true;
+                    continue;
+                }
+                Some("-s" | "--synthesizer") => {
+                    synthesis_requested = true;
+                    synthesizer = Some(
+                        args.next()
+                            .and_then(|v| v.into_string().ok())
+                            .ok_or("Missing synthesizer")?,
+                    );
+                    continue;
+                }
+                Some("--budget") => {
+                    synthesis_requested = true;
+                    budget = Some(
+                        args.next()
+                            .and_then(|v| v.into_string().ok())
+                            .and_then(|v| v.parse().ok())
+                            .ok_or("Invalid synthesis budget")?,
+                    );
+                    continue;
+                }
+                Some("--seed") => {
+                    seed = args
+                        .next()
+                        .and_then(|v| v.into_string().ok())
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("Invalid synthesis seed")?;
+                    continue;
+                }
+                Some("--synthesis-format") => {
+                    synthesis_json = match args.next().as_deref().and_then(|v| v.to_str()) {
+                        Some("default") => false,
+                        Some("json") => true,
+                        _ => return Err("Invalid synthesis format".into()),
+                    };
+                    continue;
+                }
+                Some(s) if s.starts_with("--budget=") => {
+                    synthesis_requested = true;
+                    budget = Some(s[9..].parse().map_err(|_| "Invalid synthesis budget")?);
+                    continue;
+                }
+                Some(s) if s.starts_with("--synthesizer=") => {
+                    synthesizer = Some(s[14..].to_string());
+                    continue;
+                }
+                Some(s) if s.starts_with("--seed=") => {
+                    seed = s[7..].parse().map_err(|_| "Invalid synthesis seed")?;
+                    continue;
+                }
+                Some(s) if s.starts_with("--synthesis-format=") => {
+                    synthesis_json = match &s[19..] {
+                        "default" => false,
+                        "json" => true,
+                        _ => return Err("Invalid synthesis format".into()),
+                    };
                     continue;
                 }
                 Some("--cache-dir") => {
@@ -106,6 +173,11 @@ fn args() -> Result<Option<Args>, String> {
         strict,
         cache_dir,
         cache_stats,
+        synthesizer,
+        synthesis_requested,
+        budget,
+        seed,
+        synthesis_json,
     }))
 }
 fn libraries() -> Option<PathBuf> {
@@ -419,7 +491,9 @@ fn execute(
                 .map(|h| h.pretty())
                 .collect::<Vec<_>>()
                 .join(", ");
-            eprintln!("Native synthesis is not implemented yet; open holes: {names}");
+            eprintln!(
+                "Native default synthesis is not implemented yet; explicitly select -s random_search or -s enumerative; open holes: {names}"
+            );
             16
         }
         Err(PreparationError::Unverified) => {
@@ -428,6 +502,136 @@ fn execute(
         }
     }
 }
+// Python's json.dumps defaults to ensure_ascii=True and indent=2.
+// Encode each JSON string independently, preserving source mapping order.
+fn json_ascii(value: &str) -> String {
+    use std::fmt::Write as _;
+    let encoded = serde_json::to_string(value).expect("JSON string");
+    let mut result = String::new();
+    for c in encoded.chars() {
+        if c < '\u{7f}' {
+            result.push(c);
+        } else {
+            for code in c.encode_utf16(&mut [0; 2]) {
+                write!(result, "\\u{code:04x}").expect("write string");
+            }
+        }
+    }
+    result
+}
+
+fn synthesize(options: &Args, out: &CompileOutcome, compiler: &mut CompilationSession) -> u8 {
+    if options.runtime_contracts {
+        eprintln!("Native synthesis with runtime refinement contracts is not implemented");
+        return 16;
+    }
+    // Default remains source TDSyn, not silently mapped to ordinary FIFO.
+    let backend = match options
+        .synthesizer
+        .as_deref()
+        .unwrap_or("tdsyn_enumerative")
+    {
+        "random_search" => OrdinaryBackend::RandomSearch,
+        "enumerative" => OrdinaryBackend::Enumerative,
+        name => {
+            eprintln!("Unsupported native synthesizer: {name}");
+            return 16;
+        }
+    };
+    let budget = options.budget.clone().unwrap_or_else(|| 60.into());
+    let seconds = if budget.sign() == num_bigint::Sign::Minus {
+        0
+    } else {
+        match u64::try_from(&budget) {
+            Ok(seconds) if seconds <= u64::from(u32::MAX) / 1000 => seconds,
+            _ => {
+                eprintln!("Native synthesis budget exceeds supported duration");
+                return 16;
+            }
+        }
+    };
+    let solved = match synthesis_public::synthesize(
+        compiler,
+        out,
+        SynthesisOptions {
+            backend,
+            seed: &options.seed,
+            budget: std::time::Duration::from_secs(seconds),
+            timeout_ms: 60_000,
+            strict_decidable: options.strict,
+        },
+    ) {
+        Ok(solved) => solved,
+        Err(SynthesisFailure::NoHoles) => {
+            eprintln!("No holes to synthesize.");
+            return 2;
+        }
+        Err(SynthesisFailure::Unfilled(holes)) => {
+            let names = holes
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!(
+                "Synthesis did not find a complete solution within {budget} seconds; unfilled holes: {names}"
+            );
+            return 2;
+        }
+        Err(error) => {
+            eprintln!("Native synthesis incomplete: {error:?}");
+            return 16;
+        }
+    };
+    use aeon_compiler::{lifting::lift, surface_pretty::pretty_term};
+    let display = (|| {
+        let terms = solved
+            .terms
+            .iter()
+            .map(|(name, term)| {
+                Ok((
+                    format!("?{}", name.pretty()),
+                    pretty_term(&lift(term)?, false),
+                ))
+            })
+            .collect::<Result<Vec<_>, aeon_compiler::lifting::LiftError>>()?;
+        Ok::<_, aeon_compiler::lifting::LiftError>((terms, lift(&solved.core)?))
+    })();
+    let (terms, program) = match display {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("Native synthesis result cannot be lifted: {error:?}");
+            return 16;
+        }
+    };
+    println!("Synthesized holes:");
+    if options.synthesis_json {
+        // Python dict overwrites an earlier same-text key without moving it.
+        let mut mapping: Vec<(String, String)> = vec![];
+        for (name, value) in terms {
+            if let Some((_, existing)) = mapping.iter_mut().find(|(key, _)| key == &name) {
+                *existing = value;
+            } else {
+                mapping.push((name, value));
+            }
+        }
+        println!("{{");
+        for (index, (name, value)) in mapping.iter().enumerate() {
+            let comma = if index + 1 == mapping.len() { "" } else { "," };
+            println!("  {}: {}{comma}", json_ascii(name), json_ascii(value));
+        }
+        println!("}}");
+    } else {
+        for (name, value) in terms {
+            println!("{name}: {value}");
+        }
+    }
+    println!(
+        "Synthesized:\n#str\n{program}\n#pprint\n{}",
+        pretty_term(&program, true)
+    );
+    0
+}
+
 fn run() -> u8 {
     let options = match args() {
         Ok(Some(a)) => a,
@@ -448,14 +652,20 @@ fn run() -> u8 {
         .as_deref()
         .map(split_aeonpath)
         .unwrap_or_default();
-    let mut compiler = CompilationSession::new(SourceSession::new(
+    let mut compiler = match CompilationSession::new_cli(SourceSession::new(
         cwd,
         libraries(),
         paths,
         CompilationOptions::default(),
-    ));
-    if let Some(dir) = options.cache_dir {
-        match ArtifactStore::open(&dir) {
+    )) {
+        Ok(session) => session,
+        Err(error) => {
+            eprintln!("Native prelude initialization failed: {error:?}");
+            return 16;
+        }
+    };
+    if let Some(dir) = &options.cache_dir {
+        match ArtifactStore::open(dir) {
             Ok(store) => compiler.attach_artifact_store(store),
             Err(e) => eprintln!("Native artifact cache unavailable; compiling source: {e}"),
         }
@@ -478,6 +688,22 @@ fn run() -> u8 {
                 let checked = report(&out, options.strict, &mut compiler);
                 if checked != 0 || options.check {
                     checked
+                } else if options.synthesizer.is_some() || options.budget.is_some() {
+                    // The source checks absence of body targets before validating
+                    // the explicit backend, even with a synthetic main tail.
+                    match aeon_compiler::synthesis_problem::raw_hole_targets(&linked.core) {
+                        Ok(targets) if targets.is_empty() => {
+                            if options.synthesis_requested {
+                                eprintln!("No holes to synthesize.");
+                                2
+                            } else {
+                                // Source's equals-form selector alone does not
+                                // count as an explicit synthesis request.
+                                execute(unit, &linked, options.runtime_contracts)
+                            }
+                        }
+                        _ => synthesize(&options, &out, &mut compiler),
+                    }
                 } else {
                     execute(unit, &linked, options.runtime_contracts)
                 }
@@ -510,7 +736,7 @@ fn run() -> u8 {
 }
 fn main() -> ExitCode {
     // Large actual import spines need a bounded deliberate stack. No Python
-    // runtime, external interpreter or general synthesis.
+    // runtime or external interpreter.
     match std::thread::Builder::new()
         .name("aeon-native".into())
         .stack_size(64 * 1024 * 1024)
@@ -524,5 +750,17 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn json_ascii_matches_source_unicode_and_control_escaping() {
+        assert_eq!(
+            json_ascii("é😀\u{7f}\n\"\\"),
+            r#""\u00e9\ud83d\ude00\u007f\n\"\\""#
+        );
     }
 }

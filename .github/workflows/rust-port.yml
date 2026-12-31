@@ -126,6 +126,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/native_check_cli.py --binary rust-compiler/target/debug/aeon-native
       - name: Standalone installed native normal CLI parity (outside checkout)
         run: .venv/bin/python rust-compiler/tests/native_run_cli.py --binary rust-compiler/target/debug/aeon-native
+      - name: Standalone installed native ordinary synthesis CLI parity (outside checkout)
+        run: .venv/bin/python rust-compiler/tests/native_synthesis_cli.py --binary rust-compiler/target/debug/aeon-native
       - name: Standalone installed native runtime contract parity (outside checkout)
         run: .venv/bin/python rust-compiler/tests/native_contract_cli.py --binary rust-compiler/target/debug/aeon-native
       - name: Standalone installed native real LLVM scalar CLI parity (outside checkout)

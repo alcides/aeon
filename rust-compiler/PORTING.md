@@ -6546,3 +6546,102 @@ synthesis and public LSP/CLI.
   Product deterministic-budget mode, one-step scope/aliases, output/PBE,
   remaining backend, LSP/GPU/public interfaces still separate. No default
   switch or merge.
+
+## Checkpoint 89 — actual public ordinary synthesis and CLI
+
+- Add `synthesis_public::synthesize`, accepting an actual accepted
+  `CompileOutcome`. Extract raw top-level hole targets without consuming
+  a second set of fresh names, preserve first-occurrence order and the
+  original owners, dispatch ordinary random jointly for more than one
+  distinct hole or goals on a separate owner, otherwise use the actual
+  single-site random/FIFO source wrapper. No invented multi-site FIFO,
+  tactics, hard constraints, default TDSyn, or other backend substitution.
+  Distinguish source budget termination from the explicit native finite
+  attempt/worklist/expansion/prefix and hard timeout guards.
+- Substitute every selected expanded term sequentially into the original
+  full linked program; keep only the exact synthetic main tail in the
+  printed program. Independently validate the final actual substituted core
+  (not a constructor-shared proof surrogate) with original context and
+  registry, whole QTT/type/refinements, strict mode and bounded CNF.
+  Residual user holes, unverified/unknown evidence, and native hard
+  bounds cannot be successful public synthesis. Do not mark the input
+  compiled artifact complete, execute the result, or change defaults.
+- Actual installed CLI now supports explicit `-s random_search` and
+  `-s enumerative`, budget seconds, signed arbitrary integer seed, default
+  and ASCII-escaped ordered JSON hole mapping, source result display
+  `Synthesized:`, `#str`, `#pprint`. No-hole and unfinished-hole failures
+  have source exit 2, check mode takes precedence, equals-form synthesizer
+  alone does not request synthesis for a concrete program. The default
+  TDSyn and synthesis with runtime refinement contracts are not yet
+  implemented and explicitly rejected. Normal concrete execution unchanged.
+- Installed source CLI initially differed by exactly four fresh identifiers
+  (including generated dictionary names). Used an independent source
+  import trace to identify four actual `base_angle_refined_t` allocations
+  while parsing the prelude `$` signature. Native
+  `CompilationSession::new_cli` now parses the actual native prelude
+  signatures once against its initial allocator, preserving source CLI
+  raw print/alias identities. Subsequent desugar prelude parsing retains
+  its independent counter; direct compiler/probe seam remains zero-seeded
+  (as the leaf source oracle explicitly resets to zero).
+- New installed CLI CI test, outside checkout with Python absent from
+  native PATH: **21 exact source process comparisons and seven explicit
+  native-unsupported guards**, zero comparison-contract mismatches.
+  Compare complete result mapping, raw lifted string, pretty output,
+  exit and stderr; omit only source terminal timing progress lines.
+  Fixtures include first-valid random and FIFO, negative and zero
+  budget, named user `?main` success/failure, synthetic main/no-main,
+  actual main prints *not executed*, joint random and joint zero budget,
+  external benchmark required goal and rejection, imported program,
+  expanded typeclass alias, Unicode JSON, arbitrary negative big seed,
+  explicit no-hole and check-mode precedence. Guard unsupported default,
+  unsupported backend, multi-FIFO, runtime contracts, invalid budget and
+  format, and deterministic opcode mode.
+- Initial finite acceptance smoke under concurrent load reached the
+  deterministic fifth Box term natively while actual source's 5 s wall
+  guard ended after the fourth. Increased the positive source and target
+  finite-trace test allowance to 60 s without changing callback, cases,
+  or comparison. Explicit zero-budget cases unchanged. Final PATH-absent
+  assessment smoke **577 requests, zero mismatches** (86 full-search
+  accepted, 2 zero-budget; 1,018 random attempts). Restarted initial
+  aggregate after the fixture change, and restarted the next aggregate
+  when final CLI-only guard rebuild changed binary hash; final aggregate
+  uses the exact verified final probe. No product timeout change.
+- Locked all-target/all-feature build, strict Clippy and fmt, source
+  generated tables and pre-commit passed. Required LLVM Rust tests
+  **325 library + 1 CLI unit passed** with two test threads, after one
+  initial concurrent hard timeout of a pre-existing recursive abduction
+  test. Independent actual machine smoke **588** checked-source LLVM
+  NDArray comparisons, zero mismatches (LLVM 19.1.7). Source-comparing
+  and native-only installed LLVM CLI each passed 65 exact results plus
+  contract/unsupported/resource/library guards. Existing installed
+  normal CLI 49 exact, error class, five guards and two cache checks;
+  check CLI 43 invocations (30 exact streams, 3 binder-only normalized,
+  3 assertion-message comparisons); runtime-contract CLI 10 exact
+  successes, 15 blame, 14 disabled, one unsupported; artifact 46 native
+  invocations including 14 independent source comparisons; all passed.
+- Hosted checkpoint 88 Python CI had 28/30 successes, all 16 example
+  shards; actual logs retain 32 known dependency failures (31 cvc5
+  1.5.0 constructor API, one scikit-learn 1.10.0 removed
+  PassiveAggressiveClassifier; 7,550 passed / 303 skipped / 30 subtests).
+  Optional MCTS same cvc5 constructor failure / 42 passed. Checkpoint 87
+  hosted Rust and Docs success, checkpoint 88 Docs success; no Python
+  production source or existing source test edits.
+- Final full aggregate finished at **11:19 UTC: 69,423 actual requests,
+  zero comparison-contract mismatches** (separate 21 CLI comparisons above
+  are not double-counted). Two pre-existing nonunique SMT sequences
+  independently validated (17 native / 12 source terms). Final probe
+  checksum verified before and after the aggregate. Focused original
+  Python tests: 111 passed in the full selected run with two source-only
+  wall-budget failures under load (SyGuS joint optimization and imported
+  typeclass TDSyn); both passed in the isolated retry after aggregate
+  completion. Thus 113 original cases passed across runs; no source
+  test or production dependency changes to resolve the timing failures.
+- Next: actual public single-site TDSyn wrapper, including source
+  recursion-context-before-typeclass preparation, real mandatory runtime
+  gates and guarded revalidation (including require-only zero-dimensional
+  TDSyn archive behavior), expanded final simplification and no-main
+  inventory, then supported explicit/default public TDSyn variants.
+  Characterize the actual source public entrypoint, not only the manually
+  assembled prior linked search fixture. Partial/mutual scheduling,
+  deterministic opcode budget, additional backends/PBE and full public
+  API, LSP and GPU still incomplete. No merge or cutover.

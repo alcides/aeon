@@ -454,6 +454,14 @@ impl CompilationSession {
             compile_output: String::new(),
         }
     }
+    /// Match the source process's import-time prelude parsing before the
+    /// first compilation. The direct compilation/probe seam intentionally
+    /// starts from an explicit zero counter instead.
+    pub fn new_cli(source: SourceSession) -> Result<Self, crate::surface_transform::SurfaceError> {
+        let mut session = Self::new(source);
+        crate::desugar::parse_prelude_types(&mut session.fresh)?;
+        Ok(session)
+    }
     /// Use explicitly designated, private and trusted local native cache
     /// storage. The default compiler never reads or writes disk artifacts.
     pub fn attach_artifact_store(&mut self, store: ArtifactStore) {

@@ -357,6 +357,12 @@ def corpus():
                     seed="7",
                     zero_budget=zero,
                 )
+    # Positive allowances here guard finite deterministic acceptance
+    # traces, not a wall-clock experiment. Give the real source and native
+    # generators room under parallel CI; retain the explicit zero-budget
+    # cases below unchanged. A source walk once hit its 5s deadline at the
+    # fourth valid Box term while the native walk reached the fifth.
+    # This is not a trace mismatch at the same deterministic prefix.
     # Full eager scheduler, not bounded PBT: acceptance is a legitimate
     # callback result, not a fake pop/step cap. The actual source
     # synthesize loop drives its fair constructor lane.
@@ -386,7 +392,7 @@ def corpus():
                     accept_after=accept,
                     both=both,
                     recursive_guidance=recursive,
-                    budget_ms=5000,
+                    budget_ms=60000,
                     registry=reg,
                 )
     yield request(
@@ -441,7 +447,7 @@ def corpus():
                     accept_after=accept,
                     both=both,
                     recursive_guidance=recursive,
-                    budget_ms=5000,
+                    budget_ms=60000,
                     lazy=True,
                     registry=reg,
                 )
@@ -474,7 +480,7 @@ def corpus():
                     accept_after=accept,
                     both=True,
                     recursive_guidance=False,
-                    budget_ms=5000,
+                    budget_ms=60000,
                     registry=reg,
                     random=True,
                     lazy=lazy,
@@ -510,7 +516,7 @@ def corpus():
     ):
         q = source_request(source)
         q["op"] = "assessment"
-        q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=5000)
+        q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=60000)
         yield q
 
     for source in (
@@ -524,7 +530,7 @@ def corpus():
     ):
         q = source_request(source)
         q["op"] = "assessment"
-        q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=5000, lazy=True)
+        q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=60000, lazy=True)
         yield q
 
     for lazy in (False, True):
@@ -535,7 +541,7 @@ def corpus():
         ):
             q = source_request(source)
             q["op"] = "assessment"
-            q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=5000, random=True, lazy=lazy)
+            q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=60000, random=True, lazy=lazy)
             yield q
 
     # Actual source method selection: the goal is abstract, no ordinary
@@ -549,7 +555,9 @@ def corpus():
         for lazy in (False, True):
             q = source_request(source)
             q["op"] = "assessment"
-            q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=5000, lazy=lazy, random=random)
+            q["request"].update(
+                kind="source_full_eager", seed="7", both=True, budget_ms=60000, lazy=lazy, random=random
+            )
             q["typeclass_linked"] = "convert"
             yield q
     source = """inductive Box a | box (x:a) : (Box a)
@@ -560,7 +568,7 @@ def corpus():
     for lazy in (False, True):
         q = source_request(source)
         q["op"] = "assessment"
-        q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=5000, lazy=lazy)
+        q["request"].update(kind="source_full_eager", seed="7", both=True, budget_ms=60000, lazy=lazy)
         q["typeclass_linked"] = "pure"
         yield q
 
