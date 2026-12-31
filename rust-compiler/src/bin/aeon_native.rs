@@ -19,7 +19,7 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "Usage: aeon-native [--check] [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Concrete verified programs run natively; scalar LLVM CPU is available with LLVM 19.1 on Linux x86_64; other LLVM/GPU execution and other synthesis backends are still incomplete.\n-s, --synthesizer random_search|enumerative selects explicit native synthesis.\n--budget SECONDS (default 60), --seed INTEGER (default 0), --synthesis-format default|json.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\n--runtime-verification enables native runtime refinement contracts.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
+const HELP: &str = "Usage: aeon-native [--check] [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Concrete verified programs run natively; scalar LLVM CPU is available with LLVM 19.1 on Linux x86_64; other LLVM/GPU execution and additional synthesis backends are still incomplete.\n-s, --synthesizer random_search|enumerative|tdsyn_enumerative|tdsyn|tdsyn_random|tdsyn_backward selects native synthesis (TDSyn single-site only).\n--tdsyn-expansion eager|lazy (default eager).\n--budget SECONDS (default 60), --seed INTEGER (default 0), --synthesis-format default|json.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\n--runtime-verification enables native runtime refinement contracts.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
 struct Args {
     path: PathBuf,
     check: bool,
@@ -33,6 +33,7 @@ struct Args {
     budget: Option<num_bigint::BigInt>,
     seed: num_bigint::BigInt,
     synthesis_json: bool,
+    tdsyn_lazy: bool,
 }
 fn args() -> Result<Option<Args>, String> {
     let mut path = None;
@@ -46,6 +47,7 @@ fn args() -> Result<Option<Args>, String> {
     let mut budget = None;
     let mut seed = 0.into();
     let mut synthesis_json = false;
+    let mut tdsyn_lazy = false;
     while let Some(a) = args.next() {
         if !positional {
             match a.to_str() {
@@ -93,6 +95,22 @@ fn args() -> Result<Option<Args>, String> {
                             .and_then(|v| v.parse().ok())
                             .ok_or("Invalid synthesis budget")?,
                     );
+                    continue;
+                }
+                Some("--tdsyn-expansion") => {
+                    tdsyn_lazy = match args.next().as_deref().and_then(|v| v.to_str()) {
+                        Some("eager") => false,
+                        Some("lazy") => true,
+                        _ => return Err("Invalid TDSyn expansion".into()),
+                    };
+                    continue;
+                }
+                Some(s) if s.starts_with("--tdsyn-expansion=") => {
+                    tdsyn_lazy = match &s[18..] {
+                        "eager" => false,
+                        "lazy" => true,
+                        _ => return Err("Invalid TDSyn expansion".into()),
+                    };
                     continue;
                 }
                 Some("--seed") => {
@@ -178,6 +196,7 @@ fn args() -> Result<Option<Args>, String> {
         budget,
         seed,
         synthesis_json,
+        tdsyn_lazy,
     }))
 }
 fn libraries() -> Option<PathBuf> {
@@ -533,6 +552,21 @@ fn synthesize(options: &Args, out: &CompileOutcome, compiler: &mut CompilationSe
     {
         "random_search" => OrdinaryBackend::RandomSearch,
         "enumerative" => OrdinaryBackend::Enumerative,
+        "tdsyn" | "tdsyn_enumerative" => OrdinaryBackend::Tdsyn {
+            random: false,
+            both: true,
+            lazy: options.tdsyn_lazy,
+        },
+        "tdsyn_random" => OrdinaryBackend::Tdsyn {
+            random: true,
+            both: true,
+            lazy: options.tdsyn_lazy,
+        },
+        "tdsyn_backward" => OrdinaryBackend::Tdsyn {
+            random: false,
+            both: false,
+            lazy: options.tdsyn_lazy,
+        },
         name => {
             eprintln!("Unsupported native synthesizer: {name}");
             return 16;
@@ -550,20 +584,45 @@ fn synthesize(options: &Args, out: &CompileOutcome, compiler: &mut CompilationSe
             }
         }
     };
+    let expansion_seed = match std::env::var("AEON_SEED") {
+        Ok(value) if matches!(backend, OrdinaryBackend::Tdsyn { .. }) => {
+            match value.trim().parse::<num_bigint::BigInt>() {
+                Ok(seed) => seed,
+                Err(_) => {
+                    eprintln!("Invalid AEON_SEED for native TDSyn");
+                    return 16;
+                }
+            }
+        }
+        _ => 0.into(),
+    };
     let solved = match synthesis_public::synthesize(
         compiler,
         out,
         SynthesisOptions {
             backend,
             seed: &options.seed,
+            tdsyn_expansion_seed: &expansion_seed,
             budget: std::time::Duration::from_secs(seconds),
-            timeout_ms: 60_000,
+            timeout_ms: if matches!(backend, OrdinaryBackend::Tdsyn { .. }) {
+                // Leave a distinct hard guard after the source wall budget.
+                (seconds as u32)
+                    .saturating_mul(1000)
+                    .saturating_add(5_000)
+                    .max(60_000)
+            } else {
+                60_000
+            },
             strict_decidable: options.strict,
         },
     ) {
         Ok(solved) => solved,
         Err(SynthesisFailure::NoHoles) => {
             eprintln!("No holes to synthesize.");
+            return 2;
+        }
+        Err(SynthesisFailure::TdsynBudgetExhausted) => {
+            eprintln!("TDSynSynthesizer: no valid candidate found within budget");
             return 2;
         }
         Err(SynthesisFailure::Unfilled(holes)) => {
@@ -688,7 +747,11 @@ fn run() -> u8 {
                 let checked = report(&out, options.strict, &mut compiler);
                 if checked != 0 || options.check {
                     checked
-                } else if options.synthesizer.is_some() || options.budget.is_some() {
+                } else if options.synthesizer.is_some()
+                    || options.budget.is_some()
+                    || aeon_compiler::synthesis_problem::raw_hole_targets(&linked.core)
+                        .is_ok_and(|targets| !targets.is_empty())
+                {
                     // The source checks absence of body targets before validating
                     // the explicit backend, even with a synthetic main tail.
                     match aeon_compiler::synthesis_problem::raw_hole_targets(&linked.core) {

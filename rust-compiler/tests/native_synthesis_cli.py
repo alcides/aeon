@@ -1,6 +1,7 @@
 """Compare the actual installed native synthesis CLI with the original CLI.
 
-Only the original terminal's time-dependent progress lines are omitted. The
+Only the original terminal's progress display (including changing Pareto
+fronts, which depend on wall-time) is omitted. The
 result mapping, lifted program, pretty output, exit and error are compared.
 No native subprocess has Python on PATH. The source executes a separate
 process and is never imported or called by the native binary.
@@ -19,7 +20,9 @@ REPO = Path(__file__).resolve().parents[2]
 
 def without_progress(stdout):
     return "".join(
-        line for line in stdout.splitlines(keepends=True) if not line.startswith(("# Synthesizing ", "# best t="))
+        line
+        for line in stdout.splitlines(keepends=True)
+        if not line.startswith(("# Synthesizing ", "# best t=", "# pareto t=", "# final t=", "#   "))
     )
 
 
@@ -40,20 +43,33 @@ def verify(binary):
         common = dict(os.environ)
         common.pop("AEON_NATIVE_LIBRARIES", None)
         common.pop("AEONPATH", None)
+        common.pop("AEON_SEED", None)
         native_env = {**common, "PATH": "/nonexistent"}
 
-        def run(name, program, flags, source=False):
+        def run(name, program, flags, source=False, env_seed=None):
             path = project / f"{name}.ae"
             path.write_text(program, encoding="utf-8")
             cmd = [sys.executable, "-m", "aeon"] if source else [str(executable)]
             proc = subprocess.run(
                 [*cmd, str(path), *flags],
                 cwd=project,
-                env=common if source else native_env,
+                env={**(common if source else native_env), **({"AEON_SEED": env_seed} if env_seed is not None else {})},
                 capture_output=True,
                 encoding="utf-8",
                 timeout=120,
             )
+            if source and name == "tdsyn-require":
+                assert "#   []  3" in proc.stdout, proc.stdout
+            if source and name == "tdsyn-size":
+                assert "#   [1.0]  3" in proc.stdout or "#   [1]  3" in proc.stdout, proc.stdout
+            if source and name == "tdsyn-cnf":
+                assert "#   [1.0]  true" in proc.stdout, proc.stdout
+            if source and name == "tdsyn-require-search":
+                assert "#   []  true" in proc.stdout and "#   []  false" not in proc.stdout, proc.stdout
+            if source and name == "tdsyn-property-nonzero":
+                assert "#   [4.0]  3" in proc.stdout, proc.stdout
+            if source and name == "tdsyn-example-nonzero":
+                assert "#   [1.0]  3" in proc.stdout, proc.stdout
             return proc.returncode, without_progress(proc.stdout) if source else proc.stdout, proc.stderr
 
         scalar = "def answer:{v:Int | v=3}:=?answer;"
@@ -144,6 +160,105 @@ def verify(binary):
             ("no-holes-equals", concrete, ("--synthesizer=enumerative",), 0, "99\n"),
             ("check-precedes-search", scalar, ("-s", "random_search", "--budget", "0", "--check"), 0, ""),
         ]
+        # These now exercise actual AeonDriver.synth -> synthesize_holes
+        # -> _synthesize_one with the real TDSyn and EvaluationPool, rather than
+        # reconstructing its callbacks in the source differential fixture.
+        exact.extend(
+            [
+                ("tdsyn-implicit", scalar, (), 0, "?answer: 3"),
+                ("tdsyn-default", scalar, ("--budget", "10"), 0, "?answer: 3"),
+                ("tdsyn-eager", scalar, ("-s", "tdsyn_enumerative", "--budget", "10", "--seed", "7"), 0, "?answer: 3"),
+                ("tdsyn-lazy", function, ("-s", "tdsyn", "--tdsyn-expansion=lazy", "--budget", "10"), 0, "?answer: 3"),
+                ("tdsyn-random", scalar, ("-s", "tdsyn_random", "--budget", "10", "--seed", "7"), 0, "?answer: 3"),
+                (
+                    "tdsyn-random-lazy",
+                    scalar,
+                    ("-s", "tdsyn_random", "--tdsyn-expansion", "lazy", "--budget", "10"),
+                    0,
+                    "?answer: 3",
+                ),
+                ("tdsyn-backward", scalar, ("-s", "tdsyn_backward", "--budget", "10"), 0, "?answer: 3"),
+                (
+                    "tdsyn-backward-lazy",
+                    scalar,
+                    ("-s", "tdsyn_backward", "--tdsyn-expansion", "lazy", "--budget", "10"),
+                    0,
+                    "?answer: 3",
+                ),
+                (
+                    "tdsyn-zero",
+                    scalar,
+                    ("--budget", "0"),
+                    2,
+                    "TDSynSynthesizer: no valid candidate found within budget",
+                ),
+                (
+                    "tdsyn-negative",
+                    scalar,
+                    ("--budget", "-1"),
+                    2,
+                    "TDSynSynthesizer: no valid candidate found within budget",
+                ),
+                ("tdsyn-no-main", scalar, ("--budget", "10", "-n"), 0, "?answer: 3"),
+                ("tdsyn-import", "import Helper; def answer:{v:Int | v=3}:=?body;", ("--budget", "10"), 0, "?body: 3"),
+                ("tdsyn-typeclass", typeclass, ("--budget", "10", "--synthesis-format=json"), 0, "convert _inst"),
+                ("tdsyn-linear", "def f(1 x:Int):Int:=?body;", ("--budget", "10"), 0, "?body: x"),
+                (
+                    "tdsyn-recursive-ctx",
+                    "def f(n:{v:Int|v>=0}):{v:Int|v=0} decreasing_by [n] := ?body;",
+                    ("--budget", "10"),
+                    0,
+                    "?body: 0",
+                ),
+                ("tdsyn-bool", "def f:{v:Bool|v=true}:=?body;", ("--budget", "10"), 0, "?body: true"),
+                ("tdsyn-require", external, ("--budget", "4", "--seed", "7"), 0, "?body: 3"),
+                (
+                    "tdsyn-require-rejected",
+                    "def answer:{v:Int | v=3}:=?body; @require(answer=4) def benchmark:Bool:=true;",
+                    ("--budget", "2"),
+                    2,
+                    "TDSynSynthesizer: no valid candidate found within budget",
+                ),
+                (
+                    "tdsyn-require-error",
+                    '@require(native "1 // 0 == 0") def f:{v:Int|v=1}:=?h;',
+                    ("--budget", "3"),
+                    2,
+                    "TDSynSynthesizer: no valid candidate found within budget",
+                ),
+                ("tdsyn-size", "@minimize_size " + scalar, ("--budget", "4"), 0, "?answer: 3"),
+                (
+                    "tdsyn-cnf",
+                    "@bounded_cnf(0) @minimize_size def f(x:Bool):{v:Bool|v=true}:=?body;",
+                    ("--budget", "4"),
+                    0,
+                    "?body: true",
+                ),
+                (
+                    "tdsyn-require-search",
+                    "def f:Bool:=?body; @require(f) def benchmark:Bool:=true;",
+                    ("--budget", "4"),
+                    0,
+                    "?body: true",
+                ),
+                # Optimizers rank these finite nonzero scores; they are not hard
+                # specifications. Both actual CLIs must return the typed literal.
+                (
+                    "tdsyn-property-nonzero",
+                    "def f(x:Int):{v:Int|v=3}:=?body; @property(4) def p(x:Int):Bool:=f x = 4;",
+                    ("--budget", "4"),
+                    0,
+                    "?body: 3",
+                ),
+                (
+                    "tdsyn-example-nonzero",
+                    "@example(f 0 = 4) def f(x:Int):{v:Int|v=3}:=?body;",
+                    ("--budget", "4"),
+                    0,
+                    "?body: 3",
+                ),
+            ]
+        )
         for name, program, flags, status, evidence in exact:
             native = run(name, program, flags)
             source = run(name, program, flags, source=True)
@@ -155,10 +270,22 @@ def verify(binary):
             counts["exact"] += 1
             print(f"synthesis exact: {name}", flush=True)
 
+        # AeonDriver sets the configured seed after constructing the TDSyn
+        # instance. AEON_SEED still controls the persistent expansion RNG.
+        # This is deliberately separate from the per-walk/Pareto seed.
+        seed_flags = ("--budget", "10", "--seed", "7")
+        seed_program = "def f:Bool:=?body;"
+        native = run("tdsyn-factory-seed", seed_program, seed_flags, env_seed="4")
+        source = run("tdsyn-factory-seed", seed_program, seed_flags, source=True, env_seed="4")
+        assert native == source and native[0] == 0 and "?body: false" in native[1], (native, source)
+        counts["exact"] += 1
+        print("synthesis exact: tdsyn-factory-seed", flush=True)
+
         # These are specifically documented incomplete native entrypoints,
         # not claims that the Python source has the same limitation.
         guards = [
-            ("unsupported-default", scalar, ("--budget", "1"), "Unsupported native synthesizer: tdsyn_enumerative"),
+            ("multi-tdsyn", joint, ("--budget", "1"), "multi-site TDSyn requires native per-hole scheduling"),
+            ("bad-expansion", scalar, ("--tdsyn-expansion", "other"), "Invalid TDSyn expansion"),
             ("unsupported-backend", scalar, ("-s", "smt"), "Unsupported native synthesizer: smt"),
             (
                 "contracts",

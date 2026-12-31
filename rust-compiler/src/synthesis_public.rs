@@ -1,4 +1,4 @@
-//! Draft public synthesis dispatch for explicitly selected ordinary grammar
+//! Draft public synthesis dispatch for ordinary and single-site TDSyn
 //! backends. Return the original linked core with verified substitutions;
 //! never execute the completed program or mark a compiled artifact checked.
 use crate::{
@@ -24,11 +24,17 @@ use std::{
 pub enum OrdinaryBackend {
     RandomSearch,
     Enumerative,
+    Tdsyn {
+        random: bool,
+        both: bool,
+        lazy: bool,
+    },
 }
 
 pub struct SynthesisOptions<'a> {
     pub backend: OrdinaryBackend,
     pub seed: &'a BigInt,
+    pub tdsyn_expansion_seed: &'a BigInt,
     pub budget: Duration,
     pub timeout_ms: u32,
     pub strict_decidable: bool,
@@ -43,6 +49,7 @@ pub struct CompletedSynthesis {
 #[derive(Debug)]
 pub enum SynthesisFailure {
     NoHoles,
+    TdsynBudgetExhausted,
     Unfilled(Vec<Name>),
     Unsupported(String),
     NativeGuard(JointRandomEnd),
@@ -125,47 +132,91 @@ pub fn synthesize(
     // scheduling. Neither can yet be exposed as a complete native run.
     if !joint && (names.len() != 1 || targets.len() != 1) {
         return Err(unsupported(
-            "multi-site ordinary enumeration or repeated owners require native per-hole scheduling",
+            if matches!(options.backend, OrdinaryBackend::Tdsyn { .. }) {
+                "multi-site TDSyn requires native per-hole scheduling"
+            } else {
+                "multi-site ordinary enumeration or repeated owners require native per-hole scheduling"
+            },
         ));
     }
-    let (report, end): (JointAssessmentReport, JointRandomEnd) = if joint {
-        let run = session.synthesis_joint_random_search(
+    let selected = if let OrdinaryBackend::Tdsyn { random, both, lazy } = options.backend {
+        // Cluster-feature and PBE-specific backends are separate paths.
+        if linked
+            .metadata
+            .functions
+            .iter()
+            .any(|(_, entry)| entry.cluster.is_some())
+        {
+            return Err(unsupported(
+                "native TDSyn cluster metadata is not implemented",
+            ));
+        }
+        let run = session.synthesis_public_tdsyn(
             unit,
             options.seed,
-            options.budget,
-            options.timeout_ms,
-            4096,
-            4096,
+            options.tdsyn_expansion_seed,
+            crate::search_walk::FullSearchOptions {
+                budget: options.budget,
+                timeout_ms: options.timeout_ms,
+                both,
+                recursive_guidance: false,
+            },
+            random,
+            lazy,
         )?;
-        (run.report, run.end)
+        if run.report.selected.is_none()
+            && run.report.archive.is_empty()
+            && !run.report.events.iter().any(|e| {
+                matches!(
+                    e,
+                    crate::synthesis_assessment::AssessmentOutcome::Accepted { .. }
+                )
+            })
+        {
+            return Err(SynthesisFailure::TdsynBudgetExhausted);
+        }
+        run.report.selected.map(|term| vec![term])
     } else {
-        let run = session.synthesis_single_search(
-            unit,
-            options.seed,
-            options.budget,
-            options.timeout_ms,
-            options.backend == OrdinaryBackend::RandomSearch,
-            4096,
-            4096,
-            65536,
-        )?;
-        (run.report, run.end)
+        let (report, end): (JointAssessmentReport, JointRandomEnd) = if joint {
+            let run = session.synthesis_joint_random_search(
+                unit,
+                options.seed,
+                options.budget,
+                options.timeout_ms,
+                4096,
+                4096,
+            )?;
+            (run.report, run.end)
+        } else {
+            let run = session.synthesis_single_search(
+                unit,
+                options.seed,
+                options.budget,
+                options.timeout_ms,
+                options.backend == OrdinaryBackend::RandomSearch,
+                4096,
+                4096,
+                65536,
+            )?;
+            (run.report, run.end)
+        };
+        if matches!(
+            end,
+            JointRandomEnd::AttemptLimit
+                | JointRandomEnd::PrefixLimit
+                | JointRandomEnd::ExpansionLimit
+                | JointRandomEnd::WorklistLimit
+        ) {
+            return Err(SynthesisFailure::NativeGuard(end));
+        }
+        if report.names != names {
+            return Err(SynthesisFailure::Unverified(
+                "search returned a different target set".into(),
+            ));
+        }
+        report.selected
     };
-    if matches!(
-        end,
-        JointRandomEnd::AttemptLimit
-            | JointRandomEnd::PrefixLimit
-            | JointRandomEnd::ExpansionLimit
-            | JointRandomEnd::WorklistLimit
-    ) {
-        return Err(SynthesisFailure::NativeGuard(end));
-    }
-    if report.names != names {
-        return Err(SynthesisFailure::Unverified(
-            "search returned a different target set".into(),
-        ));
-    }
-    let Some(terms) = report.selected else {
+    let Some(terms) = selected else {
         let unfinished =
             without_main_placeholder(&linked.core).map_err(|e| unsupported(format!("{e:?}")))?;
         return Err(SynthesisFailure::Unfilled(

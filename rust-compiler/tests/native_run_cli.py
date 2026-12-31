@@ -298,10 +298,10 @@ def verify(binary, native_only=False):
 
         guards = [
             (
-                "open-hole",
-                "def main(u:Int):Unit:=let p:=print 7 in ?answer;",
+                "multiple-open-holes",
+                "def f:Int:=?first; def g:Int:=?second; def main(u:Int):Unit:=print f;",
                 (),
-                "open holes: answer",
+                "multi-site TDSyn requires native per-hole scheduling",
                 "",
                 ("--check",),
                 (0, "", ""),

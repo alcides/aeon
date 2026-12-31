@@ -6645,3 +6645,113 @@ synthesis and public LSP/CLI.
   assembled prior linked search fixture. Partial/mutual scheduling,
   deterministic opcode budget, additional backends/PBE and full public
   API, LSP and GPU still incomplete. No merge or cutover.
+
+## Checkpoint 90: actual public single-site TDSyn
+
+- Added the source public single-site TDSyn wrapper, distinct from the
+  earlier isolated full-search probe. Actual linked raw hole inventory
+  tolerates the unused synthetic main tail and obtains the checked real
+  site once. Recursive context weakening precedes typeclass aliases, as
+  it does in the public source entrypoint, and alias preparation charges
+  the search budget. The prior manually composed characterization
+  continues to run with its original ordering.
+- Whole expanded QTT/CNF check and a problem-local 256-entry exact typed
+  whole-program proof cache precede actual bundled mandatory evaluation.
+  The cache shares the existing bounded native typing-cache machinery;
+  unknown proofs are not definitive hits. Ordinary nonzero requirement
+  is definitive rejection; evaluator ERROR is inconclusive (matching
+  source EvaluationPool's error accounting), not a completed-cache
+  rejection. Hard native timeout/resource/unsupported evidence aborts.
+  Scoring revalidates guarded candidates, source require-only retains
+  the zero-dimensional Pareto archive (not ordinary first-valid), and
+  bounded/require/alias selection is checked again. Expand and simplify
+  Boolean conditionals even with no aliases. The final public whole raw
+  QTT, type/refinement and CNF check remains independent; result is
+  displayed, never evaluated or promoted to an accepted cached artifact.
+- Native CLI dispatches actual TDSyn for the implicit default/--budget,
+  explicit tdsyn_enumerative and tdsyn, tdsyn_random and tdsyn_backward
+  with eager or lazy expansion. Keep source factory AEON_SEED for the
+  persistent expansion RNG distinct from configured --seed passed by
+  AeonDriver to the separate walk/Pareto RNG. Source TDSyn empty archive
+  budget exhaustion is exit 2 with the source message. The earlier
+  ordinary random/joint and FIFO paths remain separate; no fallback to
+  Python or FIFO for TDSyn.
+- Actual installed source process oracle exercises AeonDriver.synth,
+  synthesize_holes, _synthesize_one, original TDSyn and EvaluationPool.
+  New cases have exact stable solution mapping, linked #str, #pprint,
+  stderr and exit comparisons for implicit/explicit variants and
+  expansion strategies, synthetic/no-main/imports, linear and recursive
+  scopes, generic typeclass expansion, factory seed, source budget
+  zero/negative, bounded CNF, required acceptance, search, rejection
+  and evaluator error. Actual source fixed-result size, Boolean CNF,
+  require-only, nonzero property and example archive vectors are
+  separately asserted; the CLI comparator omits terminal progress
+  lines, not semantic output. Wall-dependent search counts and
+  different timing-dependent Pareto trajectories are not asserted equal.
+  Native unit tests separately check required empty-vector archive
+  (no first-valid event) and repeated actual compiled native evaluator
+  error (nondefinitive rejection). The intentional unsupported
+  multi-site TDSyn guard replaces the old "ordinary hole unsupported"
+  runtime fixture. Multi-owner/per-function first-hole scheduling,
+  partial/mutual search, explicit tactics, cluster/hard constraints,
+  runtime verification, deterministic opcode budgets, full PBE and
+  remaining backends/public API/LSP remain explicit incomplete paths.
+  Exact source per-worker isolation, worker timeout behavior, adaptation
+  costs and resource/elapsed-time accounting are not claimed equivalent.
+- Final exact installed native synthesis CLI: **46 source process
+  comparisons (25 new TDSyn; 21 previous ordinary) and eight native
+  guards, zero comparison-contract mismatches**. Native binary
+  checksum verified before/after. One intermediate aggregate was
+  deliberately interrupted after review found an ordinary evaluator
+  error must be inconclusive rather than definitive rejection; both
+  Rust wrapper and tests amended, rebuilt, and the aggregate restarted
+  from the beginning with a new verified exact probe. No source test
+  or production Python edits. Locked all-target/all-feature build,
+  strict Clippy and fmt, generated source tables, and required LLVM
+  Rust tests **327 library + 1 CLI** passed. On that same final CLI
+  binary: normal 49 exact, error class, five native guards and two
+  cache checks; both source-comparing and native-only LLVM modes
+  65 exact results each plus contract/unsupported/resource/library
+  guards; --check 43 invocations (30 exact streams, 3 binder-only
+  normalized and 3 assertion-message comparisons); runtime contracts
+  10 exact successes, 15 blame, 14 disabled, one unsupported; artifact
+  test 46 native invocations, including 14 source comparisons. All
+  passed; binary checksums verified. Pre-commit first reformatted the
+  new CLI fixture only; re-staged and reran successfully.
+- Hosted checkpoint 89 Docs successful and Python 28/30 successes,
+  including all 16 example shards and synthesis-examples. Actual
+  failing logs retain the known 32 dependency failures (31 cvc5
+  1.5.0 constructor API, one scikit-learn 1.10.0 removed
+  PassiveAggressiveClassifier; 7,551 passed / 302 skipped / 30
+  subtests). Optional MCTS same cvc5 constructor failure / 42 passed.
+  No dependency or Python production fixes under this migration.
+- Independent exact final native LLVM NDArray smoke: **588 actual
+  checked-source machine comparisons, zero mismatches**, LLVM 19.1.7.
+  The initial independent machine run on the intermediate build was
+  interrupted, and this one was completed on the verified final hash.
+  Focused original Python suites: **147 passed across runs, 3 skipped**.
+  The sole initially failing original imported-class TDSyn test
+  exhausted its unchanged 5 s source wall budget under concurrent
+  load, and passed on retry after independent machine tests finished.
+  No modification of that source test or its budget.
+- Dedicated PATH-absent assessment/search smoke on exact final probe:
+  **577 actual requests, zero mismatches** (86 full-search first-valid
+  and two budget results, 1,018 random attempts; 92 accepted, 120
+  scored, 225 invalid, 71 joint invalid and 211 joint valid events).
+  The previous typed/linked full-search, ordinary and joint search
+  comparisons remain intact. Newly exercised installed process cases
+  are separate from the probe denominator.
+- Final full aggregate finished at **12:19 UTC: 69,423 actual requests,
+  zero comparison-contract mismatches**. Two pre-existing nonunique
+  SMT model sequences independently validated (17 native / 12 source
+  terms). Verified the final probe checksum before and after the
+  full run. The separate 46 installed synthesis CLI comparisons are
+  not double-counted. The old Python baseline remains authoritative.
+- Next: actual native non-joint independent per-function first-hole
+  scheduling, retaining the original whole linked source program,
+  single shared refined judgment inventory and backend RNG state.
+  Characterize the exact source incomplete mapping/error when later
+  holes remain, distinguish mutual/partial co-synthesis and preserve
+  unsupported objective constraints on independent open sites.
+  Then remaining backends/tactics, PBE/deterministic budgets, public
+  API, LSP versioned apply-or-discard, and GPU. No merge or cutover.

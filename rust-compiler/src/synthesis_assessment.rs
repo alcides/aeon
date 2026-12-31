@@ -969,6 +969,9 @@ pub(crate) struct LinkedAssessment<'registry> {
     pub metadata: crate::decorators::Metadata,
     pub has_goals: bool,
     pub minimize: Vec<bool>,
+    pub(crate) guarded: bool,
+    pub(crate) bounded: bool,
+    proof_cache: RefCell<crate::joint_assessment::TypeCache>,
     fitness: RefCell<crate::runtime::BundledFitness<'registry>>,
 }
 impl<'registry> LinkedAssessment<'registry> {
@@ -1008,6 +1011,14 @@ impl<'registry> LinkedAssessment<'registry> {
             kind: crate::decorators::GoalKind::Property,
         }));
         let has_goals = !goals.is_empty();
+        let bounded = metadata
+            .functions
+            .iter()
+            .any(|(_, m)| m.bounded_cnf.is_some());
+        let guarded = bounded
+            || goals
+                .iter()
+                .any(|g| g.kind == crate::decorators::GoalKind::Require);
         let minimize = minimize_flags(&goals)?;
         let fitness = crate::runtime::BundledFitness::with_properties(
             &program,
@@ -1025,6 +1036,9 @@ impl<'registry> LinkedAssessment<'registry> {
             metadata,
             has_goals,
             minimize,
+            guarded,
+            bounded,
+            proof_cache: RefCell::new(crate::joint_assessment::TypeCache::default()),
             fitness: RefCell::new(fitness),
         })
     }
@@ -1072,6 +1086,132 @@ impl<'registry> LinkedAssessment<'registry> {
             },
         );
         Ok(verification_observation(&report))
+    }
+    /// The public wrapper's checked validator: whole unprepared QTT/CNF,
+    /// problem-local typed proof cache, then the separate mandatory runtime
+    /// requirements. Unknown proof results never become definitive cache hits.
+    pub(crate) fn validate_public(
+        &self,
+        candidate: &Term,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        ms: u32,
+    ) -> std::result::Result<Observed<bool>, AssessmentFault> {
+        use crate::bounded_cnf::CnfCheckEnd;
+        let reject = || Observed {
+            value: false,
+            conclusive: true,
+        };
+        let completed = self
+            .replace(candidate)
+            .map_err(|reason| AssessmentFault::Hard(reason.into()))?;
+        if !self.gate(candidate).map_err(AssessmentFault::Hard)? {
+            return Ok(reject());
+        }
+        match crate::bounded_cnf::check_program(&completed, &self.metadata).end {
+            CnfCheckEnd::Passed => {}
+            CnfCheckEnd::Rejected { .. } => return Ok(reject()),
+            CnfCheckEnd::ResourceLimit { .. } => {
+                return Err(AssessmentFault::Hard(WalkError::ResourceLimit));
+            }
+            CnfCheckEnd::Skipped { reason } => {
+                return Err(AssessmentFault::Hard(WalkError::Unsupported { reason }));
+            }
+        }
+        let key = typed_key(&completed);
+        let cached = self.proof_cache.borrow_mut().lookup(&key);
+        let observed = if let Some(value) = cached {
+            Observed {
+                value,
+                conclusive: true,
+            }
+        } else {
+            let prepared =
+                prepare_candidate(candidate, registry, fresh).map_err(AssessmentFault::Hard)?;
+            let checking = self
+                .replace(&prepared)
+                .map_err(|reason| AssessmentFault::Hard(reason.into()))?;
+            let report = crate::verification_driver::CheckedCore::check(
+                &self.context,
+                &checking,
+                &Type::new(TypeNode::Top, crate::ast::default_location()),
+                fresh,
+                registry,
+                crate::verification_driver::CheckOptions {
+                    timeout_ms: ms,
+                    source_path: None,
+                    strict_decidable: false,
+                },
+            );
+            let observed = verification_observation(&report);
+            self.proof_cache
+                .borrow_mut()
+                .remember(key, observed.value, observed.conclusive);
+            observed
+        };
+        if !observed.value || !observed.conclusive {
+            return Ok(Observed {
+                value: false,
+                conclusive: observed.conclusive,
+            });
+        }
+        use crate::runtime::RuntimeSpecEnd;
+        match self.fitness.borrow_mut().check_requirements(&completed, ms) {
+            Ok(()) => Ok(observed),
+            Err(RuntimeSpecEnd::Rejected { .. }) => Ok(reject()),
+            // Source EvaluationPool counts ERROR as inconclusive. The
+            // TDSyn completion cache must not remember it as a definitive
+            // rejection, even if the last-candidate helper cache retains it.
+            Err(RuntimeSpecEnd::Error { .. }) => Ok(Observed {
+                value: false,
+                conclusive: false,
+            }),
+            Err(error) => Err(AssessmentFault::Hard(runtime_fitness_setup(error))),
+        }
+    }
+
+    pub(crate) fn finish_public_selection(
+        &self,
+        components: &crate::synthesis_typeclasses::TypeclassComponents,
+        report: &mut AssessmentReport,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        timeout_ms: u32,
+    ) -> Result<()> {
+        if let Some(candidate) = report.selected.take() {
+            let expanded = components.expand(&candidate)?;
+            // Bounded CNF and mandatory checks are enforced at scoring and
+            // again on the selected result; aliases also require rechecking.
+            if self.guarded || !components.definitions.is_empty() {
+                let observed = match self.validate_public(&expanded, fresh, registry, timeout_ms) {
+                    Ok(value) => value,
+                    Err(AssessmentFault::Hard(error)) => return Err(error),
+                    Err(AssessmentFault::Invalid) => Observed {
+                        value: false,
+                        conclusive: true,
+                    },
+                };
+                if !observed.conclusive {
+                    return Err(WalkError::Unsupported {
+                        reason: "TDSyn final validation inconclusive".into(),
+                    });
+                }
+                if !observed.value {
+                    if self.bounded {
+                        return Err(WalkError::Unsupported {
+                            reason:
+                                "returned candidate violates its type, @bounded_cnf or @require"
+                                    .into(),
+                        });
+                    }
+                    return Ok(());
+                }
+            }
+            report.selected = Some(crate::synthesis_typeclasses::simplify_boolean_conditionals(
+                &expanded,
+            )?);
+        }
+        Ok(())
     }
     /// Raw grammar cache, events and archive remain observable, but the
     /// chosen product must be expanded and validated on the original scope.

@@ -42,13 +42,13 @@ pub struct JointCacheStats {
     pub inconclusive: usize,
 }
 #[derive(Default)]
-struct TypeCache {
+pub(crate) struct TypeCache {
     values: HashMap<String, bool>,
     order: VecDeque<String>,
     stats: JointCacheStats,
 }
 impl TypeCache {
-    fn lookup(&mut self, key: &Option<String>) -> Option<bool> {
+    pub(crate) fn lookup(&mut self, key: &Option<String>) -> Option<bool> {
         let Some(key) = key else {
             self.stats.bypassed += 1;
             return None;
@@ -63,7 +63,7 @@ impl TypeCache {
             None
         }
     }
-    fn remember(&mut self, key: Option<String>, value: bool, conclusive: bool) {
+    pub(crate) fn remember(&mut self, key: Option<String>, value: bool, conclusive: bool) {
         if let Some(key) = key {
             if !conclusive {
                 self.stats.inconclusive += 1;

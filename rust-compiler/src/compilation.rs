@@ -812,7 +812,7 @@ impl CompilationSession {
         crate::synthesis_assessment::LinkedAssessment<'registry>,
         crate::search_walk::WalkError,
     > {
-        if !unit.is_main || unit.remaining_holes.len() != 1 || !unit.deferred.is_empty() {
+        if !unit.is_main || !unit.deferred.is_empty() {
             return Err(
                 "candidate assessment requires one ordinary hole and no deferred work"
                     .to_string()
@@ -962,16 +962,53 @@ impl CompilationSession {
         unit: &CompiledUnit,
         seed: &num_bigint::BigInt,
         capacity: Option<usize>,
-        mut options: crate::search_walk::FullSearchOptions,
+        options: crate::search_walk::FullSearchOptions,
         random: bool,
         lazy: bool,
     ) -> Result<crate::search_walk::FullSearchReport, crate::search_walk::WalkError> {
+        self.synthesis_full_search_impl(unit, seed, capacity, options, random, lazy, None)
+    }
+
+    /// The real public TDSyn wrapper, with recursive context preparation
+    /// before dictionary aliases and mandatory runtime validation.
+    pub fn synthesis_public_tdsyn(
+        &mut self,
+        unit: &CompiledUnit,
+        seed: &num_bigint::BigInt,
+        expansion_seed: &num_bigint::BigInt,
+        options: crate::search_walk::FullSearchOptions,
+        random: bool,
+        lazy: bool,
+    ) -> Result<crate::search_walk::FullSearchReport, crate::search_walk::WalkError> {
+        self.synthesis_full_search_impl(
+            unit,
+            seed,
+            Some(4096),
+            options,
+            random,
+            lazy,
+            Some(expansion_seed),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn synthesis_full_search_impl(
+        &mut self,
+        unit: &CompiledUnit,
+        seed: &num_bigint::BigInt,
+        capacity: Option<usize>,
+        mut options: crate::search_walk::FullSearchOptions,
+        random: bool,
+        lazy: bool,
+        expansion_seed: Option<&num_bigint::BigInt>,
+    ) -> Result<crate::search_walk::FullSearchReport, crate::search_walk::WalkError> {
+        let public = expansion_seed.is_some();
         use crate::search_components::SkipPolicy;
         use crate::search_walk::{LazyWalker, WalkError, full_enumerative_search, initial_partial};
         use crate::synthesis_assessment::AssessmentFault;
         use crate::synthesis_typeclasses::{PreparationOptions, prepare_typeclass_components};
         let site = self.linked_assessment(unit, options.timeout_ms)?;
-        let policy = SkipPolicy {
+        let mut policy = SkipPolicy {
             target: site.site.function.clone(),
             recursion: site
                 .metadata
@@ -982,11 +1019,24 @@ impl CompilationSession {
         };
         options.recursive_guidance =
             crate::search_recursive::has_recursive_metric(&site.program, &policy.target);
-        let prepared_at = std::time::Instant::now();
+        let mut prepared_at = std::time::Instant::now();
+        let mut synthesis_scope =
+            crate::synthesis_scope::prepare_scope(&site.site.ctx, &site.metadata);
+        if public {
+            (synthesis_scope, policy) = crate::search_recursive::prepare_context(
+                &synthesis_scope,
+                &site.program,
+                &policy,
+                &mut self.fresh,
+                &unit.registry,
+            )?;
+            // Public source starts the alias-preparation allowance after
+            // prepare_context; the older isolated fixture has its own seam.
+            prepared_at = std::time::Instant::now();
+        }
         let deadline = prepared_at
             .checked_add(options.budget)
             .ok_or(WalkError::ResourceLimit)?;
-        let synthesis_scope = crate::synthesis_scope::prepare_scope(&site.site.ctx, &site.metadata);
         let components = prepare_typeclass_components(
             &synthesis_scope,
             &site.site.ty,
@@ -1000,15 +1050,22 @@ impl CompilationSession {
             },
         )?;
         options.budget = options.budget.saturating_sub(prepared_at.elapsed());
-        let (ctx, policy) = crate::search_recursive::prepare_context(
-            &components.context,
-            &site.program,
-            &policy,
-            &mut self.fresh,
-            &unit.registry,
-        )?;
+        let (ctx, policy) = if public {
+            (components.context.snapshot(), policy)
+        } else {
+            crate::search_recursive::prepare_context(
+                &components.context,
+                &site.program,
+                &policy,
+                &mut self.fresh,
+                &unit.registry,
+            )?
+        };
         let initial = initial_partial(&ctx, &site.site.ty, false, &mut self.fresh, &unit.registry)?;
-        let mut walker = LazyWalker::new(seed)?;
+        // AeonDriver constructs TDSyn with AEON_SEED (default zero) then sets
+        // .seed; its persistent expansion RNG retains the initial seed.
+        // The per-walk RNG and final Pareto choice use the configured seed.
+        let mut walker = LazyWalker::new(expansion_seed.unwrap_or(seed))?;
         let gate = |term: &crate::ast::Term| site.gate(&components.expand(term)?);
         let mut validate = |candidate: &crate::ast::Term,
                             fresh: &mut crate::name::FreshCounter,
@@ -1017,15 +1074,25 @@ impl CompilationSession {
             let expanded = components
                 .expand(candidate)
                 .map_err(|e| AssessmentFault::Hard(e.into()))?;
-            site.validate(&expanded, fresh, registry, ms)
+            if public {
+                site.validate_public(&expanded, fresh, registry, ms)
+            } else {
+                site.validate(&expanded, fresh, registry, ms)
+            }
         };
         let mut evaluate = |candidate: &crate::ast::Term,
-                            _: &mut crate::name::FreshCounter,
-                            _: &crate::inductives::ConstructorRegistry,
+                            fresh: &mut crate::name::FreshCounter,
+                            registry: &crate::inductives::ConstructorRegistry,
                             ms: u32| {
             let expanded = components
                 .expand(candidate)
                 .map_err(|e| AssessmentFault::Hard(e.into()))?;
+            if public && site.guarded {
+                let observed = site.validate_public(&expanded, fresh, registry, ms)?;
+                if !observed.value || !observed.conclusive {
+                    return Err(AssessmentFault::Invalid);
+                }
+            }
             site.evaluate(&expanded, ms)
         };
         let mut full = if random {
@@ -1065,13 +1132,23 @@ impl CompilationSession {
                 &mut evaluate,
             )
         }?;
-        site.finish_typeclass_selection(
-            &components,
-            &mut full.report,
-            &mut self.fresh,
-            &unit.registry,
-            options.timeout_ms,
-        )?;
+        if public {
+            site.finish_public_selection(
+                &components,
+                &mut full.report,
+                &mut self.fresh,
+                &unit.registry,
+                options.timeout_ms,
+            )?;
+        } else {
+            site.finish_typeclass_selection(
+                &components,
+                &mut full.report,
+                &mut self.fresh,
+                &unit.registry,
+                options.timeout_ms,
+            )?;
+        }
         Ok(full)
     }
 
@@ -2295,6 +2372,105 @@ mod tests {
             ..CompileOptions::default()
         }
     }
+    #[test]
+    fn public_tdsyn_require_only_uses_zero_dimensional_archive_and_checks_specs() {
+        use crate::search_walk::{FullSearchEnd, FullSearchOptions};
+        use crate::synthesis_assessment::AssessmentOutcome;
+        use std::time::Duration;
+        let f = Fixture::new();
+        // These are also executed independently by native_synthesis_cli.py
+        // through AeonDriver and the actual source worker pool.
+        let run = |expected| {
+            let main = f.write("Main.ae", &format!(
+                "def answer:{{v:Int | v=3}}:=?body; @require(answer={expected}) def benchmark:Bool:=true;"
+            ));
+            let mut session = f.session();
+            let compiled = session.compile_file(
+                &main,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(true),
+                    ..Default::default()
+                },
+            );
+            assert!(compiled.accepted(), "{:?}", compiled.errors);
+            session
+                .synthesis_public_tdsyn(
+                    &compiled.unit.unwrap(),
+                    &7.into(),
+                    &0.into(),
+                    FullSearchOptions {
+                        budget: Duration::from_secs(3),
+                        timeout_ms: 10_000,
+                        both: true,
+                        recursive_guidance: false,
+                    },
+                    false,
+                    false,
+                )
+                .unwrap()
+        };
+        let success = run(3);
+        assert!(matches!(success.end, FullSearchEnd::Budget));
+        assert!(success.report.selected.is_some());
+        assert_eq!(success.report.archive.len(), 1);
+        assert!(success.report.archive[0].score_bits.is_empty());
+        assert!(success.report.events.iter().any(|e| matches!(e, AssessmentOutcome::Scored { score_bits, joined: true, .. } if score_bits.is_empty())));
+        assert!(
+            !success
+                .report
+                .events
+                .iter()
+                .any(|e| matches!(e, AssessmentOutcome::Accepted { .. }))
+        );
+        let failure = run(4);
+        assert!(matches!(failure.end, FullSearchEnd::Budget));
+        assert!(failure.report.selected.is_none());
+        assert!(failure.report.archive.is_empty());
+        assert!(
+            failure
+                .report
+                .events
+                .iter()
+                .any(|e| matches!(e, AssessmentOutcome::Invalid))
+        );
+    }
+
+    #[test]
+    fn public_tdsyn_runtime_error_is_not_a_definitive_rejection() {
+        use crate::ast::{CoreValue, DecimalInt, Term, TermNode, Type, default_location};
+        let f = Fixture::new();
+        let main = f.write(
+            "Main.ae",
+            r#"@require(native "1 // 0 == 0") def f:{v:Int|v=1}:=?h;"#,
+        );
+        let mut session = f.session();
+        let compiled = session.compile_file(
+            &main,
+            CompileOptions {
+                is_main: true,
+                is_main_hole: Some(true),
+                ..Default::default()
+            },
+        );
+        assert!(compiled.accepted(), "{:?}", compiled.errors);
+        let unit = compiled.unit.unwrap();
+        let site = session.linked_assessment(&unit, 5000).unwrap();
+        let candidate = Term::new(
+            TermNode::Literal {
+                literal: CoreValue::Int(DecimalInt(1.into())),
+                ty: Type::builtin("Int"),
+            },
+            default_location(),
+        );
+        for _ in 0..2 {
+            let verdict = site
+                .validate_public(&candidate, &mut session.fresh, &unit.registry, 5000)
+                .unwrap();
+            assert!(!verdict.value && !verdict.conclusive);
+        }
+    }
+
     #[test]
     fn actual_ordinary_search_distinguishes_zero_budget_and_bounds() {
         use crate::joint_assessment::JointRandomEnd;

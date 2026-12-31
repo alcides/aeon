@@ -3931,3 +3931,54 @@ CPython opcode/SMT budgets, synthesis with runtime refinement contracts,
 default TDSyn, other synthesis options,
 partial/mutual scheduling and full user CLI compatibility remain
 separate. No Python fallback, default switch or release implied.
+
+## Actual public single-site TDSyn
+
+The public single-site TDSyn route supersedes the earlier "default
+TDSyn incomplete" CLI limitation for this specific supported subset. It
+does **not** make the older manually assembled linked full-search fixture
+a public source oracle. The installed-process comparisons now invoke
+the original AeonDriver, synthesize_holes and _synthesize_one, the actual
+TDSyn synthesizer and the actual source EvaluationPool.
+
+Keep source recursive-context preparation before typeclass component
+preparation; charge alias-preparation time against search allowance.
+Retain the original context and program for whole candidate checking.
+A real top-level hole remains a site even in a program with the precise
+synthetic main tail; that tail is not a second synthesis target. The
+public validator checks whole expanded QTT and bounded CNF before the
+problem-local, bounded, exact typed-program proof cache. The mandatory
+runtime gate remains separate from the proof cache and is enforced
+before scoring, including require-only searches. A TDSyn goal list with
+only requirements is nonempty even though its fitness vector has zero
+dimensions: retain a Pareto archive and a seeded choice rather than
+ordinary first-valid termination. Guard scoring and check the returned
+complete candidate again when bounded CNF, requirements or aliases
+apply. Expand aliases and simplify Boolean conditionals even in the
+no-alias case. The final public whole raw proof gate is still independent.
+Conclusive rejection and timeout/resource/unsupported evidence are
+distinct: a native hard fault is not an accepted candidate.
+
+The installed CLI default for a real source hole is TDSyn enumerative,
+not FIFO. Also support the tdsyn alias, tdsyn_random and tdsyn_backward
+with eager or lazy expansion. Keep source factory AEON_SEED for the
+persistent expansion RNG distinct from the driver's configured --seed
+used by the random walk/Pareto choice; default factory seed is zero.
+An exhausted TDSyn search with no valid result has its own source
+failure message and exit 2. Compare the exact solution mapping, linked
+program display, stderr and exit code through the installed binary
+outside the checkout with Python absent from PATH; omit only the
+original terminal progress display, including wall-dependent Pareto
+rows (source fixtures independently assert the expected defined archive
+score on fixed-result cases). Never compare equal candidate counts at
+different elapsed wall times. Nonzero finite property/example scores
+remain optimization scores, unlike mandatory requirements. Native hard
+guard behavior, per-worker isolation, exact wall-time/evaluation budget
+consumption and timing-dependent full Pareto trajectories are not
+established as equivalent by these tests.
+
+Multi-owner/repeated-site scheduling, partial/mutual synthesis,
+explicit tactics, constraint/cluster-specific backends, runtime
+contract synthesis, deterministic Python opcode budgets, additional
+backends and complete public API/LSP remain separate. No Python
+fallback, default product switch, or release is implied.
