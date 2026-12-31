@@ -2399,6 +2399,7 @@ pub struct JointRandomStream<'a> {
     max_attempts: usize,
     attempted: usize,
     deadline: Instant,
+    source_deadline: Option<Instant>,
     pub end: Option<SearchEnd>,
 }
 impl<'a> JointRandomStream<'a> {
@@ -2411,10 +2412,40 @@ impl<'a> JointRandomStream<'a> {
         options: WalkOptions,
         max_attempts: usize,
     ) -> Result<Self> {
+        Self::with_budget(
+            sites,
+            program,
+            root_context,
+            fresh,
+            registry,
+            options,
+            max_attempts,
+            None,
+        )
+    }
+
+    /// The source product iterator creates all initial partials even at zero
+    /// budget, then enters its first attempt. Each individual walk checks its
+    /// source deadline before sampling; a walk already started may finish.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_budget(
+        sites: &'a [JointSite],
+        program: &'a Term,
+        root_context: &'a TypingContext,
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        options: WalkOptions,
+        max_attempts: usize,
+        budget: Option<Duration>,
+    ) -> Result<Self> {
         if sites.is_empty() || sites.len() > 64 {
             return Err(unsupported("joint product requires 1–64 ordinary sites"));
         }
-        let deadline = Instant::now() + Duration::from_millis(options.timeout_ms.into());
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(options.timeout_ms.into());
+        let source_deadline = budget
+            .map(|b| started.checked_add(b).ok_or(WalkError::ResourceLimit))
+            .transpose()?;
         let original = sites
             .iter()
             .map(|site| {
@@ -2431,6 +2462,7 @@ impl<'a> JointRandomStream<'a> {
             max_attempts,
             attempted: 0,
             deadline,
+            source_deadline,
             end: None,
         })
     }
@@ -2473,6 +2505,10 @@ impl<'a> JointRandomStream<'a> {
         registry: &ConstructorRegistry,
     ) -> Result<Option<Vec<Term>>> {
         while self.end.is_none() {
+            if self.attempted > 0 && self.source_deadline.is_some_and(|d| Instant::now() >= d) {
+                self.end = Some(SearchEnd::Budget);
+                return Ok(None);
+            }
             if self.attempted >= self.max_attempts {
                 self.end = Some(SearchEnd::AttemptLimit);
                 return Ok(None);
@@ -2482,6 +2518,10 @@ impl<'a> JointRandomStream<'a> {
             let mut failed = false;
             for (i, site) in self.sites.iter().enumerate() {
                 let initial = initial_partial(&site.context, &site.goal, false, fresh, registry)?;
+                if self.source_deadline.is_some_and(|d| Instant::now() >= d) {
+                    self.end = Some(SearchEnd::Budget);
+                    return Ok(None);
+                }
                 let check = |term: &Term| {
                     let mut partial = terms.clone();
                     partial[i] = term.clone();

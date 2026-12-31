@@ -8,7 +8,7 @@ use crate::{
     name::{FreshCounter, Name},
     property_sampling::PropertyPlan,
     runtime::BundledFitness,
-    search_walk::WalkError,
+    search_walk::{JointRandomStream, JointSite, LazyWalker, SearchEnd, WalkError, WalkOptions},
     synthesis_assessment::{
         ArchiveResult, AssessmentFault, ParetoArchive, minimize_flags, prepare_candidate,
         runtime_fitness_fault, runtime_fitness_setup, typed_key, verification_observation,
@@ -95,6 +95,23 @@ pub struct JointAssessmentReport {
     pub cache: JointCacheStats,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JointRandomEnd {
+    FirstValid,
+    PrefixLimit,
+    AttemptLimit,
+    Budget,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JointRandomReport {
+    pub report: JointAssessmentReport,
+    pub attempts: usize,
+    /// No end reason claims enumeration of the candidate language.
+    pub end: JointRandomEnd,
+}
+
 pub(crate) struct JointAssessment<'registry> {
     program: Term,
     context: TypingContext,
@@ -108,6 +125,7 @@ pub(crate) struct JointAssessment<'registry> {
     // Source cache separates timeout configuration, so native validation
     // uses this same bound for every computation, not a changing cache key.
     timeout_ms: u32,
+    remaining_budget: Option<Duration>,
 }
 impl<'registry> JointAssessment<'registry> {
     #[allow(clippy::too_many_arguments)]
@@ -120,6 +138,7 @@ impl<'registry> JointAssessment<'registry> {
         registry: &'registry ConstructorRegistry,
         fresh: &mut FreshCounter,
         timeout_ms: u32,
+        source_budget: Option<Duration>,
     ) -> Result<Self> {
         let anchor = holes
             .first()
@@ -152,7 +171,16 @@ impl<'registry> JointAssessment<'registry> {
             .iter()
             .map(|h| h.function.clone())
             .collect::<HashSet<_>>();
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms.into());
+        let prepared_at = Instant::now();
+        let deadline = prepared_at + Duration::from_millis(timeout_ms.into());
+        let source_deadline = source_budget
+            .map(|budget| {
+                prepared_at
+                    .checked_add(budget)
+                    .ok_or(WalkError::ResourceLimit)
+            })
+            .transpose()?;
+        let preparation_deadline = source_deadline.map_or(deadline, |d| d.min(deadline));
         let mut sites = vec![];
         for spec in holes {
             let scope = crate::synthesis_scope::prepare_scope(&spec.ctx, &synthesis_metadata);
@@ -164,12 +192,13 @@ impl<'registry> JointAssessment<'registry> {
                 PreparationOptions {
                     exclude: &exclude,
                     owner: Some(&spec.function),
-                    deadline: Some(deadline),
+                    deadline: Some(preparation_deadline),
                     timeout_ms,
                 },
             )?;
             sites.push((spec, components));
         }
+        let remaining_budget = source_budget.map(|b| b.saturating_sub(prepared_at.elapsed()));
         let fitness = BundledFitness::with_properties(
             &program, &anchor, &goals, &corpora, registry, timeout_ms,
         )
@@ -186,6 +215,7 @@ impl<'registry> JointAssessment<'registry> {
             registry,
             cache: TypeCache::default(),
             timeout_ms,
+            remaining_budget,
         })
     }
 
@@ -287,27 +317,120 @@ impl<'registry> JointAssessment<'registry> {
     /// reuse only proven typing and exact typed raw fitness results, and
     /// return the first valid product or seeded Pareto choice.
     pub(crate) fn assess(
-        mut self,
+        self,
         candidates: &[Product],
         seed: &BigInt,
         fresh: &mut FreshCounter,
     ) -> Result<JointAssessmentReport> {
+        let mut candidates = candidates.iter().cloned();
+        self.assess_stream(seed, fresh, None, &mut |_| Ok(candidates.next()))
+            .map(|(report, _)| report)
+    }
+
+    pub(crate) fn random(
+        self,
+        seed: &BigInt,
+        fresh: &mut FreshCounter,
+        max_attempts: usize,
+        limit: usize,
+    ) -> Result<JointRandomReport> {
+        // Unlike the TDSyn proposal seam, source _synthesize_joint with
+        // RandomSearchSynthesizer does not install recursive TDSyn guidance.
+        // Clone the immutable component contexts, preserving all identities.
+        let sites = self
+            .sites
+            .iter()
+            .map(|(spec, components)| JointSite {
+                name: spec.name.clone(),
+                goal: spec.ty.clone(),
+                context: components.context.snapshot(),
+                policy: crate::search_components::SkipPolicy {
+                    target: spec.function.clone(),
+                    recursion: self
+                        .metadata
+                        .get(&spec.function)
+                        .and_then(|m| m.recursion)
+                        .unwrap_or(false),
+                    unavailable: vec![],
+                },
+                components: TypeclassComponents {
+                    context: components.context.snapshot(),
+                    definitions: components.definitions.clone(),
+                },
+            })
+            .collect::<Vec<_>>();
+        let program = self.program.clone();
+        let context = self.context.snapshot();
+        let registry = self.registry;
+        let budget = self.remaining_budget;
+        let mut stream = JointRandomStream::with_budget(
+            &sites,
+            &program,
+            &context,
+            fresh,
+            registry,
+            WalkOptions {
+                timeout_ms: self.timeout_ms,
+                eager: true,
+                ..WalkOptions::default()
+            },
+            max_attempts,
+            budget,
+        )?;
+        let mut walker = LazyWalker::new(seed)?;
+        let mut pulls = 0usize;
+        let (report, driver_end) = self.assess_stream(seed, fresh, budget, &mut |fresh| {
+            if pulls == limit {
+                return Ok(None);
+            }
+            let candidate = stream.next_candidate(&mut walker, fresh, registry)?;
+            if candidate.is_some() {
+                pulls += 1;
+            }
+            Ok(candidate)
+        })?;
+        Ok(JointRandomReport {
+            report,
+            attempts: stream.attempted(),
+            end: match stream.end {
+                Some(SearchEnd::Budget) => JointRandomEnd::Budget,
+                Some(SearchEnd::AttemptLimit) => JointRandomEnd::AttemptLimit,
+                Some(_) => {
+                    return Err(WalkError::Unsupported {
+                        reason: "unexpected joint random stream termination".into(),
+                    });
+                }
+                None => driver_end,
+            },
+        })
+    }
+
+    fn assess_stream(
+        mut self,
+        seed: &BigInt,
+        fresh: &mut FreshCounter,
+        budget: Option<Duration>,
+        pull: &mut impl FnMut(&mut FreshCounter) -> Result<Option<Product>>,
+    ) -> Result<(JointAssessmentReport, JointRandomEnd)> {
+        let started = Instant::now();
+        let mut end = JointRandomEnd::PrefixLimit;
         let mut archive = ParetoArchive::<Product>::new(self.minimize.clone());
         let mut events = vec![];
         let mut selected = None;
         // The source pool-backed evaluator caches up to 4096 results for raw
         // products independently of the verifier. Use exact typed identity
         // here (never conflate distinct annotations or unsupported payloads).
-        // Fixed finite seam at most 4096 products; streaming LRU is next.
+        // The fixed and streamed seams have an explicit 4096 product
+        // bound, with independent snapshot byte limits.
         let mut scores: HashMap<Vec<String>, Option<Vec<f64>>> = HashMap::new();
         let mut key_bytes = 0usize;
-        for candidate in candidates {
+        while let Some(candidate) = pull(fresh)? {
             let mut event = JointEvent {
                 terms: candidate.clone(),
                 score_bits: None,
                 joined: false,
             };
-            if let Some(completed) = self.validate(candidate, fresh)? {
+            if let Some(completed) = self.validate(&candidate, fresh)? {
                 if self.minimize.is_empty() {
                     event.score_bits = Some(vec![]);
                     event.joined = true;
@@ -322,8 +445,12 @@ impl<'registry> JointAssessment<'registry> {
                         .iter()
                         .any(|(_, m)| m.bounded_cnf.is_some())
                         || self.goals.iter().any(|g| g.kind == GoalKind::Require);
-                    if guarded && self.validate(candidate, fresh)?.is_none() {
+                    if guarded && self.validate(&candidate, fresh)?.is_none() {
                         events.push(event);
+                        if budget.is_some_and(|b| started.elapsed() >= b) {
+                            end = JointRandomEnd::Budget;
+                            break;
+                        }
                         continue;
                     }
                     let key = candidate.iter().map(typed_key).collect::<Option<Vec<_>>>();
@@ -344,7 +471,9 @@ impl<'registry> JointAssessment<'registry> {
                             let bytes = key.iter().map(String::len).sum::<usize>();
                             // Bound the exact snapshot storage. Bypassing the
                             // score cache cannot bypass mandatory validation.
-                            if key_bytes.saturating_add(bytes) <= 64 * 1024 * 1024 {
+                            if scores.len() < 4096
+                                && key_bytes.saturating_add(bytes) <= 64 * 1024 * 1024
+                            {
                                 key_bytes += bytes;
                                 scores.insert(key, score.clone());
                             }
@@ -362,6 +491,11 @@ impl<'registry> JointAssessment<'registry> {
             }
             events.push(event);
             if selected.is_some() {
+                end = JointRandomEnd::FirstValid;
+                break;
+            }
+            if budget.is_some_and(|b| started.elapsed() >= b) {
+                end = JointRandomEnd::Budget;
                 break;
             }
         }
@@ -380,18 +514,21 @@ impl<'registry> JointAssessment<'registry> {
             }
             _ => None,
         };
-        Ok(JointAssessmentReport {
-            names: self
-                .sites
-                .iter()
-                .map(|(spec, _)| spec.name.clone())
-                .collect(),
-            goals: self.goals,
-            selected,
-            events,
-            archive: archive.report(),
-            cache: self.cache.stats,
-        })
+        Ok((
+            JointAssessmentReport {
+                names: self
+                    .sites
+                    .iter()
+                    .map(|(spec, _)| spec.name.clone())
+                    .collect(),
+                goals: self.goals,
+                selected,
+                events,
+                archive: archive.report(),
+                cache: self.cache.stats,
+            },
+            end,
+        ))
     }
 }
 

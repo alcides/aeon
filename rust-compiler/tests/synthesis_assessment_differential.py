@@ -747,7 +747,7 @@ def observe_full(
 def oracle(q):
     r = q["request"]
     kind = r["kind"]
-    if kind == "source_joint":
+    if kind in ("source_joint", "source_joint_random"):
         from joint_assessment_differential import oracle as joint_oracle
 
         return joint_oracle(q)
@@ -1140,6 +1140,18 @@ def compare(q, native):
         from runtime_fitness_differential import compare_resource
 
         return compare_resource(q["request"], native, expected)
+    if q["request"]["kind"] == "source_joint_random":
+        report = native["report"]
+        case = q.get("joint_random_case")
+        if case == "restart":
+            assert native["attempts"] > len(report["events"]) == q["request"]["limit"], native
+        if case in ("consume", "convert"):
+            assert report["selected"] is not None, report
+            assert "_method_" not in repr(report["selected"]), report
+        if case == "require":
+            assert any(event["score_bits"] is None for event in report["events"]), report
+            assert any(event["score_bits"] is not None for event in report["events"]), report
+        return normalize(native), expected
     if q["request"]["kind"] == "source_joint":
         report = native["report"]
         event_scores = [event["score_bits"] for event in report["events"]]

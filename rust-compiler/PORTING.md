@@ -6411,3 +6411,63 @@ synthesis and public LSP/CLI.
   test source identity/fresh ordering. Public deterministic-budget mode,
   one-step scope/aliases, output/PBE, external backend dispatch,
   CLI/LSP/GPU/public interfaces still separate. No default switch or merge.
+
+### Checkpoint 87 — actual joint random search and whole-program assessment
+
+- Implemented `CompilationSession::synthesis_joint_random_search`: linked
+  atomic preparation and the actual native random product iterator feed a
+  single resumable whole-program assessor. The fixed product seam uses the
+  same driver. Generation and assessment are interleaved using the same
+  fresh allocator; no candidate list is generated ahead of validation.
+  Use derived joint property-helper metadata, exact per-hole typeclass
+  aliases and original lexical context, without adding TDSyn recursive
+  guidance absent from the source joint random backend.
+- One RNG across sites, whole-product restart after failed walks, partial
+  QTT including per-site expansion and full QTT/CNF/type/require/fitness
+  validation, exact typed bounded raw score cache, seeded Pareto and final
+  selected product gate. Preserve prior source proof cache behavior.
+  Preparation charges source allowance; source iterator checks deadline
+  before site sampling; a pulled candidate is assessed even after expiry.
+  Hard generation/verification/fitness limits and explicit 4096
+  attempt/prefix bounds are separate; report first-valid, prefix, attempt
+  or budget end without claiming the search language was exhausted.
+- Added 12 actual linked source random differential requests through
+  `_synthesize_joint` and actual `RandomSearchSynthesizer.synthesize_joint`
+  with real source EvaluationPool, property sampling, cache and
+  `native_search.drive_candidates`; only instrument site pulls and cap
+  the product prefix with `islice`. Compare exact raw/expanded terms,
+  goals, scores, UI events, archive, final selection, cache and attempts.
+  50 events (6 invalid, 44 valid), 52 attempts including one empty
+  zero-budget attempt and a failed linear-ownership walk restarted from
+  scratch. Source fixture includes mandatory requirement rejection and
+  success, coupled objectives, property fitness, independent sizes,
+  refined literals and Boolean, per-hole Convert evidence, shared linear
+  Consume, constructors and zero budget/empty prefix. All 12 targeted
+  PATH-absent real source comparisons passed. New Rust test exercises
+  native attempt/prefix upper bounds, zero budget and first-valid mode.
+  Required LLVM Rust tests **324 passed**; 118 focused original Python
+  tests passed, three skipped.
+- Full aggregate **69,396 actual requests, zero comparison-contract
+  mismatches** (69,384 + 12), completed 09:13 UTC. The two pre-existing
+  nonunique SMT sequences were independently validated (17 native / 12
+  source terms). Dedicated PATH-absent assessment smoke **550 requests,
+  zero mismatches** (538 + 12). Independent LLVM machine smoke 588 actual
+  checked-source NDArray calls, zero mismatches, LLVM 19.1.7. Both installed
+  LLVM CLI modes: 65 exact results each plus guards; installed normal CLI:
+  49 exact plus error class, five guards and two cache checks. Locked
+  all-target/all-feature build, required LLVM tests, strict Clippy,
+  formatting, table generation and pre-commit passed. Exact wall-time
+  trace/worker scheduling and raw source structural equality/hash quirks
+  remain unclaimed.
+- Checkpoint 86 hosted Rust and Docs succeeded, Python 28/30 and all
+  16 example shards; actual logs still 32 known dependency failures (31 cvc5
+  constructor API, one missing sklearn PassiveAggressiveClassifier;
+  7,551 passed / 302 skipped / 30 subtests) and optional RL MCTS same
+  cvc5 failure/42 passes. No Python production or dependency edits.
+- Next: connect actual ordinary single-site random and FIFO enumerative
+  backends to their source `drive_candidates` contract (not TDSyn's fair
+  search). The ordinary EnumerativeSynthesizer is not a JointSynthesizer
+  in this source; do not invent product enumeration or silently change
+  backend partitioning. Then native public dispatch and result substitution,
+  product deterministic-budget mode, one-step scope/aliases, output/PBE,
+  remaining backend and CLI/LSP/GPU interfaces. No default switch or merge.

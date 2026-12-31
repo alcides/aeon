@@ -3832,3 +3832,47 @@ separate size goals, coupled numerical goals, relational property failures,
 CSV/examples, require-only and require-plus-optimization. No full joint
 backend scheduling, external process/repeated runtime side effects, resource
 objective bit equality, or public cutover is implied.
+
+## Actual joint random backend driving atomic assessment
+
+The linked random backend consumes the same prepared hole set and derived
+joint metadata as the whole-program assessor, with the original context
+and individual typeclass alias definitions preserved. Source
+`RandomSearchSynthesizer.synthesize_joint` does **not** call TDSyn's recursive
+guidance preparation; do not silently add it. Initial partials are created
+for all sites before sampling; one seeded RNG spans every site and product.
+Every attempted product starts from the original sibling sketches. A failed
+site walk restarts the entire product. Expand each local alias in its own
+scope before applying the existing QTT partial gate to the whole sketch.
+
+Demand products one at a time: assessment of the current raw product,
+including proof cache, guarded runtime requirements, scores and archive,
+must precede generation of the next. Use one fresh allocator for both.
+Retain raw trace and archive; return only a wholly revalidated, simplified
+and locally expanded selected product. No objectives means first valid
+product, including final validation; otherwise use the seeded source
+Pareto choice. A pulled candidate is assessed even if the source wall
+budget expires during generation. Charge typeclass preparation elapsed
+time against the source search allowance; the iterator checks its own
+deadline before starting each site walk. The driver checks its elapsed
+budget after assessing each candidate, so a zero budget on the driver
+is distinct from a zero-budget iterator that never yields. Separate
+native generation/proof/fitness timeouts and explicit finite attempt/prefix
+guards from source elapsed time. Report first-valid, budget, attempt or
+prefix termination without claiming complete enumeration. Native hard
+errors are not successful candidate assessments.
+
+Compare actual compiled source `_synthesize_joint` calling the original
+`RandomSearchSynthesizer.synthesize_joint`, real sampling and
+`native_search.drive_candidates`, with only an observed site iterator
+and finite `islice` of the real product stream for deterministic prefixes.
+Compare named sites/goals, raw products, exact ordered score bits, UI events,
+proof cache counts, Pareto archive, selected expanded terms and attempts.
+Include actual zero budget, empty prefix, a failed walk restarting the full
+product, first-valid refinement, independent per-owner sizes, coupled
+numeric objectives, mandatory requirements (valid and rejected), relational
+properties, constructor alternatives, generic dictionaries with separate
+owners, and shared linear consumption. Preserve the existing typed/cache
+contract; no exact elapsed-time equivalence, source worker scheduling or
+raw equality/hash quirk parity is implied. Deterministic-budget product
+mode, other backend dispatch and public CLI integration remain separate.

@@ -129,6 +129,15 @@ pub enum Request {
         #[serde(default)]
         lazy: bool,
     },
+    SourceJointRandom {
+        cwd: std::path::PathBuf,
+        package: std::path::PathBuf,
+        path: std::path::PathBuf,
+        seed: DecimalInt,
+        budget_ms: u32,
+        max_attempts: usize,
+        limit: usize,
+    },
     SourceJoint {
         cwd: std::path::PathBuf,
         package: std::path::PathBuf,
@@ -604,6 +613,48 @@ pub fn run(request: Request) -> Value {
                     lazy,
                 )?;
                 Ok(json!({"full":full}))
+            }
+            Request::SourceJointRandom {
+                cwd,
+                package,
+                path,
+                seed,
+                budget_ms,
+                max_attempts,
+                limit,
+            } => {
+                use aeon_compiler::{
+                    compilation::{CompilationSession, CompileOptions},
+                    module_resolution::{CompilationOptions, SourceSession, package_libraries_dir},
+                };
+                let mut session = CompilationSession::new(SourceSession::new(
+                    cwd,
+                    package_libraries_dir(&package),
+                    vec![],
+                    CompilationOptions::default(),
+                ));
+                let outcome = session.compile_file(
+                    &path,
+                    CompileOptions {
+                        is_main: true,
+                        is_main_hole: Some(false),
+                        ..Default::default()
+                    },
+                );
+                if !outcome.accepted() {
+                    return Ok(
+                        json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)}),
+                    );
+                }
+                let report = session.synthesis_joint_random_search(
+                    &outcome.unit.expect("accepted unit"),
+                    &seed.0,
+                    Duration::from_millis(budget_ms.into()),
+                    10_000,
+                    max_attempts,
+                    limit,
+                )?;
+                Ok(json!(report))
             }
             Request::SourceJoint {
                 cwd,

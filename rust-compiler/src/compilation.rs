@@ -1075,16 +1075,43 @@ impl CompilationSession {
         seed: &num_bigint::BigInt,
         timeout_ms: u32,
     ) -> Result<crate::joint_assessment::JointAssessmentReport, crate::search_walk::WalkError> {
-        use crate::search_walk::WalkError;
+        if candidates.len() > 4096 {
+            return Err(crate::search_walk::WalkError::ResourceLimit);
+        }
+        let site = self.prepare_joint_assessment(unit, timeout_ms, None)?;
+        site.assess(candidates, seed, &mut self.fresh)
+    }
+
+    /// Actual native random joint search; finite prefix/attempt limits are
+    /// explicit native guards, not claimed source wall-time equivalence.
+    pub fn synthesis_joint_random_search(
+        &mut self,
+        unit: &CompiledUnit,
+        seed: &num_bigint::BigInt,
+        budget: std::time::Duration,
+        timeout_ms: u32,
+        max_attempts: usize,
+        limit: usize,
+    ) -> Result<crate::joint_assessment::JointRandomReport, crate::search_walk::WalkError> {
+        if limit > 4096 || max_attempts > 4096 {
+            return Err(crate::search_walk::WalkError::ResourceLimit);
+        }
+        let site = self.prepare_joint_assessment(unit, timeout_ms, Some(budget))?;
+        site.random(seed, &mut self.fresh, max_attempts, limit)
+    }
+
+    fn prepare_joint_assessment<'a>(
+        &mut self,
+        unit: &'a CompiledUnit,
+        timeout_ms: u32,
+        budget: Option<std::time::Duration>,
+    ) -> Result<crate::joint_assessment::JointAssessment<'a>, crate::search_walk::WalkError> {
         if !unit.is_main || unit.remaining_holes.is_empty() || !unit.deferred.is_empty() {
             return Err(
                 "joint assessment requires a main unit with ordinary holes and no deferred work"
                     .to_string()
                     .into(),
             );
-        }
-        if candidates.len() > 4096 {
-            return Err(WalkError::ResourceLimit);
         }
         let linked = self.link_unit(unit).map_err(|e| format!("{e:?}"))?;
         let program = crate::synthesis_problem::without_main_placeholder(&linked.core)
@@ -1107,7 +1134,7 @@ impl CompilationSession {
             &self.fresh,
             timeout_ms,
         );
-        let site = crate::joint_assessment::JointAssessment::new(
+        crate::joint_assessment::JointAssessment::new(
             program,
             linked.context,
             holes,
@@ -1116,8 +1143,8 @@ impl CompilationSession {
             &unit.registry,
             &mut self.fresh,
             timeout_ms,
-        )?;
-        site.assess(candidates, seed, &mut self.fresh)
+            budget,
+        )
     }
 
     /// Native random product proposals over the actual linked source
@@ -2220,6 +2247,65 @@ mod tests {
             ..CompileOptions::default()
         }
     }
+    #[test]
+    fn actual_joint_random_first_valid_and_explicit_budget_guards() {
+        use crate::joint_assessment::JointRandomEnd;
+        use crate::search_walk::WalkError;
+        use std::time::Duration;
+        let f = Fixture::new();
+        let main = f.write("Main.ae", "def f:Bool:=?a; def g:Bool:=?b;");
+        let run = |budget, attempts, limit| {
+            let mut s = f.session();
+            let compiled = s.compile_file(
+                &main,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(false),
+                    ..Default::default()
+                },
+            );
+            assert!(compiled.accepted(), "{:?}", compiled.errors);
+            s.synthesis_joint_random_search(
+                &compiled.unit.unwrap(),
+                &7.into(),
+                budget,
+                10_000,
+                attempts,
+                limit,
+            )
+        };
+        let available = Duration::from_secs(60);
+        let empty = run(available, 4096, 0).unwrap();
+        assert!(matches!(empty.end, JointRandomEnd::PrefixLimit));
+        assert_eq!(empty.attempts, 0);
+        assert!(empty.report.events.is_empty() && empty.report.selected.is_none());
+        let attempts = run(available, 0, 4).unwrap();
+        assert!(matches!(attempts.end, JointRandomEnd::AttemptLimit));
+        assert_eq!(attempts.attempts, 0);
+        assert!(attempts.report.events.is_empty() && attempts.report.selected.is_none());
+        let zero = run(Duration::ZERO, 4096, 4).unwrap();
+        assert!(matches!(zero.end, JointRandomEnd::Budget));
+        assert_eq!(zero.attempts, 1);
+        assert!(zero.report.events.is_empty() && zero.report.selected.is_none());
+        let result = run(available, 4096, 4).unwrap();
+        assert!(matches!(result.end, JointRandomEnd::FirstValid));
+        assert_eq!(result.attempts, 1);
+        assert_eq!(result.report.events.len(), 1);
+        assert_eq!(result.report.selected.unwrap().len(), 2);
+        assert_eq!(
+            result.report.events[0].score_bits.as_ref().unwrap().len(),
+            0
+        );
+        assert!(matches!(
+            run(available, 4097, 1),
+            Err(WalkError::ResourceLimit)
+        ));
+        assert!(matches!(
+            run(available, 1, 4097),
+            Err(WalkError::ResourceLimit)
+        ));
+    }
+
     #[test]
     fn real_core_decorators_run_only_at_source_main_and_tooling_seams() {
         use crate::ast::Literal;

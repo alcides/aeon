@@ -2,6 +2,7 @@
 
 import os
 from unittest.mock import patch
+from itertools import islice
 
 from aeon.compilation.session import CompilationSession
 from aeon.core import terms as T, types as Y
@@ -85,6 +86,63 @@ def site_terms(q, method=None, variables=()):
     finally:
         os.chdir(cwd)
         fresh_counter.counter = old
+
+
+def random_corpus():
+    # Finite prefixes bound only the actual iterator, not the validation or
+    # selection. The real source backend still owns sampling and the RNG.
+    examples = [
+        ("def f:{v:Int|v=7}:=?a; def g:Bool:=?b;", 7, 6),
+        ("@minimize_size def f:Int:=?a; @minimize_size def g:Int:=?b;", 7, 6),
+        ("@minimize_size def f:Int:=?a; @minimize_size def g:Int:=?b;", 3, 5),
+        ("def x:Int:=?hx; @minimize_int(x+y) @maximize_int(y) def y:Int:=?hy;", 7, 5),
+        ("def a:Int:=?ha; @require(a+b=2) @maximize_int(b) def b:Int:=?hb;", 7, 8),
+        ("def f(x:Int):Bool:=?hf; def g(x:Int):Bool:=?hg; @property(4) def relational(x:Int):Bool:=f x = g x;", 7, 6),
+        (
+            "class Convert (a:B) (b:B) where convert : (x:a) -> b; "
+            "instance : Convert Int Bool where convert x := x>0; "
+            "def f [Convert a b] (x:a):b:=?first; def g [Convert a b] (y:a):b:=?second;",
+            7,
+            5,
+        ),
+        (
+            "class Consume (a:B) where consume : (1 x:a) -> Int; "
+            "@minimize_size def result [Consume a] (1 x:a):Int:=(?first:Int)+(?second:Int);",
+            7,
+            6,
+        ),
+        (
+            "inductive Choice | a : Choice | b : Choice\n@minimize_size def f:Choice:=?a; @minimize_size def g:Choice:=?b;",
+            7,
+            5,
+        ),
+        (
+            'linear type Res\ndef use_res (1 r:Res):Int := native "0"; '
+            "@minimize_size def f (1 r:Res):Int := (?a : Int) + use_res (?b : Res);",
+            7,
+            8,
+        ),
+    ]
+    for source, seed, limit in examples:
+        q = source_request(source)
+        q["op"] = "assessment"
+        q["request"].update(
+            kind="source_joint_random", seed=str(seed), budget_ms=120_000, max_attempts=4096, limit=limit
+        )
+        if source.startswith("linear type Res"):
+            q["joint_random_case"] = "restart"
+        elif "@require" in source:
+            q["joint_random_case"] = "require"
+        elif "class Consume" in source:
+            q["joint_random_case"] = "consume"
+        elif "class Convert" in source:
+            q["joint_random_case"] = "convert"
+        yield q
+    for limit, budget_ms in ((0, 120_000), (5, 0)):
+        q = source_request("def f:Int:=?a; def g:Bool:=?b;")
+        q["op"] = "assessment"
+        q["request"].update(kind="source_joint_random", seed="7", budget_ms=budget_ms, max_attempts=4096, limit=limit)
+        yield q
 
 
 def corpus():
@@ -204,6 +262,7 @@ def corpus():
     )
     q["joint_case"] = "typed_key"
     yield q
+    yield from random_corpus()
 
 
 class UI(SilentSynthesisUI):
@@ -241,7 +300,29 @@ def oracle(q):
                 program = without_main_placeholder(driver.core)
                 ctx = driver.typing_ctx
                 targets = incomplete_functions_and_holes(ctx, program)
-                candidates = [JointCandidate(tuple(decode("term", t) for t in p)) for p in r["candidates"]]
+                candidates = [JointCandidate(tuple(decode("term", t) for t in p)) for p in r.get("candidates", [])]
+                is_random = r["kind"] == "source_joint_random"
+                from aeon.synthesis.modules import random_search
+
+                attempts = 0
+                position = 0
+                hole_count = sum(len(names) for _, names in targets)
+                original_site = random_search.iter_random_candidates
+
+                def observe_site(*args, **kwargs):
+                    nonlocal attempts, position
+                    if position == 0:
+                        attempts += 1
+                    candidate = next(original_site(*args, **kwargs), None)
+                    if candidate is None:
+                        position = 0
+                    else:
+                        position = (position + 1) % hole_count
+                        yield candidate
+
+                def prefix_driver(candidates, *args, **kwargs):
+                    return drive_candidates(islice(candidates, r["limit"]), *args, **kwargs)
+
                 state = {}
                 cache = TypecheckingCache()
 
@@ -249,6 +330,14 @@ def oracle(q):
                     def synthesize_joint(self, holes, validate, evaluate, fun_name, metadata, budget, ui):
                         state["names"] = [encode("name", h.name) for h in holes]
                         state["goals"] = metadata_wire(metadata)["functions"][-1][1]["goals"]
+                        if is_random:
+                            with (
+                                patch.object(random_search, "iter_random_candidates", observe_site),
+                                patch.object(random_search, "drive_candidates", prefix_driver),
+                            ):
+                                return super().synthesize_joint(
+                                    holes, validate, evaluate, fun_name, metadata, budget, ui
+                                )
                         return drive_candidates(
                             iter(candidates),
                             validate,
@@ -270,7 +359,7 @@ def oracle(q):
                         targets,
                         driver.metadata,
                         search,
-                        120,
+                        r.get("budget_ms", 120_000) / 1000,
                         ui,
                         5,
                         driver.constructor_names,
@@ -280,17 +369,24 @@ def oracle(q):
                     {"score_bits": [bits(v) for v in score], "term": [term(t) for t in product.terms]}
                     for score, product in search.pareto_front
                 ]
-                return normalize(
-                    {
-                        "report": {
-                            **state,
-                            "events": ui.events,
-                            "selected": selected,
-                            "archive": archive,
-                            "cache": {k: getattr(cache, k) for k in ("hits", "misses", "bypassed", "inconclusive")},
-                        }
+                result = {
+                    "report": {
+                        **state,
+                        "events": ui.events,
+                        "selected": selected,
+                        "archive": archive,
+                        "cache": {k: getattr(cache, k) for k in ("hits", "misses", "bypassed", "inconclusive")},
                     }
-                )
+                }
+                if is_random:
+                    if r["budget_ms"] == 0 and r["limit"]:
+                        end = "budget"
+                    elif selected is not None and not state["goals"]:
+                        end = "first_valid"
+                    else:
+                        end = "prefix_limit"
+                    result.update(attempts=attempts, end=end)
+                return normalize(result)
     finally:
         os.chdir(cwd)
         fresh_counter.counter = old
