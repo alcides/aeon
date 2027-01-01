@@ -18,7 +18,7 @@ def run(binary, requests):
         capture_output=True,
         encoding="utf-8",
         check=True,
-        timeout=120,
+        timeout=240,
         env={**os.environ, "PATH": "/nonexistent"},
     )
     rows = [json.loads(line) for line in p.stdout.splitlines()]
@@ -37,7 +37,14 @@ def verify(binary):
             counts["actual_evaluated_rows"] += len(actual["evaluated_examples"])
             counts["actual_property_rows"] += len(actual["property_examples"])
         else:
-            counts[r["request"]["kind"]] += 1
+            kind = r["request"]["kind"]
+            counts[kind] += 1
+            if kind == "owner_rounds" and any(rows != actual["calls"][0][2] for rows in actual["refinement_rows"]):
+                counts["rounds_with_rows"] += 1
+            if kind == "owner_search" and not actual["accepted"] and all(v for _, v in actual["filled"]):
+                counts["rejected_genuine_search"] += 1
+    assert counts["owner_rounds"] == 11 and counts["owner_search"] == 8
+    assert counts["rounds_with_rows"] > 0 and counts["rejected_genuine_search"] == 2
     assert counts["member_adapter"] == 19 and counts["actual_evaluated_rows"] > 0 and counts["actual_property_rows"] > 0
     f = Name("f", 1)
     g = Name("g", 2)

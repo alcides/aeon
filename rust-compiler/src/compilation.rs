@@ -328,36 +328,6 @@ impl CompiledUnit {
             .collect()
     }
 }
-/// Source peels exactly one refinement and uses the carrier's literal,
-/// not a proof of the refined result or an executable final solution.
-fn mutual_trivial_stub(ty: &Type) -> Option<Term> {
-    use crate::ast::{CoreValue, TermNode};
-    let carrier = match &*ty.node {
-        TypeNode::Refined { base, .. } => base,
-        _ => ty,
-    };
-    let TypeNode::Constructor { name, .. } = &*carrier.node else {
-        return None;
-    };
-    if name != &Name::new(name.pretty(), 0) {
-        return None;
-    }
-    let literal = match name.pretty() {
-        "Int" => CoreValue::Int(DecimalInt(0.into())),
-        "Bool" => CoreValue::Bool(false),
-        "Float" => CoreValue::from_float(0.0),
-        "String" => CoreValue::String(String::new()),
-        _ => return None,
-    };
-    Some(Term::new(
-        TermNode::Literal {
-            literal,
-            ty: Type::builtin(name.pretty()),
-        },
-        default_location(),
-    ))
-}
-
 pub struct LinkedProgram {
     pub core: Term,
     pub context: TypingContext,
@@ -1220,6 +1190,47 @@ impl CompilationSession {
         Vec<(crate::name::Name, Option<crate::ast::Term>)>,
         crate::synthesis_public::SynthesisFailure,
     > {
+        self.search_owner_groups(unit, ordered, options, false)
+            .map(|report| report.mapping)
+    }
+
+    /// Diagnostic entry point for actual ordinary backend search over one
+    /// closed scalar mutual group. It reports the real per-round joint gate
+    /// separately from the source fallback's possibly rejected mapping.
+    /// The public CLI objective-bearing route stays guarded.
+    pub fn synthesis_mutual_scalar_diagnostic(
+        &mut self,
+        unit: &CompiledUnit,
+        options: &crate::synthesis_public::SynthesisOptions<'_>,
+    ) -> Result<crate::owner_rounds::GroupSearchReport, crate::synthesis_public::SynthesisFailure>
+    {
+        use crate::{search_walk::WalkError, synthesis_public::SynthesisFailure};
+        let linked = self
+            .link_unit(unit)
+            .map_err(|e| WalkError::from(format!("{e:?}")))?;
+        let targets = crate::synthesis_problem::raw_hole_targets(&linked.core)
+            .map_err(|e| WalkError::from(format!("{e:?}")))?;
+        let groups = crate::synthesis_public::owner_groups(&linked.core, &targets);
+        if groups.len() != 1
+            || groups[0].len() < 2
+            || targets.iter().any(|(_, holes)| holes.len() != 1)
+            || groups[0].len() != targets.len()
+        {
+            return Err(SynthesisFailure::Unsupported(
+                "diagnostic requires one closed mutual owner group".into(),
+            ));
+        }
+        self.search_owner_groups(unit, &groups, options, true)
+    }
+
+    fn search_owner_groups(
+        &mut self,
+        unit: &CompiledUnit,
+        ordered: &[crate::synthesis_public::OwnerGroup],
+        options: &crate::synthesis_public::SynthesisOptions<'_>,
+        diagnostic_objectives: bool,
+    ) -> Result<crate::owner_rounds::GroupSearchReport, crate::synthesis_public::SynthesisFailure>
+    {
         use crate::{
             search_walk::{LazyWalker, WalkError},
             synthesis_public::SynthesisFailure,
@@ -1232,11 +1243,13 @@ impl CompilationSession {
         let linked = self
             .link_unit(unit)
             .map_err(|e| WalkError::from(format!("{e:?}")))?;
-        if linked.metadata.functions.iter().any(|(_, m)| {
-            m.goals.as_ref().is_some_and(|g| !g.is_empty())
-                || m.property.is_some()
-                || m.bounded_cnf.is_some()
-        }) {
+        if !diagnostic_objectives
+            && linked.metadata.functions.iter().any(|(_, m)| {
+                m.goals.as_ref().is_some_and(|g| !g.is_empty())
+                    || m.property.is_some()
+                    || m.bounded_cnf.is_some()
+            })
+        {
             return Err(SynthesisFailure::Unsupported(
                 "independent native search cannot score an open sibling sketch".into(),
             ));
@@ -1261,6 +1274,8 @@ impl CompilationSession {
         // source TDSyn instance; do not re-seed for the second function.
         let mut walker = LazyWalker::new(options.tdsyn_expansion_seed)?;
         let mut mapping = Vec::new();
+        let mut round_reports = Vec::new();
+        let mut shared_metadata = linked.metadata.clone();
         let mut scheduled = HashSet::new();
         for group in ordered {
             let sites = group
@@ -1296,6 +1311,7 @@ impl CompilationSession {
                     self.search_owner_site(
                         unit,
                         &linked,
+                        &shared_metadata,
                         &program,
                         spec,
                         &originally_open,
@@ -1307,32 +1323,34 @@ impl CompilationSession {
                 continue;
             }
 
-            // Trivial scalar stubs only stand in for siblings during search.
-            // Source uses exactly three rounds and a minimum one-second
-            // budget for each member (even with zero total budget).
-            let mut fills: Vec<Option<Term>> =
-                sites.iter().map(|s| mutual_trivial_stub(&s.ty)).collect();
-            let mut genuine = vec![false; sites.len()];
-            let per_budget = std::time::Duration::from_secs_f64(
-                (options.budget.as_secs_f64() / (3.0 * sites.len() as f64)).max(1.0),
-            );
-            for _ in 0..3 {
+            use crate::owner_rounds::{MemberResult, OwnerRounds, per_member_budget};
+            let mut rounds = OwnerRounds::new(
+                &sites
+                    .iter()
+                    .map(|s| (s.function.clone(), s.name.clone(), s.ty.clone()))
+                    .collect::<Vec<_>>(),
+            )?;
+            if diagnostic_objectives
+                && (!rounds.has_all_stubs()
+                    || linked.metadata.functions.iter().any(|(_, m)| {
+                        m.bounded_cnf.is_some()
+                            || m.cluster.is_some()
+                            || m.tactic_scripts.as_ref().is_some_and(|s| !s.is_empty())
+                    }))
+            {
+                return Err(SynthesisFailure::Unsupported(
+                    "diagnostic requires scalar stubs and ordinary goals".into(),
+                ));
+            }
+            let mut reports = Vec::new();
+            let per_budget = per_member_budget(options.budget, sites.len());
+            while !rounds.done() {
                 for (i, spec) in sites.iter().enumerate() {
-                    let mut sketch = program.clone();
-                    for (j, other) in sites.iter().enumerate() {
-                        if i != j
-                            && let Some(candidate) = &fills[j]
-                        {
-                            sketch = crate::search_worklist::substitute_holes_map(
-                                &sketch,
-                                &HashMap::from([(other.name.clone(), candidate.clone())]),
-                            )
-                            .map_err(WalkError::from)?;
-                        }
-                    }
-                    match self.search_owner_site(
+                    let sketch = rounds.sketch(&program, i)?;
+                    let result = match self.search_owner_site(
                         unit,
                         &linked,
+                        &shared_metadata,
                         &sketch,
                         spec,
                         &originally_open,
@@ -1340,64 +1358,34 @@ impl CompilationSession {
                         per_budget,
                         &mut walker,
                     ) {
-                        Ok(term) => {
-                            fills[i] = term;
-                            genuine[i] = true;
-                        }
-                        // _synthesize_one raises for ordinary TDSyn exhaustion:
-                        // retain the prior fill as a sibling aid, not a result.
-                        Err(SynthesisFailure::TdsynBudgetExhausted) => genuine[i] = false,
+                        Ok(term) => MemberResult::Returned(term),
+                        Err(SynthesisFailure::TdsynBudgetExhausted) => MemberResult::Failed,
                         Err(other) => return Err(other),
-                    }
+                    };
+                    rounds.record(i, result)?;
                 }
-                if genuine.iter().all(|v| *v) && fills.iter().all(Option::is_some) {
-                    let mut joined = program.clone();
-                    for (spec, candidate) in sites.iter().zip(&fills) {
-                        joined = crate::search_worklist::substitute_holes_map(
-                            &joined,
-                            &HashMap::from([(
-                                spec.name.clone(),
-                                candidate.as_ref().unwrap().clone(),
-                            )]),
-                        )
-                        .map_err(WalkError::from)?;
-                    }
-                    let checked = crate::joint_acceptance::check(
-                        &linked.context,
-                        &joined,
-                        &linked.metadata,
-                        &unit.registry,
-                        &mut self.fresh,
-                        CheckOptions {
-                            timeout_ms: options.timeout_ms,
-                            source_path: None,
-                            strict_decidable: options.strict_decidable,
-                        },
-                    );
-                    if !checked.conclusive() {
-                        return Err(SynthesisFailure::Unverified(format!(
-                            "inconclusive mutual assignment check: {:?}",
-                            checked.end
-                        )));
-                    }
-                    if checked.accepted() {
-                        break;
-                    }
-                }
-                // With no example/property/IO metadata source refinement
-                // has no obligations to add; relational paths stay guarded.
+                reports.push(rounds.finish_round(
+                    &program,
+                    &linked.context,
+                    &mut shared_metadata,
+                    &unit.registry,
+                    &mut self.fresh,
+                    CheckOptions {
+                        timeout_ms: options.timeout_ms,
+                        source_path: None,
+                        strict_decidable: options.strict_decidable,
+                    },
+                )?);
             }
-            mapping.extend(
-                sites
-                    .into_iter()
-                    .zip(fills)
-                    .zip(genuine)
-                    .map(|((spec, fill), real)| {
-                        (spec.name.clone(), if real { fill } else { None })
-                    }),
-            );
+            // Source fallback returns genuine fills even on exhaustion.
+            // This mapping alone is NOT evidence that the joint gate passed.
+            mapping.extend(rounds.mapping());
+            round_reports.push(reports);
         }
-        Ok(mapping)
+        Ok(crate::owner_rounds::GroupSearchReport {
+            mapping,
+            rounds: round_reports,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1405,6 +1393,7 @@ impl CompilationSession {
         &mut self,
         unit: &CompiledUnit,
         linked: &LinkedProgram,
+        shared_metadata: &Metadata,
         program: &Term,
         spec: &crate::synthesis_problem::HoleSpec,
         originally_open: &HashSet<crate::name::Name>,
@@ -1429,11 +1418,24 @@ impl CompilationSession {
         // A true member uses the current filled sketch and its original
         // open-owner set, preserving shared metadata for other owners.
         // Public objective-bearing groups remain guarded until round-wise
-        // refinement and final acceptance are integrated.
+        // refinement and final acceptance are validated across public group shapes.
+        let other_holes = crate::theorem_completion::get_holes(program)
+            .map_err(|_| WalkError::ResourceLimit)?
+            .into_iter()
+            .any(|hole| hole != *name);
+        if other_holes
+            && shared_metadata.functions.iter().any(|(_, m)| {
+                m.goals.as_ref().is_some_and(|g| !g.is_empty()) || m.property.is_some()
+            })
+        {
+            return Err(SynthesisFailure::Unsupported(
+                "objective-bearing owner search has an unfilled sibling".into(),
+            ));
+        }
         let plan = prepare_for_targets(
             &linked.context,
             program,
-            &linked.metadata,
+            shared_metadata,
             &unit.registry,
             &self.fresh,
             options.timeout_ms,
@@ -1453,7 +1455,7 @@ impl CompilationSession {
         };
         let started = std::time::Instant::now();
         let adapter_budget_ms = (budget.as_millis() / 5).min(2000) as u32;
-        let mut metadata = linked.metadata.clone();
+        let mut metadata = shared_metadata.clone();
         let original_entry = metadata.get(&spec.function).cloned().unwrap_or_default();
         let adapted = crate::synthesis_examples::adapt_examples(
             program,
@@ -1523,8 +1525,12 @@ impl CompilationSession {
                     Some(budget),
                     DriverKind::SingleEnumerative,
                     false,
-                )?
-                .with_independent_siblings()?;
+                )?;
+                let site = if other_holes {
+                    site.with_independent_siblings()?
+                } else {
+                    site
+                };
                 let run = site.single(options.seed, &mut self.fresh, 4096, 4096, 65536)?;
                 if matches!(
                     run.end,

@@ -633,6 +633,244 @@ def oracle_member_fitness(r):
     }
 
 
+def owner_round_case(src, members, script, budget_ms=0):
+    root = Path(tempfile.mkdtemp(prefix="aeon-native-owner-round-"))
+    path = root / "Main.ae"
+    path.write_text(src)
+    return request(
+        "owner_rounds",
+        cwd=str(root),
+        package=str(REPO / "aeon"),
+        path=str(path),
+        members=members,
+        script=[
+            {"kind": "fail"}
+            if value == "FAIL"
+            else {"kind": "return", "value": None if value is None else encode_literal(value)}
+            for value in script
+        ],
+        budget_ms=budget_ms,
+        timeout_ms=30000,
+    )
+
+
+def owner_round_corpus():
+    base = """mutual
+  def f(n:Int):Int := ?hf;
+  def g(n:Int):Int := ?hg;
+end
+"""
+    # Successful first round; failures preserve prior candidates as aids,
+    # and None clears a stub. A final genuine partial mapping is not accepted.
+    yield owner_round_case(base, ["f", "g"], [1, 2])
+    yield owner_round_case(base, ["f", "g"], [1, "FAIL", "FAIL", 3, 4, 5], 12000)
+    yield owner_round_case(base, ["f", "g"], [None, 2, "FAIL", 3, 4, "FAIL"])
+    yield owner_round_case(base, ["f", "g"], ["FAIL", "FAIL"] * 3)
+    constrained = base.replace("def f", "@example(f 0=1)\n  def f")
+    yield owner_round_case(constrained, ["f", "g"], [0, 0, 1, 2])
+    yield owner_round_case(constrained, ["f", "g"], [0, 0] * 3)
+    # The relational property forces one uniquely determined scalar output;
+    # after rejection real trace/SMT refinement grows g's shared IO rows.
+    property_src = base + "@property(3) def p(n:Bool):Bool := g 0=1;\n"
+    yield owner_round_case(property_src, ["f", "g"], [0, 0, 1, 1])
+    yield owner_round_case(property_src, ["f", "g"], [0, 0] * 3)
+    yield owner_round_case(property_src, ["f", "g"], [0, "FAIL", 0, 1])
+    relational = base + "@property(3) def p(b:Bool):Bool := f 0=g 0 && g 0=1;\n"
+    yield owner_round_case(relational, ["f", "g"], [0, 0, 1, 1])
+    refined = base.replace("def g(n:Int):Int", "def g(n:Int):{r:Int|r>=0}")
+    yield owner_round_case(refined, ["f", "g"], [0, -1, 0, 1])
+
+
+def owner_search_case(src, backend, budget_ms=0):
+    root = Path(tempfile.mkdtemp(prefix="aeon-native-owner-search-"))
+    path = root / "Main.ae"
+    path.write_text(src)
+    return request(
+        "owner_search",
+        cwd=str(root),
+        package=str(REPO / "aeon"),
+        path=str(path),
+        backend=backend,
+        budget_ms=budget_ms,
+        timeout_ms=30000,
+    )
+
+
+def owner_search_corpus():
+    base = """mutual
+  @example(f 0=true)
+  def f(n:Int):Bool := ?hf;
+  @example(g 0=false)
+  def g(n:Int):Bool := ?hg;
+end
+"""
+    # Real member search: ordinary optimization over actual assertions.
+    # Whole-program acceptance, rather than expression spelling, is compared.
+    for backend in ("enumerative", "tdsyn_enumerative"):
+        yield owner_search_case(base, backend, 6000)
+        yield owner_search_case(
+            base.replace("@example(f 0=true)", "@require(f 0=true)")
+            + "@property(3) def p(b:Bool):Bool := f 0 != g 0;\n",
+            backend,
+            6000,
+        )
+        yield owner_search_case(
+            """mutual
+  def f(b:Bool):Bool := ?hf;
+  def g(b:Bool):Bool := ?hg;
+end
+@property(2) def p(b:Bool):Bool := f b=true;
+@property(2) def q(b:Bool):Bool := g b=false;
+@property(2) def r(b:Bool):Bool := f b != g b;
+""",
+            backend,
+            6000,
+        )
+        yield owner_search_case(base + "@property(3) def p(b:Bool):Bool := false;\n", backend, 6000)
+
+
+def oracle_owner_search(r):
+    from aeon.synthesis.entrypoint import synthesize_holes
+    from aeon.synthesis.identification import incomplete_functions_and_holes
+    from aeon.synthesis.modules.synthesizerfactory import make_synthesizer
+
+    d = AeonDriver(
+        AeonConfig(no_main=True, synthesizer=r["backend"], synthesis_budget=10, synthesis_ui=SilentSynthesisUI())
+    )
+    assert not d.parse(aeon_code=Path(r["path"]).read_text(), filename=r["path"])
+    gates, refinements = [], []
+    original_gate, original_refiner = source._joint_accepts, source._refine_obligations
+
+    def gate(*args, **kwargs):
+        result = original_gate(*args, **kwargs)
+        gates.append(result)
+        return result
+
+    def refinement(*args, **kwargs):
+        count = original_refiner(*args, **kwargs)
+        refinements.append(count)
+        return count
+
+    source._joint_accepts, source._refine_obligations = gate, refinement
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), d.session.activate():
+            synth = make_synthesizer(r["backend"])
+            synth.seed = 0
+            mapping = synthesize_holes(
+                d.typing_ctx,
+                d.evaluation_ctx,
+                d.core,
+                incomplete_functions_and_holes(d.typing_ctx, d.core),
+                d.metadata,
+                synth,
+                r["budget_ms"] / 1000,
+                SilentSynthesisUI(),
+                constructor_names=d.constructor_names,
+                budget_eval=5.0,
+            )
+    finally:
+        source._joint_accepts, source._refine_obligations = original_gate, original_refiner
+    return {
+        "gates": gates,
+        "refinements": refinements,
+        "accepted": bool(gates and gates[-1]),
+        "filled": [[h.name, v is not None] for h, v in mapping.items()],
+    }
+
+
+def oracle_owner_rounds(r):
+    from aeon.core.terms import Abstraction, Annotation, Literal
+    from aeon.core.types import t_int, t_bool, t_float, t_string
+    from aeon.synthesis.identification import incomplete_functions_and_holes, get_holes_info
+    from aeon.synthesis import entrypoint
+    from aeon.synthesis.modules.enumerative import EnumerativeSynthesizer
+
+    d = AeonDriver(
+        AeonConfig(no_main=True, synthesizer="enumerative", synthesis_budget=10, synthesis_ui=SilentSynthesisUI())
+    )
+    assert not d.parse(aeon_code=Path(r["path"]).read_text(), filename=r["path"])
+    targets = incomplete_functions_and_holes(d.typing_ctx, d.core)
+    by_name = {n.name: (n, holes) for n, holes in targets}
+    group = [by_name[n] for n in r["members"]]
+    names = [name for name, _ in group]
+    specs = get_holes_info(d.typing_ctx, d.core, Top(), targets, refined_types=True)
+    types = {int: t_int, bool: t_bool, float: t_float, str: t_string}
+    script = iter(r["script"])
+    calls, gates, refinement_rows = [], [], []
+
+    def rows(metadata):
+        return [
+            [
+                [list(map(encode_literal, args)), encode_literal(value)]
+                for args, value in metadata.get(name, {}).get("io_examples", [])
+            ]
+            for name in names
+        ]
+
+    def sibling_values(prog):
+        by_binding = {binding.var_name: binding.var_value for binding in iterate_top_level(prog)}
+        result = []
+        for name in names:
+            value = by_binding[name]
+            while isinstance(value, (Abstraction, Annotation)):
+                value = value.body if isinstance(value, Abstraction) else value.expr
+            result.append(encode_literal(value.value) if isinstance(value, Literal) else None)
+        return result
+
+    original_member = entrypoint._synthesize_one
+    original_gate, original_refiner = source._joint_accepts, source._refine_obligations
+
+    def member(
+        ctx, ectx, prog, fun_name, hole_name, ty, tyctx, metadata, synthesizer, budget, ui, budget_eval, **kwargs
+    ):
+        calls.append([fun_name.name, sibling_values(prog), rows(metadata), int(budget * 1000)])
+        action = next(script)
+        if action["kind"] == "fail":
+            raise RuntimeError("controlled member search failure")
+        if action["value"] is None:
+            return None
+        value = decode_literal(action["value"])
+        return Literal(value, types[type(value)])
+
+    def gate(*args, **kwargs):
+        result = original_gate(*args, **kwargs)
+        gates.append(result)
+        return result
+
+    def refinement(filled, members, ectx, metadata):
+        count = original_refiner(filled, members, ectx, metadata)
+        refinement_rows.append(rows(metadata))
+        return count
+
+    entrypoint._synthesize_one = member
+    source._joint_accepts, source._refine_obligations = gate, refinement
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            mapping = source._cosynthesize_group(
+                d.typing_ctx,
+                d.evaluation_ctx,
+                d.core,
+                group,
+                specs,
+                d.metadata,
+                EnumerativeSynthesizer(),
+                r["budget_ms"] / 1000,
+                SilentSynthesisUI(),
+                5,
+                constructor_names=d.constructor_names,
+            )
+    finally:
+        entrypoint._synthesize_one = original_member
+        source._joint_accepts, source._refine_obligations = original_gate, original_refiner
+    return {
+        "calls": calls,
+        "gates": gates,
+        "refinement_rows": refinement_rows,
+        "accepted": bool(gates and gates[-1]),
+        "mapping": [[h.name, encode_literal(v.value) if v is not None else None] for h, v in mapping.items()],
+    }
+
+
 def corpus():
     f, g, h = Name("f", 6), Name("g", 7), Name("h", 8)
     f2 = Name("f", 9)
@@ -796,10 +1034,16 @@ def comp(n:{x:Int|0<=x && x<6}):Bool:=even n = !(odd n);
     yield from joint_corpus()
     yield from member_fitness_corpus()
     yield from member_examples_corpus()
+    yield from owner_round_corpus()
+    yield from owner_search_corpus()
 
 
 def oracle(req):
     r = req["request"]
+    if r["kind"] == "owner_search":
+        return oracle_owner_search(r)
+    if r["kind"] == "owner_rounds":
+        return oracle_owner_rounds(r)
     if r["kind"] == "member_fitness":
         return oracle_member_fitness(r)
     if r["kind"] == "joint_acceptance":

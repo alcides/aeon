@@ -39,6 +39,23 @@ pub enum Request {
         adapter_budget_ms: Option<u32>,
         timeout_ms: u32,
     },
+    OwnerSearch {
+        cwd: PathBuf,
+        package: PathBuf,
+        path: PathBuf,
+        backend: String,
+        budget_ms: u32,
+        timeout_ms: u32,
+    },
+    OwnerRounds {
+        cwd: PathBuf,
+        package: PathBuf,
+        path: PathBuf,
+        members: Vec<String>,
+        script: Vec<ScriptAction>,
+        budget_ms: u32,
+        timeout_ms: u32,
+    },
     JointAcceptance {
         cwd: PathBuf,
         package: PathBuf,
@@ -57,6 +74,82 @@ pub enum Request {
         #[serde(default)]
         detail: bool,
     },
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScriptAction {
+    Return { value: Option<Literal> },
+    Fail,
+}
+
+fn literal_term(value: Literal) -> Term {
+    let ty = Type::builtin(match &value {
+        Literal::Bool(_) => "Bool",
+        Literal::Int(_) => "Int",
+        Literal::Float(_) => "Float",
+        Literal::String(_) => "String",
+        Literal::Unit => "Unit",
+    });
+    Term::new(
+        TermNode::Literal {
+            literal: value.into(),
+            ty,
+        },
+        default_location(),
+    )
+}
+fn term_literal(term: &Term) -> Option<Literal> {
+    match &*term.node {
+        TermNode::Literal { literal, .. } => literal.scalar(),
+        TermNode::Annotation { expr, .. } | TermNode::Abstraction { body: expr, .. } => {
+            term_literal(expr)
+        }
+        _ => None,
+    }
+}
+fn sibling_values(program: &Term, members: &[aeon_compiler::name::Name]) -> Vec<Option<Literal>> {
+    let mut found = HashMap::new();
+    let mut cursor = program;
+    while let TermNode::Rec {
+        var_name,
+        var_value,
+        body,
+        ..
+    } = &*cursor.node
+    {
+        if members.contains(var_name) {
+            found.insert(var_name.clone(), term_literal(var_value));
+        }
+        cursor = body;
+    }
+    members.iter().map(|n| found.remove(n).flatten()).collect()
+}
+fn member_rows(
+    metadata: &aeon_compiler::decorators::Metadata,
+    members: &[aeon_compiler::name::Name],
+) -> Vec<Value> {
+    use aeon_compiler::decorators::GroundValue;
+    let scalar = |v: &GroundValue| match v {
+        GroundValue::Scalar(v) => json!(v),
+        other => json!(other),
+    };
+    members
+        .iter()
+        .map(|name| {
+            json!(
+                metadata
+                    .get(name)
+                    .and_then(|m| m.io_examples.as_ref())
+                    .into_iter()
+                    .flatten()
+                    .map(|(args, output)| json!([
+                        args.iter().map(scalar).collect::<Vec<_>>(),
+                        scalar(output)
+                    ]))
+                    .collect::<Vec<_>>()
+            )
+        })
+        .collect()
 }
 fn call(call: &Call, exact: bool) -> Value {
     json!({"name":if exact{json!(call.name)}else{json!(call.name.pretty())},"args":call.args})
@@ -316,6 +409,186 @@ pub fn run(req: Request) -> Value {
                 );
             }
             json!({"goals":kinds,"properties":property_names,"setup_output":setup,"scores":results})
+        }
+        Request::OwnerSearch {
+            cwd,
+            package,
+            path,
+            backend,
+            budget_ms,
+            timeout_ms,
+        } => {
+            use aeon_compiler::synthesis_public::{OrdinaryBackend, SynthesisOptions};
+            let mut s = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = s.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(true),
+                    ..Default::default()
+                },
+            );
+            let Some(unit) = outcome.unit else {
+                return json!({"compile_errors":format!("{:?}",outcome.errors)});
+            };
+            let backend = match backend.as_str() {
+                "enumerative" => OrdinaryBackend::Enumerative,
+                "tdsyn_enumerative" => OrdinaryBackend::Tdsyn {
+                    random: false,
+                    both: true,
+                    lazy: false,
+                },
+                _ => return json!({"unsupported_backend":backend}),
+            };
+            let zero = 0.into();
+            let report = match s.synthesis_mutual_scalar_diagnostic(
+                &unit,
+                &SynthesisOptions {
+                    backend,
+                    seed: &zero,
+                    tdsyn_expansion_seed: &zero,
+                    budget: std::time::Duration::from_millis(budget_ms.into()),
+                    timeout_ms,
+                    strict_decidable: false,
+                },
+            ) {
+                Ok(report) => report,
+                Err(e) => return json!({"search_error":format!("{e:?}")}),
+            };
+            let rounds = &report.rounds[0];
+            json!({"accepted":rounds.last().is_some_and(|r|r.accepted()),
+                "gates":rounds.iter().filter_map(|r|r.gate.as_ref().map(|g|g.accepted())).collect::<Vec<_>>(),
+                "refinements":rounds.iter().filter(|r|!r.accepted()).map(|r|r.refinement.as_ref().map_or(0, |f|f.added.len())).collect::<Vec<_>>(),
+                "filled":report.mapping.iter().map(|(h,t)|json!([h.pretty(),t.is_some()])).collect::<Vec<_>>()
+            })
+        }
+        Request::OwnerRounds {
+            cwd,
+            package,
+            path,
+            members,
+            script,
+            budget_ms,
+            timeout_ms,
+        } => {
+            use aeon_compiler::{
+                owner_rounds::{MemberResult, OwnerRounds, per_member_budget},
+                synthesis_problem::{hole_specs, without_main_placeholder},
+                verification_driver::CheckOptions,
+            };
+            let mut s = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = s.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(true),
+                    ..Default::default()
+                },
+            );
+            let Some(unit) = outcome.unit else {
+                return json!({"compile_errors":format!("{:?}",outcome.errors)});
+            };
+            let Ok(linked) = s.link_unit(&unit) else {
+                return json!({"link_error":true});
+            };
+            let Ok(program) = without_main_placeholder(&linked.core) else {
+                return json!({"missing_core":true});
+            };
+            let mut fresh = s.display_counter();
+            let top = Type::new(aeon_compiler::ast::TypeNode::Top, default_location());
+            let Ok(specs) = hole_specs(
+                &linked.context,
+                &program,
+                &top,
+                &mut fresh,
+                &unit.registry,
+                timeout_ms,
+            ) else {
+                return json!({"missing_specs":true});
+            };
+            let Some(sites) = members
+                .iter()
+                .map(|name| {
+                    specs
+                        .iter()
+                        .find(|spec| spec.function.pretty() == name)
+                        .map(|spec| (spec.function.clone(), spec.name.clone(), spec.ty.clone()))
+                })
+                .collect::<Option<Vec<_>>>()
+            else {
+                return json!({"missing_member":true});
+            };
+            let names = sites.iter().map(|(n, _, _)| n.clone()).collect::<Vec<_>>();
+            let Ok(mut rounds) = OwnerRounds::new(&sites) else {
+                return json!({"round_error":true});
+            };
+            let mut metadata = linked.metadata.clone();
+            let mut script = script.into_iter();
+            let mut calls = vec![];
+            let mut gates = vec![];
+            let mut refinement_rows = vec![];
+            let per_budget = per_member_budget(
+                std::time::Duration::from_millis(budget_ms.into()),
+                sites.len(),
+            );
+            while !rounds.done() {
+                for (i, (owner, _, _)) in sites.iter().enumerate() {
+                    let Ok(sketch) = rounds.sketch(&program, i) else {
+                        return json!({"sketch_error":true});
+                    };
+                    calls.push(json!([
+                        owner.pretty(),
+                        sibling_values(&sketch, &names),
+                        member_rows(&metadata, &names),
+                        per_budget.as_millis()
+                    ]));
+                    let Some(action) = script.next() else {
+                        return json!({"script_exhausted":true});
+                    };
+                    let result = match action {
+                        ScriptAction::Return { value } => {
+                            MemberResult::Returned(value.map(literal_term))
+                        }
+                        ScriptAction::Fail => MemberResult::Failed,
+                    };
+                    if let Err(e) = rounds.record(i, result) {
+                        return json!({"record_error":e});
+                    }
+                }
+                let report = match rounds.finish_round(
+                    &program,
+                    &linked.context,
+                    &mut metadata,
+                    &unit.registry,
+                    &mut fresh,
+                    CheckOptions {
+                        timeout_ms,
+                        source_path: None,
+                        strict_decidable: false,
+                    },
+                ) {
+                    Ok(report) => report,
+                    Err(e) => return json!({"round_error":e}),
+                };
+                if let Some(gate) = &report.gate {
+                    gates.push(gate.accepted());
+                }
+                if !report.accepted() {
+                    refinement_rows.push(member_rows(&metadata, &names));
+                }
+            }
+            json!({"calls":calls,"gates":gates,"refinement_rows":refinement_rows,
+                "accepted":rounds.accepted(),"mapping":rounds.mapping().iter().map(|(hole, value)|json!([hole.pretty(),value.as_ref().and_then(term_literal)])).collect::<Vec<_>>()})
         }
         Request::JointAcceptance {
             cwd,

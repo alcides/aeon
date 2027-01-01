@@ -73,7 +73,7 @@ pub(crate) type OwnerGroup = Vec<OwnerSite>;
 
 /// Source visits ungrouped owners and singleton groups first, then true
 /// mutual groups in insertion order. Only the first hole per owner is visited.
-fn owner_groups(core: &Term, targets: &[(Name, Vec<Name>)]) -> Vec<OwnerGroup> {
+pub(crate) fn owner_groups(core: &Term, targets: &[(Name, Vec<Name>)]) -> Vec<OwnerGroup> {
     let mut group_ids = HashMap::new();
     let mut cur = core;
     while let TermNode::Rec {
@@ -217,9 +217,10 @@ pub fn synthesize(
                 "This backend cannot evaluate objectives or properties over multiple open holes; use a joint backend (random_search, gp, smt or sygus).".into(),
             ));
         }
-        // This checkpoint ports the objective-free three-round source
-        // schedule. Relational example/property acceptance and trace
-        // refinement are distinct work; do not silently ignore them.
+        // Actual scalar mutual search, its round gate and trace refinement
+        // now have a diagnostic entry point. The public route still guards
+        // objective-bearing groups until every supported group shape and
+        // the rejected-but-genuine fallback mapping are handled explicitly.
         if has_mutual
             && linked.metadata.functions.iter().any(|(_, m)| {
                 m.goals.as_ref().is_some_and(|g| !g.is_empty())

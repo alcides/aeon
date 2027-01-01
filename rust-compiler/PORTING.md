@@ -7302,3 +7302,73 @@ synthesis and public LSP/CLI.
   Contata version-space, additional backends/tactics/deterministic
   budgets, public API/LSP and GPU remain staged. Keep Python authoritative
   and the draft open, with no merge/default cutover.
+
+## Checkpoint 97: real ordinary mutual owner-round search and refinement
+
+- Factor the actual three-round fallback into `owner_rounds.rs`, called
+  by existing native owner-group dispatch. Maintain exact member order,
+  group-wide current fills and distinct genuine status; source-style
+  failed member search preserves its former sibling aid, whereas a
+  returned None clears it. Invoke the actual whole-program gate only
+  for a fully genuine mapping; after each unsuccessful round invoke
+  the actual scalar trace/SMT obligation refiner on the current sketch.
+  Propagate shared IO rows to subsequent owner-local adaptation.
+  Keep a genuine fallback mapping distinct from joint acceptance.
+  The empty-spec/property refiner is an exact no-op, not an assumed
+  successful solver decision.
+- Add a diagnostic actual-backend entry point for one closed scalar
+  mutual group. It reuses production owner search, owner-local example
+  adaptation, property corpora, typed validation, mandatory checks and
+  ordinary Pareto objectives. Normal single-site FIFO validation is
+  appropriate when all other holes are filled. Preserve explicit
+  guards for unfilled objective-bearing siblings and unsupported group
+  shapes, tactics, bounded CNF or clustering. Retain the public CLI
+  guard for broader relational objective-bearing dispatch pending
+  end-to-end status and group-shape integration.
+- **11 scripted schedule comparisons** against the genuine source
+  fallback loop (only member search controlled, not its joint
+  check or refiner): source budget/sibling scope, exception vs None,
+  accepted first/later round, no-solution partial mapping, a rejected
+  genuine final mapping, type and example rejection, property-based
+  trace/SMT growth into a subsequent round, including a failed member
+  retaining a stub and an actual two-owner relational property.
+  **8 actual ordinary FIFO/TDSyn comparisons** use real source and
+  native candidates, original example and mandatory checks, owner
+  property corpora, relational and impossible global properties.
+  Compare acceptance, gate sequence, refinement counts and returned
+  fill presence, not spelling of non-unique candidates. All 19
+  targeted comparisons passed; two actual cases retained genuine
+  fills despite three failed joint gates. The diagnostic is not a
+  claim of complete public relational support.
+- Hosted checkpoint 96 Docs passed; the Python workflow 28/30 jobs
+  passed. Its actual full-suite logs show 32 failures, 7,550 passes,
+  303 skips and 30 subtests (31 cvc5 construction API failures and
+  sklearn's removed PassiveAggressiveClassifier). Optional RL MCTS
+  had the same cvc5 construction failure and 42 passes. No Python
+  production source or dependency changes in this checkpoint.
+- Exact locked all-target/all-feature build, **346 library +1 CLI
+  required-LLVM Rust tests**, strict Clippy/fmt/table/precommit pass.
+  Original source mutual suite: **12 passed**. Expanded Contata smoke:
+  **173 actual comparisons +7 native guards**, zero mismatches; four
+  controlled rounds grew shared IO rows and one alternative legitimate
+  source solver core was independently rederived. Installed synthesis
+  CLI **95 exact +8 guards** passed in the unchanged full rerun. The
+  first CLI invocation encountered a source-only multiprocessing queue
+  shutdown stderr exception (bad file descriptor/semaphore release) on
+  fifo-singleton-mutual, with identical exit status and stdout; no
+  comparator, budget or production changes were made to secure the rerun.
+- Hosted checkpoint 96 Rust workflow subsequently completed successfully.
+  Full aggregate on the unchanged exact native binaries completed
+  **07:51 UTC 1 January 2027: 69,644 actual requests, zero
+  comparison-contract mismatches**. Two nonunique stream sequence
+  choices independently validated (17 native / 12 source values);
+  one alternative legitimate Contata core independently rederived.
+  Installed probe SHA256
+  `b6d118b33417ed6855dcd2a8e287c77b78bc8cf1e1e23abb88e37e4ab87f9a28`;
+  CLI SHA256
+  `cdab401295b868bc75a699732f8702b213101cf5d62152e08bcc50c260d5a5c7`.
+- Next: supported closed-group objective-bearing public dispatch with
+  explicit genuine-but-rejected fallback status; broader mutual shapes,
+  Contata version-space, other backends, deterministic budgets/tactics,
+  public API/LSP and GPU remain staged. Keep Python authoritative and
+  draft open; no merge or default cutover.

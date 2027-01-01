@@ -4325,3 +4325,52 @@ contradictions, cross-owner exclusions, current sibling state, independent
 helpers, Bool/String/Float/nullary, registered ADT data and flattened
 nested Lists, and zero budget/Unit non-data. No original runtime property
 or mandatory/example validation is removed by derived labels.
+
+### Native owner-round fallback with real scalar search
+
+The ordinary mutual fallback schedule has a separate executable state
+machine used by production owner dispatch. It preserves member order,
+three rounds, the minimum one-second budget per member per round, and
+the current candidate or scalar stub for every sibling. A successful
+return of None clears a previous fill; a source-style search failure
+retains a previous fill as an aid but removes its genuine status.
+Non-genuine stubs are never returned as solutions. Only a complete
+all-genuine mapping invokes the whole-program type/example/property
+oracle. Inconclusive native verification is an explicit guard. Every
+unsuccessful round (including a partial round and the final round)
+refines the filled sketch using actual instrumented evaluations and
+the scalar SMT refiner, growing shared owner IO metadata. When there
+are neither member IO rows nor property metadata, refinement is a
+proven no-op and the empty solver job is omitted. Owner-local derived
+example rows remain a local copy; subsequent member searches read
+the updated shared metadata. The final source fallback may still
+return genuine fills after a failed joint gate. Mapping completeness
+and joint acceptance are distinct fields, not interchangeable.
+
+A closed, single scalar mutual-group diagnostic runs actual ordinary
+FIFO or TDSyn search with current sibling fills, the original open-owner
+scope, owner-local adapted examples and selected property corpora,
+whole-sketch candidate validation and actual Pareto/mandatory fitness.
+Normal single-site FIFO validation is used when there are no other
+holes, not the objective-free unrelated-sibling escape hatch.
+The diagnostic explicitly rejects unsupported group shapes, non-scalar
+stubs, tactic scripts, bounded CNF and clustered objectives; an
+objective-bearing sketch with a genuinely unfilled sibling is guarded.
+Its complete per-round reports retain the gate and actual refinements.
+This is not yet a public CLI claim: broader group shapes, inconclusive
+member-search outcomes, non-scalar refinement, and how the public
+interface exposes source's rejected-but-genuine fallback remain to be
+validated. Contata version-space is a separate unported backend.
+
+Differential tests run the original source round loop with controlled
+member-result streams while leaving the source gate and SMT refiner
+untouched; they compare the actual sibling values, incoming shared IO
+rows, budget, gates, post-refinement rows and final partial mapping.
+Additional cases run the real FIFO and TDSyn backends on both sides
+with original example, mandatory and owner-local property objectives
+and whole-program relational properties; compare the genuine returned
+mapping status, every gate and the number of derived IO obligations,
+not non-unique candidate expression spellings. In particular a
+constant-false property leaves genuine fills but a rejected final
+assignment on both sides. These cases are not a claim that arbitrary
+relational candidates or all backend-specific search policies match.
