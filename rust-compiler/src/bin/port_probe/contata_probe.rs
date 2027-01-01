@@ -16,6 +16,15 @@ pub enum Request {
     Accumulate {
         traces: Vec<Vec<ScalarTraceEntry>>,
     },
+    VersionSpace {
+        members: Vec<aeon_compiler::contata_version_space::MemberSig>,
+        goal: aeon_compiler::contata_version_space::DslType,
+        inputs: Vec<Literal>,
+        options: aeon_compiler::contata_version_space::SpaceOptions,
+        closure: bool,
+        limit: usize,
+        timeout_ms: u32,
+    },
     Solve {
         spec: Vec<Fact>,
         observed: Vec<Fact>,
@@ -177,6 +186,73 @@ fn normalize(report: RefinementReport) -> Value {
 }
 pub fn run(req: Request) -> Value {
     match req {
+        Request::VersionSpace {
+            members,
+            goal,
+            inputs,
+            options,
+            closure,
+            limit,
+            timeout_ms,
+        } => {
+            use aeon_compiler::contata_version_space::{
+                DslType, ScalarInput, VersionSpace, scalar_observation_inputs,
+            };
+            if limit > 8192 {
+                return json!({"error":"resource_limit"});
+            }
+            let mut inputs = match inputs
+                .into_iter()
+                .map(|value| match value {
+                    Literal::Int(n) => Ok(ScalarInput::Int(n.0)),
+                    Literal::Bool(b) => Ok(ScalarInput::Bool(b)),
+                    _ => Err(()),
+                })
+                .collect::<Result<Vec<_>, _>>()
+            {
+                Ok(inputs) => inputs,
+                Err(()) => return json!({"error":"unsupported_signature"}),
+            };
+            if closure {
+                inputs = scalar_observation_inputs(&inputs);
+            }
+            let mut space = match VersionSpace::new(
+                members,
+                goal,
+                inputs.clone(),
+                options,
+                std::time::Duration::from_millis(timeout_ms.into()),
+            ) {
+                Ok(space) => space,
+                Err(e) => return json!({"error":e}),
+            };
+            let mut bodies = Vec::new();
+            for _ in 0..limit {
+                match space.next_body() {
+                    Ok(Some(body)) => {
+                        let vector = inputs
+                            .iter()
+                            .map(|input| match goal {
+                                DslType::Int => body.concrete_int(input).map(|v| v.to_string()),
+                                DslType::Bool => body
+                                    .concrete_bool(input)
+                                    .map(|v| if v { "1".into() } else { "0".into() }),
+                                DslType::List => None,
+                            })
+                            .collect::<Option<Vec<String>>>();
+                        bodies.push(json!([
+                            body.syntax(),
+                            body.size(),
+                            body.recursive(),
+                            vector
+                        ]));
+                    }
+                    Ok(None) => return json!({"bodies":bodies,"end":"exhausted"}),
+                    Err(e) => return json!({"bodies":bodies,"error":e}),
+                }
+            }
+            json!({"bodies":bodies,"end":"prefix"})
+        }
         Request::Accumulate { traces } => {
             let mut a = TraceAccumulator::default();
             for trace in traces {

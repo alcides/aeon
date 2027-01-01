@@ -7,7 +7,16 @@ import os
 from pathlib import Path
 import subprocess
 
-from contata_refinement_differential import CORE_CHOICES, compare, corpus, fact, joint_case, request, trace_row
+from contata_refinement_differential import (
+    CORE_CHOICES,
+    compare,
+    corpus,
+    fact,
+    joint_case,
+    request,
+    trace_row,
+    space_case,
+)
 from aeon.utils.name import Name
 
 
@@ -41,6 +50,12 @@ def verify(binary):
             if kind == "owner_search" and r["request"].get("public"):
                 kind = "public_owner_search"
             counts[kind] += 1
+            if kind == "version_space":
+                counts["space_candidates"] += len(actual["bodies"])
+                counts["space_recursive"] += sum(row[2] for row in actual["bodies"])
+                counts["space_nested_ifs"] += sum(row[0].count("(if ") > 1 for row in actual["bodies"])
+                counts["space_list_scaffold"] += sum("nil" in row[0] for row in actual["bodies"])
+                counts[f"space_{actual['end']}"] += 1
             if kind == "owner_rounds" and any(rows != actual["calls"][0][2] for rows in actual["refinement_rows"]):
                 counts["rounds_with_rows"] += 1
             if (
@@ -53,6 +68,22 @@ def verify(binary):
     assert counts["rounds_with_rows"] > 0 and counts["rejected_genuine_owner_search"] == 2
     assert counts["rejected_genuine_public_owner_search"] == 2
     assert counts["member_adapter"] == 19 and counts["actual_evaluated_rows"] > 0 and counts["actual_property_rows"] > 0
+    assert counts["version_space"] == 83 and counts["space_candidates"] == 6556
+    assert counts["space_recursive"] == 6111 and counts["space_nested_ifs"] == 2532
+    assert counts["space_list_scaffold"] == 2247 and counts["space_exhausted"] == 81 and counts["space_prefix"] == 2
+    guard_cases = [
+        (space_case([("f", "List", "Int")], "Int", []), "unsupported_signature"),
+        (space_case([], "Int", []), "invalid_members"),
+        (space_case([("f", "Int", "Int")], "Int", [], depth=5), "resource_limit"),
+        (space_case([("f", "Int", "Int")], "Int", [0], timeout=0), "timeout"),
+    ]
+    for actual, (r, reason) in zip(run(binary, [r for r, _ in guard_cases]), guard_cases, strict=True):
+        assert actual["error"] == reason, (r, actual)
+        if reason == "timeout":
+            assert [v[0] for v in actual["bodies"]] == ["x", "0", "1"]
+        else:
+            assert not actual.get("bodies"), actual
+        counts["native_guard"] += 1
     f = Name("f", 1)
     g = Name("g", 2)
     base = dict(

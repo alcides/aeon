@@ -4398,3 +4398,57 @@ absence of a completed program. Open/multiple groups and non-scalar
 stubs remain explicit public guards. Joint example/property acceptance
 is the source's check with finite sampled properties, not a general
 proof of property validity or a claim of optimal fitness.
+
+### Native Contata/CATA scalar version-space enumeration
+
+The production-side `contata_version_space::VersionSpace` is a distinct
+lazy-at-round-boundaries port of the source `cata._enumerate_bodies` CATA
+version space, not an ordinary FIFO/TDSyn alias. Supports unary Int/Bool
+signatures and Int/Bool goal types. Retains the original internal List
+bank containing `nil`, `isEmpty`, `head` and `tail` transitions even for
+scalar members: these produce observable scalar syntax; dropping them
+would change the search order. List signatures, productive list
+constructor injections, recursive list execution and list denotation
+are staged, explicitly unsupported in this slice.
+
+The DSL parameter and literal atoms are initially kept even if their
+observational keys collide. Operators and member calls are applied in
+source order over stable size-sorted capped snapshots. Python
+`_size` counts the head and arguments, not curried application nodes.
+The first member seeds the parameter bank even for mixed signatures.
+Member-call detection includes a bare variable with a matching member
+name, call heads and nested arguments. Source concrete Int/Bool
+evaluators preserve their limitations: Bool inputs may act as Int in
+the Int parameter case; Bool parameter alone is not concretely evaluated
+by the source Bool evaluator; `If` is not folded by either concrete
+evaluator. List scaffolding has only concrete nil on scalar inputs.
+Observation vectors and syntax keys are distinct; an empty input
+vector is concrete even for symbolic terms. Source group observation
+inputs are sorted unique non-Bool integers and their nonnegative
+predecessors, preserving arbitrary-size integer values within explicit
+native bounds.
+
+Seen keys persist after bank evictions, and stable insertion order
+breaks size ties. Cap the primary bank and preserve a separate capped
+recursive-shaped tail. Terminal conditionals are accumulated outside
+the bank; later rounds may use earlier conditional bases, comparing
+base and recursive branch by object identity, not structural equality.
+A round is fully generated before its candidates are emitted, so
+accepting an earlier candidate need not generate later rounds.
+Distinct syntax is emitted only once. Native finite depth/caps,
+resource limits and deadlines explicitly fail rather than report
+exhaustion; an error is sticky. The source default four rounds and
+48/16/64/64 caps are accepted, as are lower characterization caps.
+This is candidate enumeration only: no claim that a candidate
+satisfies examples, is well-founded or typechecks. The actual scalar
+denotation, uninterpreted-function SMT consistency, native binding,
+validation, standalone/group adapter dispatch and additional backends
+remain staged. Python remains the reference/default.
+
+Tests invoke the independent actual source generator, concrete
+evaluation, size and member-call predicate over the same signatures,
+inputs and controlled caps. The source observation closure is observed
+by intercepting the generator invoked by actual `synthesize_group`
+before it searches, not by manufacturing candidate expectations.
+Compare entire ordered finite streams or bounded lazy prefixes,
+including syntax, size, recursive marker and observation vector.

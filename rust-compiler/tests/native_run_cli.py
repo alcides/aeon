@@ -298,10 +298,14 @@ def verify(binary, native_only=False):
 
         guards = [
             (
-                "mutual-relational-open-holes",
-                "mutual\n @example(f 0 = 3) def f(n:{v:Int|v>=0}):{v:Int|v=3} decreasing_by [n]:=?first;\n def g(n:{v:Int|v>=0}):{v:Int|v=2} decreasing_by [n]:=?second;\nend",
+                # Single closed scalar groups now reach actual synthesis (see
+                # native_synthesis_cli); two objective-bearing mutual groups
+                # remain a deliberate guard in implicit synthesis mode.
+                "mutual-relational-multiple-groups",
+                "mutual\n @example(f 0 = 3) def f(n:{v:Int|v>=0}):{v:Int|v=3} decreasing_by [n]:=?first;\n def g(n:{v:Int|v>=0}):{v:Int|v=2} decreasing_by [n]:=?second;\nend\n"
+                "mutual\n def h(n:{v:Int|v>=0}):{v:Int|v=3} decreasing_by [n]:=?third;\n def j(n:{v:Int|v>=0}):{v:Int|v=2} decreasing_by [n]:=?fourth;\nend",
                 (),
-                "mutual relational objectives and examples require native obligation refinement",
+                "objective-bearing mutual search requires one closed mutual owner group",
                 "",
                 ("--check",),
                 (0, "", ""),

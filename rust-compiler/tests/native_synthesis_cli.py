@@ -480,6 +480,16 @@ def verify(binary):
                 ),
                 ("mutual-scalars-tdsyn", mutual_scalars, ("--budget", "0"), 0, "?boolean: true"),
                 ("mutual-scalars-fifo", mutual_scalars, ("-s", "enumerative", "--budget", "0"), 0, "?boolean: true"),
+                # Former normal-CLI guard: this now reaches real search.
+                # Invalid refinement stubs fail all three rounds; compare the
+                # actual source/native unfilled result rather than the old guard.
+                (
+                    "mutual-example-invalid-stubs",
+                    mutual.replace("def f(", "@example(f 0 = 3) def f("),
+                    ("--budget", "0"),
+                    2,
+                    "unfilled holes: first",
+                ),
                 ("mutual-open-examples-tdsyn", mutual_open_examples, ("--budget", "1"), 2, objective_error),
                 ("mutual-closed-fifo", mutual_closed, ("-s", "enumerative", "--budget", "6"), 0, "?second: false"),
                 ("mutual-closed-tdsyn", mutual_closed, ("--budget", "6"), 0, "?second: false"),

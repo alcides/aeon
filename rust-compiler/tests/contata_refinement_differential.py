@@ -1053,10 +1053,135 @@ def comp(n:{x:Int|0<=x && x<6}):Bool:=even n = !(odd n);
     for case in owner_search_corpus():
         case["request"]["public"] = True
         yield case
+    yield from version_space_corpus()
+
+
+def space_case(
+    members,
+    goal,
+    inputs,
+    *,
+    depth=2,
+    bank=5,
+    conditions=3,
+    recursive=4,
+    keep=4,
+    merge=True,
+    closure=False,
+    limit=4096,
+    timeout=30000,
+):
+    return request(
+        "version_space",
+        members=[dict(name=n, arg_type=a, ret_type=r) for n, a, r in members],
+        goal=goal,
+        inputs=[encode_literal(v) for v in inputs],
+        closure=closure,
+        limit=limit,
+        timeout_ms=timeout,
+        options=dict(
+            max_size=depth,
+            max_bank=bank,
+            cond_head=conditions,
+            rec_head=recursive,
+            rec_keep=keep,
+            merge_observations=merge,
+        ),
+    )
+
+
+def version_space_corpus():
+    # Complete bounded spaces and real source prefixes with both compression
+    # modes. Mixed signatures use exactly the first member's argument atoms.
+    groups = [
+        [("f", "Int", "Int")],
+        [("p", "Int", "Bool")],
+        [("f", "Bool", "Bool")],
+        [("f", "Bool", "Int")],
+        [("even", "Int", "Bool"), ("odd", "Int", "Bool")],
+        [("f", "Int", "Int"), ("g", "Bool", "Bool")],
+        [("g", "Bool", "Bool"), ("f", "Int", "Int")],
+        [("x", "Int", "Int"), ("nil", "Int", "Bool")],
+    ]
+    for members in groups:
+        for goal in ("Int", "Bool"):
+            for merge in (True, False):
+                for values in ([], [-1, 0, 1, 3, 2**90, True]):
+                    yield space_case(members, goal, values, merge=merge)
+    # Actual source observation-input closure excludes Bool and includes
+    # nonnegative predecessor only; arbitrary-sized integers preserved.
+    for values in ([True, False], [-3, -1, 0, 1, 9], [2**100, 2**100, 0, False]):
+        for goal in ("Int", "Bool"):
+            yield space_case(groups[4], goal, values, closure=True, depth=3)
+    # Zero/small caps, stable insertion order, retained recursive shapes and
+    # two-level terminal conditionals. Real default prefix remains lazy.
+    for depth in (0, 1, 3):
+        yield space_case(groups[4], "Bool", [0, 1, 2], depth=depth, bank=0, keep=5)
+        yield space_case(groups[0], "Int", [0, 1, 2], depth=depth, bank=4, conditions=0)
+        yield space_case(groups[0], "Int", [0, 1, 2], depth=depth, bank=4, recursive=0)
+    for goal in ("Int", "Bool"):
+        for merge in (True, False):
+            yield space_case(
+                groups[4],
+                goal,
+                [0, 1, 2, 3],
+                depth=4,
+                bank=48,
+                conditions=16,
+                recursive=64,
+                keep=64,
+                merge=merge,
+                limit=256,
+            )
+
+
+def oracle_version_space(r):
+    from aeon.synthesis.modules.contata import cata
+    from itertools import islice
+
+    members = [cata.MemberSig(**m) for m in r["members"]]
+    inputs = [decode_literal(v) for v in r["inputs"]]
+    if r["closure"]:
+        # Observe the actual closure produced by synthesize_group. Stop only
+        # its generator (before search); no independently reconstructed rows.
+        captured = []
+        original = cata._enumerate_bodies
+
+        def capture(members, goal, max_size, values, **kwargs):
+            captured.append(values)
+            return iter(())
+
+        cata._enumerate_bodies = capture
+        try:
+            sigs = [cata.MemberSig("int_inputs", "Int", "Int"), cata.MemberSig("bool_inputs", "Bool", "Bool")]
+            examples = [
+                cata.Example("bool_inputs", v, False) if isinstance(v, bool) else cata.Example("int_inputs", v, 0)
+                for v in inputs
+            ]
+            assert cata.synthesize_group(sigs, examples) is None
+        finally:
+            cata._enumerate_bodies = original
+        assert len(captured) == 1
+        inputs = captured[0]
+    names = {m.name for m in members}
+    bodies = []
+    for body in islice(cata._enumerate_bodies(members, r["goal"], inputs=inputs, **r["options"]), r["limit"]):
+        vector = cata._value_vector(body, r["goal"], inputs)
+        bodies.append(
+            [
+                str(body),
+                cata._size(body),
+                cata._contains_member_app(body, names),
+                None if vector is None else [str(int(v)) for v in vector],
+            ]
+        )
+    return {"bodies": bodies, "end": "prefix" if len(bodies) == r["limit"] else "exhausted"}
 
 
 def oracle(req):
     r = req["request"]
+    if r["kind"] == "version_space":
+        return oracle_version_space(r)
     if r["kind"] == "owner_search":
         return oracle_owner_search(r)
     if r["kind"] == "owner_rounds":

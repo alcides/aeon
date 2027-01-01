@@ -7428,3 +7428,69 @@ synthesis and public LSP/CLI.
   alias for ordinary search); List DSL, broader group shapes, other
   backends, deterministic budgets/tactics, public API/LSP and GPU remain
   staged. Python remains authoritative and PR remains draft.
+
+### Checkpoint 99 — actual native Contata/CATA scalar version space
+
+- Implement the actual lazy-at-round-boundaries CATA bottom-up version
+  space for unary Int/Bool members, not another ordinary search alias.
+  Port the ordered typed atom/operator/member banks including the
+  source's internal nil/isEmpty/head/tail List scaffold even for scalar
+  signatures. Preserve first-member argument atom choice, exact
+  source syntax and size, recursive-shape detection (including matching
+  member names on bare variables), concrete scalar observations, the
+  source Bool parameter quirk and Python Bool-as-Int observations,
+  empty-vector compression, Int-only observation closure with
+  nonnegative predecessors, stable size order, persistent seen keys,
+  ordinary/recursive cap tails, terminal and two-level conditional
+  results, source reference-identity test and deduplication of emitted
+  syntax. Native bounded size/caps/deadline/resource guards fail
+  explicitly and remain sticky; List signatures/constructors and
+  denotation/SMT/core adapter/public Contata are not claimed yet.
+- **83 independent real-source stream comparisons**: 81 completely
+  exhausted finite streams and two default-cap lazy prefixes, **6,556
+  actual candidates** with matched ordered syntax, size, recursive
+  marker and observation vectors (6,111 recursive-shaped, 2,532
+  nested-condition expressions, 2,247 including List scaffold).
+  Includes mixed signatures and name collisions, both merge modes,
+  empty and Bool inputs, large integers, small/zero caps and depths.
+  Observe actual source input closure through the generator boundary
+  within `synthesize_group`; compare actual original generator and
+  concrete evaluators, never reconstructed expected streams.
+- Dedicated Contata smoke **264 actual comparisons +11 guards**,
+  zero mismatches; four additional native guards test unsupported
+  List signature, invalid empty group, excessive depth and timeout
+  after the actual source initial atoms. Existing real public owner
+  gate/refinement and adapter tests unchanged.
+- Hosted #98 Rust workflow passed the earlier native smoke and check
+  CLI steps, then failed **one stale normal-CLI expectation**:
+  `mutual-relational-open-holes` still expected the old exit-16 guard
+  after checkpoint 98 opened the scalar objective route. Original
+  fixture actually reaches TDSyn and exhausts all three rounds; both
+  independent source/native CLIs return the same exit-2 unfilled
+  identities at nominal zero budget (1s per member per round). Move
+  it into exact installed synthesis parity; keep a genuinely
+  unsupported two-mutual-group fixture for normal CLI implicit
+  dispatch. No production fix or comparator weakening. Corrected
+  full installed normal CLI **49 exact +1 error class +5 guards +2
+  cache** and full synthesis CLI **99 exact +4 rejected mapping status
+  contracts +9 guards**, both zero mismatches.
+- Exact locked all-target/all-feature build, **350 library +1 CLI
+  required-LLVM tests**, strict Clippy/fmt/table/precommit pass;
+  original source Contata tests **8 passed**. Hosted #98 Docs passed;
+  Python 28/30 successes; same 32 dependency drift failures (31 cvc5
+  construction API and one removed sklearn class), 7,551 passed,
+  302 skipped, 30 subtests; optional RL MCTS same cvc5 issue. No
+  production Python/default/dependency changes.
+- Exact quiet full aggregate completed **11:55 UTC 1 January 2027:
+  69,735 actual requests, zero comparison-contract mismatches**.
+  Two alternative stream sequences (17 native / 12 source values)
+  independently validated; one alternative Contata solver core
+  independently rederived. Exact validated executable SHA256s:
+  probe `c8cd5247621f89757f564c39ecb07a3aaa239af19bc342f7d0702422b66f72cd`;
+  CLI `640d4106822f0f9c0969bbfbe4fd785f2b04243b947175aff9e7c170afd5a91c`.
+- Next: actual scalar `_denote`, ground example UF assertions and
+  per-candidate SMT consistency, exact source callback/member
+  schedule; actual binding, type validation, whole-program gate and
+  standalone/group Contata dispatch remain staged, alongside List DSL,
+  other backends, deterministic budgets/tactics, LSP and GPU. Python
+  remains authoritative; draft stays open, never automatically merged.
