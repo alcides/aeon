@@ -4068,10 +4068,11 @@ fails repeat the source schedule. Return only genuine fills after the
 third round. The public final complete-core raw QTT/type/refinement/CNF
 check remains mandatory, with no runtime execution or fallback. Any
 remaining hole is an actual source identity in the incomplete result.
-Explicit mutual relational objectives, property/example/IO metadata,
-training data, cluster modes, other backends and trace-based refinement
-remain guarded, not treated as supported. Source errors for multiple
-independent objectives/properties and bounded-CNF holes remain separate.
+At this earlier objective-free checkpoint, relational metadata was
+guarded. The narrow public scalar objective-bearing route is described
+below; broader mutual groups, clustering and additional backends remain
+guarded. Source errors for multiple independent objectives/properties
+and bounded-CNF holes remain separate.
 
 Test actual installed source process outputs (not constructed oracle
 callbacks) for successful zero-budget groups, invalid initial stubs
@@ -4357,10 +4358,21 @@ The diagnostic explicitly rejects unsupported group shapes, non-scalar
 stubs, tactic scripts, bounded CNF and clustered objectives; an
 objective-bearing sketch with a genuinely unfilled sibling is guarded.
 Its complete per-round reports retain the gate and actual refinements.
-This is not yet a public CLI claim: broader group shapes, inconclusive
-member-search outcomes, non-scalar refinement, and how the public
-interface exposes source's rejected-but-genuine fallback remain to be
-validated. Contata version-space is a separate unported backend.
+The public Rust API and installed CLI now call that same narrow route for
+ordinary objective-bearing groups, with exactly one hole per owner and
+no other open owner. The final complete mapping requires a conclusive
+accepted final round and then the original final core verification.
+A complete but rejected mapping returns the distinct
+`SynthesisFailure::RejectedMutual { terms, reason }` result, not a
+`CompletedSynthesis`. The installed CLI emits exit status 2, the joint
+rejection reason and candidate-only mapping (plain text or JSON), without
+a synthesized program. This is an intentional status/display difference
+from the source CLI, which displays the fallback mapping as complete
+even when every group gate rejected it. Incomplete fills remain
+`Unfilled`; hard native guards or inconclusive outcomes remain errors.
+The normal objective-free and random joint routes are unchanged.
+Broader group shapes, non-scalar refinement, additional goals and
+backends remain staged. Contata version-space is a separate unported backend.
 
 Differential tests run the original source round loop with controlled
 member-result streams while leaving the source gate and SMT refiner
@@ -4374,3 +4386,15 @@ not non-unique candidate expression spellings. In particular a
 constant-false property leaves genuine fills but a rejected final
 assignment on both sides. These cases are not a claim that arbitrary
 relational candidates or all backend-specific search policies match.
+
+Public API comparisons additionally invoke production `synthesize`
+with the same eight independently observed source searches, including
+the rejected genuine fallback cases. CLI checks use real source processes,
+a uniquely typed scalar pair with example and relational property
+metadata, and a constant-false property. The accepted cases compare
+the complete source CLI output; rejected cases compare the exact
+candidate mapping separately from the intentionally distinct status and
+absence of a completed program. Open/multiple groups and non-scalar
+stubs remain explicit public guards. Joint example/property acceptance
+is the source's check with finite sampled properties, not a general
+proof of property validity or a claim of optimal fitness.

@@ -46,6 +46,8 @@ pub enum Request {
         backend: String,
         budget_ms: u32,
         timeout_ms: u32,
+        #[serde(default)]
+        public: bool,
     },
     OwnerRounds {
         cwd: PathBuf,
@@ -417,8 +419,11 @@ pub fn run(req: Request) -> Value {
             backend,
             budget_ms,
             timeout_ms,
+            public,
         } => {
-            use aeon_compiler::synthesis_public::{OrdinaryBackend, SynthesisOptions};
+            use aeon_compiler::synthesis_public::{
+                self, OrdinaryBackend, SynthesisFailure, SynthesisOptions,
+            };
             let mut s = CompilationSession::new(SourceSession::new(
                 cwd,
                 package_libraries_dir(&package),
@@ -433,7 +438,7 @@ pub fn run(req: Request) -> Value {
                     ..Default::default()
                 },
             );
-            let Some(unit) = outcome.unit else {
+            let Some(unit) = outcome.unit.as_deref() else {
                 return json!({"compile_errors":format!("{:?}",outcome.errors)});
             };
             let backend = match backend.as_str() {
@@ -446,17 +451,29 @@ pub fn run(req: Request) -> Value {
                 _ => return json!({"unsupported_backend":backend}),
             };
             let zero = 0.into();
-            let report = match s.synthesis_mutual_scalar_diagnostic(
-                &unit,
-                &SynthesisOptions {
-                    backend,
-                    seed: &zero,
-                    tdsyn_expansion_seed: &zero,
-                    budget: std::time::Duration::from_millis(budget_ms.into()),
-                    timeout_ms,
-                    strict_decidable: false,
-                },
-            ) {
+            let options = SynthesisOptions {
+                backend,
+                seed: &zero,
+                tdsyn_expansion_seed: &zero,
+                budget: std::time::Duration::from_millis(budget_ms.into()),
+                timeout_ms,
+                strict_decidable: false,
+            };
+            if public {
+                let (accepted, terms, rejection) =
+                    match synthesis_public::synthesize(&mut s, &outcome, options) {
+                        Ok(solved) => (true, solved.terms, None),
+                        Err(SynthesisFailure::RejectedMutual { terms, reason }) => {
+                            (false, terms, Some(reason))
+                        }
+                        Err(e) => return json!({"search_error":format!("{e:?}")}),
+                    };
+                return json!({"accepted":accepted,
+                    "filled":terms.iter().map(|(h,_)|json!([h.pretty(),true])).collect::<Vec<_>>(),
+                    "rejection":rejection
+                });
+            }
+            let report = match s.synthesis_mutual_scalar_diagnostic(unit, &options) {
                 Ok(report) => report,
                 Err(e) => return json!({"search_error":format!("{e:?}")}),
             };

@@ -770,6 +770,20 @@ def oracle_owner_search(r):
             )
     finally:
         source._joint_accepts, source._refine_obligations = original_gate, original_refiner
+    if r.get("public"):
+        accepted = bool(gates and gates[-1])
+        # These real source cases all return genuine fills. The constant-false
+        # global property is the only expected rejection in this corpus.
+        # Compare the public Rust API to the independently observed source
+        # gate, not to source CLI's misleading success status.
+        assert all(v is not None for v in mapping.values()), mapping
+        if not accepted:
+            assert gates == [False, False, False] and "def p(b:Bool):Bool := false;" in Path(r["path"]).read_text()
+        return {
+            "accepted": accepted,
+            "filled": [[h.name, True] for h in mapping],
+            "rejection": None if accepted else {"status": "property_rejected"},
+        }
     return {
         "gates": gates,
         "refinements": refinements,
@@ -1036,6 +1050,9 @@ def comp(n:{x:Int|0<=x && x<6}):Bool:=even n = !(odd n);
     yield from member_examples_corpus()
     yield from owner_round_corpus()
     yield from owner_search_corpus()
+    for case in owner_search_corpus():
+        case["request"]["public"] = True
+        yield case
 
 
 def oracle(req):

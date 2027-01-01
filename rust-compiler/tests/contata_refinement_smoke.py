@@ -38,13 +38,20 @@ def verify(binary):
             counts["actual_property_rows"] += len(actual["property_examples"])
         else:
             kind = r["request"]["kind"]
+            if kind == "owner_search" and r["request"].get("public"):
+                kind = "public_owner_search"
             counts[kind] += 1
             if kind == "owner_rounds" and any(rows != actual["calls"][0][2] for rows in actual["refinement_rows"]):
                 counts["rounds_with_rows"] += 1
-            if kind == "owner_search" and not actual["accepted"] and all(v for _, v in actual["filled"]):
-                counts["rejected_genuine_search"] += 1
-    assert counts["owner_rounds"] == 11 and counts["owner_search"] == 8
-    assert counts["rounds_with_rows"] > 0 and counts["rejected_genuine_search"] == 2
+            if (
+                kind in ("owner_search", "public_owner_search")
+                and not actual["accepted"]
+                and all(v for _, v in actual["filled"])
+            ):
+                counts[f"rejected_genuine_{kind}"] += 1
+    assert counts["owner_rounds"] == 11 and counts["owner_search"] == 8 and counts["public_owner_search"] == 8
+    assert counts["rounds_with_rows"] > 0 and counts["rejected_genuine_owner_search"] == 2
+    assert counts["rejected_genuine_public_owner_search"] == 2
     assert counts["member_adapter"] == 19 and counts["actual_evaluated_rows"] > 0 and counts["actual_property_rows"] > 0
     f = Name("f", 1)
     g = Name("g", 2)

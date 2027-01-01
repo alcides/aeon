@@ -19,7 +19,7 @@ use std::{
     process::ExitCode,
 };
 
-const HELP: &str = "Usage: aeon-native [--check] [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Concrete verified programs run natively; scalar LLVM CPU is available with LLVM 19.1 on Linux x86_64; other LLVM/GPU execution and additional synthesis backends are still incomplete.\n-s, --synthesizer random_search|enumerative|tdsyn_enumerative|tdsyn|tdsyn_random|tdsyn_backward selects native synthesis (TDSyn independent sites; mutual incomplete).\n--tdsyn-expansion eager|lazy (default eager).\n--budget SECONDS (default 60), --seed INTEGER (default 0), --synthesis-format default|json.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\n--runtime-verification enables native runtime refinement contracts.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
+const HELP: &str = "Usage: aeon-native [--check] [--no-main] [--strict-decidable] FILE.ae\n\nDraft native Aeon compiler. Concrete verified programs run natively; scalar LLVM CPU is available with LLVM 19.1 on Linux x86_64; other LLVM/GPU execution and additional synthesis backends are still incomplete.\n-s, --synthesizer random_search|enumerative|tdsyn_enumerative|tdsyn|tdsyn_random|tdsyn_backward selects native synthesis (TDSyn independent sites and supported closed scalar mutual groups; broader mutual incomplete).\n--tdsyn-expansion eager|lazy (default eager).\n--budget SECONDS (default 60), --seed INTEGER (default 0), --synthesis-format default|json.\n--check permits synthesis holes, without invoking general synthesis, runtime or LLVM.\n--no-main (-n) disables the synthetic main hole.\n--strict-decidable treats undecidable refinements as errors.\n--runtime-verification enables native runtime refinement contracts.\nInstalled standard library: PREFIX/share/aeon/libraries (or AEON_NATIVE_LIBRARIES).\n--cache-dir DIR opts into a private, trusted local native artifact cache (ordinary libraries; dependencies revalidated).\n--cache-stats reports native disk hits/misses/writes on stderr.\n";
 struct Args {
     path: PathBuf,
     check: bool,
@@ -539,6 +539,46 @@ fn json_ascii(value: &str) -> String {
     result
 }
 
+fn print_synthesis_mapping(heading: &str, terms: Vec<(String, String)>, json: bool) {
+    println!("{heading}");
+    if json {
+        // Python dict overwrites an earlier same-text key without moving it.
+        let mut mapping: Vec<(String, String)> = vec![];
+        for (name, value) in terms {
+            if let Some((_, existing)) = mapping.iter_mut().find(|(key, _)| key == &name) {
+                *existing = value;
+            } else {
+                mapping.push((name, value));
+            }
+        }
+        println!("{{");
+        for (index, (name, value)) in mapping.iter().enumerate() {
+            let comma = if index + 1 == mapping.len() { "" } else { "," };
+            println!("  {}: {}{comma}", json_ascii(name), json_ascii(value));
+        }
+        println!("}}");
+    } else {
+        for (name, value) in terms {
+            println!("{name}: {value}");
+        }
+    }
+}
+
+fn display_synthesis_terms(
+    terms: &[(aeon_compiler::name::Name, aeon_compiler::ast::Term)],
+) -> Result<Vec<(String, String)>, aeon_compiler::lifting::LiftError> {
+    use aeon_compiler::{lifting::lift, surface_pretty::pretty_term};
+    terms
+        .iter()
+        .map(|(name, term)| {
+            Ok((
+                format!("?{}", name.pretty()),
+                pretty_term(&lift(term)?, false),
+            ))
+        })
+        .collect()
+}
+
 fn synthesize(options: &Args, out: &CompileOutcome, compiler: &mut CompilationSession) -> u8 {
     if options.runtime_contracts {
         eprintln!("Native synthesis with runtime refinement contracts is not implemented");
@@ -629,6 +669,21 @@ fn synthesize(options: &Args, out: &CompileOutcome, compiler: &mut CompilationSe
             eprintln!("TDSynSynthesizer: no valid candidate found within budget");
             return 2;
         }
+        Err(SynthesisFailure::RejectedMutual { terms, reason }) => {
+            eprintln!("Mutual synthesis rejected by the joint gate: {reason:?}");
+            match display_synthesis_terms(&terms) {
+                Ok(terms) => print_synthesis_mapping(
+                    "Rejected mutual candidate holes:",
+                    terms,
+                    options.synthesis_json,
+                ),
+                Err(error) => {
+                    eprintln!("Native rejected candidates cannot be lifted: {error:?}");
+                    return 16;
+                }
+            }
+            return 2;
+        }
         Err(SynthesisFailure::Unfilled(holes)) => {
             let names = holes
                 .iter()
@@ -647,16 +702,7 @@ fn synthesize(options: &Args, out: &CompileOutcome, compiler: &mut CompilationSe
     };
     use aeon_compiler::{lifting::lift, surface_pretty::pretty_term};
     let display = (|| {
-        let terms = solved
-            .terms
-            .iter()
-            .map(|(name, term)| {
-                Ok((
-                    format!("?{}", name.pretty()),
-                    pretty_term(&lift(term)?, false),
-                ))
-            })
-            .collect::<Result<Vec<_>, aeon_compiler::lifting::LiftError>>()?;
+        let terms = display_synthesis_terms(&solved.terms)?;
         Ok::<_, aeon_compiler::lifting::LiftError>((terms, lift(&solved.core)?))
     })();
     let (terms, program) = match display {
@@ -666,28 +712,7 @@ fn synthesize(options: &Args, out: &CompileOutcome, compiler: &mut CompilationSe
             return 16;
         }
     };
-    println!("Synthesized holes:");
-    if options.synthesis_json {
-        // Python dict overwrites an earlier same-text key without moving it.
-        let mut mapping: Vec<(String, String)> = vec![];
-        for (name, value) in terms {
-            if let Some((_, existing)) = mapping.iter_mut().find(|(key, _)| key == &name) {
-                *existing = value;
-            } else {
-                mapping.push((name, value));
-            }
-        }
-        println!("{{");
-        for (index, (name, value)) in mapping.iter().enumerate() {
-            let comma = if index + 1 == mapping.len() { "" } else { "," };
-            println!("  {}: {}{comma}", json_ascii(name), json_ascii(value));
-        }
-        println!("}}");
-    } else {
-        for (name, value) in terms {
-            println!("{name}: {value}");
-        }
-    }
+    print_synthesis_mapping("Synthesized holes:", terms, options.synthesis_json);
     println!(
         "Synthesized:\n#str\n{program}\n#pprint\n{}",
         pretty_term(&program, true)

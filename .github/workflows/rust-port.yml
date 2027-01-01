@@ -120,7 +120,7 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/literal_model_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native recursive source-unit and linker smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/compilation_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
-      - name: Native Contata owner search, round refinement, example adaptation and joint gate (Python absent from PATH)
+      - name: Native Contata public owner search, round refinement, example adaptation and joint gate (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/contata_refinement_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native core metadata and VC-display smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/core_display_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
@@ -128,7 +128,7 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/native_check_cli.py --binary rust-compiler/target/debug/aeon-native
       - name: Standalone installed native normal CLI parity (outside checkout)
         run: .venv/bin/python rust-compiler/tests/native_run_cli.py --binary rust-compiler/target/debug/aeon-native
-      - name: Standalone installed native ordinary, independent and mutual TDSyn synthesis CLI parity (outside checkout)
+      - name: Standalone installed native ordinary and mutual synthesis CLI parity and rejection status (outside checkout)
         run: .venv/bin/python rust-compiler/tests/native_synthesis_cli.py --binary rust-compiler/target/debug/aeon-native
       - name: Standalone installed native runtime contract parity (outside checkout)
         run: .venv/bin/python rust-compiler/tests/native_contract_cli.py --binary rust-compiler/target/debug/aeon-native

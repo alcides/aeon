@@ -1197,7 +1197,7 @@ impl CompilationSession {
     /// Diagnostic entry point for actual ordinary backend search over one
     /// closed scalar mutual group. It reports the real per-round joint gate
     /// separately from the source fallback's possibly rejected mapping.
-    /// The public CLI objective-bearing route stays guarded.
+    /// The public CLI uses this same narrow guarded objective-bearing route.
     pub fn synthesis_mutual_scalar_diagnostic(
         &mut self,
         unit: &CompiledUnit,
@@ -1217,7 +1217,7 @@ impl CompilationSession {
             || groups[0].len() != targets.len()
         {
             return Err(SynthesisFailure::Unsupported(
-                "diagnostic requires one closed mutual owner group".into(),
+                "objective-bearing mutual search requires one closed mutual owner group".into(),
             ));
         }
         self.search_owner_groups(unit, &groups, options, true)
@@ -1339,7 +1339,8 @@ impl CompilationSession {
                     }))
             {
                 return Err(SynthesisFailure::Unsupported(
-                    "diagnostic requires scalar stubs and ordinary goals".into(),
+                    "objective-bearing mutual search requires scalar stubs and ordinary goals"
+                        .into(),
                 ));
             }
             let mut reports = Vec::new();
@@ -1417,8 +1418,8 @@ impl CompilationSession {
         };
         // A true member uses the current filled sketch and its original
         // open-owner set, preserving shared metadata for other owners.
-        // Public objective-bearing groups remain guarded until round-wise
-        // refinement and final acceptance are validated across public group shapes.
+        // An objective-bearing sketch must not contain any unrelated or
+        // unfilled sibling holes.
         let other_holes = crate::theorem_completion::get_holes(program)
             .map_err(|_| WalkError::ResourceLimit)?
             .into_iter()

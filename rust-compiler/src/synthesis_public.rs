@@ -51,6 +51,13 @@ pub enum SynthesisFailure {
     NoHoles,
     TdsynBudgetExhausted,
     Unfilled(Vec<Name>),
+    /// A complete genuine fallback mapping returned by the source schedule,
+    /// but rejected by its whole-program acceptance gate. Never a completed
+    /// synthesis; callers may display the candidates for diagnosis only.
+    RejectedMutual {
+        terms: Vec<(Name, Term)>,
+        reason: crate::joint_acceptance::JointEnd,
+    },
     Unsupported(String),
     SourceUnsupportedGoal(String),
     NativeGuard(JointRandomEnd),
@@ -188,6 +195,7 @@ pub fn synthesize(
         ));
     }
     let independent = !joint && (names.len() != 1 || targets.len() != 1);
+    let mut rejected_mutual = None;
     let terms = if independent {
         if options.backend == OrdinaryBackend::RandomSearch {
             return Err(unsupported(
@@ -217,11 +225,10 @@ pub fn synthesize(
                 "This backend cannot evaluate objectives or properties over multiple open holes; use a joint backend (random_search, gp, smt or sygus).".into(),
             ));
         }
-        // Actual scalar mutual search, its round gate and trace refinement
-        // now have a diagnostic entry point. The public route still guards
-        // objective-bearing groups until every supported group shape and
-        // the rejected-but-genuine fallback mapping are handled explicitly.
-        if has_mutual
+        // Only a single closed scalar group with ordinary metadata uses the
+        // objective-bearing route. Keep multiple/open groups guarded until
+        // the wider schedule has a verified public acceptance contract.
+        let mutual_objectives = has_mutual
             && linked.metadata.functions.iter().any(|(_, m)| {
                 m.goals.as_ref().is_some_and(|g| !g.is_empty())
                     || m.property.is_some()
@@ -234,12 +241,7 @@ pub fn synthesize(
                     || m.training_data.as_ref().is_some_and(|e| !e.is_empty())
                     || m.error_fitness.is_some()
                     || m.cluster.is_some()
-            })
-        {
-            return Err(unsupported(
-                "mutual relational objectives and examples require native obligation refinement",
-            ));
-        }
+            });
         // Identical spellings with distinct bound Name IDs are independent;
         // the same actual hole identity across two owners is still a guard.
         let mut owners = HashMap::new();
@@ -252,8 +254,37 @@ pub fn synthesize(
                 }
             }
         }
-        session
-            .synthesis_owner_groups(unit, &ordered, &options)?
+        let mapping = if mutual_objectives {
+            let report = session.synthesis_mutual_scalar_diagnostic(unit, &options)?;
+            if report.mapping.iter().all(|(_, value)| value.is_some()) {
+                // All genuine fills necessarily triggered the final joint gate.
+                // A missing gate is an invariant failure, not acceptance.
+                let gate = report
+                    .rounds
+                    .into_iter()
+                    .next()
+                    .and_then(|mut rounds| rounds.pop())
+                    .and_then(|round| round.gate)
+                    .ok_or_else(|| {
+                        SynthesisFailure::Unverified(
+                            "complete mutual mapping has no final joint gate".into(),
+                        )
+                    })?;
+                if !gate.accepted() {
+                    if !gate.conclusive() {
+                        return Err(SynthesisFailure::Unverified(format!(
+                            "inconclusive final mutual gate: {:?}",
+                            gate.end
+                        )));
+                    }
+                    rejected_mutual = Some(gate.end);
+                }
+            }
+            report.mapping
+        } else {
+            session.synthesis_owner_groups(unit, &ordered, &options)?
+        };
+        mapping
             .into_iter()
             .filter_map(|(name, term)| term.map(|value| (name, value)))
             .collect::<Vec<_>>()
@@ -350,6 +381,9 @@ pub fn synthesize(
     let remaining = get_holes(&checking).map_err(|e| unsupported(format!("{e:?}")))?;
     if !remaining.is_empty() {
         return Err(SynthesisFailure::Unfilled(remaining));
+    }
+    if let Some(reason) = rejected_mutual {
+        return Err(SynthesisFailure::RejectedMutual { terms, reason });
     }
     if !matches!(
         check_program(&checking, &linked.metadata).end,

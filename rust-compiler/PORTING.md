@@ -7372,3 +7372,59 @@ synthesis and public LSP/CLI.
   Contata version-space, other backends, deterministic budgets/tactics,
   public API/LSP and GPU remain staged. Keep Python authoritative and
   draft open; no merge or default cutover.
+
+### Checkpoint 98 — public closed scalar co-synthesis and rejected-result status
+
+- The production Rust API and installed native CLI now dispatch ordinary
+  objective-bearing mutual groups through the same actual scalar owner
+  round search and obligation-refinement implementation as the diagnostic.
+  Restrict the route to one closed group, one hole per owner, scalar
+  sibling stubs and ordinary supported goals. Preserve source-independent
+  objective/CNF errors and explicit broader-shape, non-scalar, cluster
+  and tactic guards, including hard native resource/unknown outcomes.
+- A complete genuine mapping must have a conclusive final joint gate.
+  On acceptance the original final core verification remains mandatory.
+  On rejection, return `SynthesisFailure::RejectedMutual { terms, reason }`,
+  not `CompletedSynthesis`. The CLI emits exit 2, the rejection reason and
+  candidate-only mapping (plain/JSON), never a completed program or
+  runtime execution. **Intentional status/display difference**: the
+  original CLI displays even the source's genuine-but-rejected fallback
+  as a completed result. Its mapping is still independently compared.
+  A partial mapping remains unfilled. Objective-free and joint random
+  dispatch are unchanged.
+- Eight actual source/native API comparisons exercise final production
+  synthesis on real FIFO/TDSyn cases, including example-only, mandatory
+  and relational goals, owner-local properties and constant-false global
+  property; two complete genuine mappings are rejected. Dedicated
+  Contata smoke **181 actual comparisons +7 native guards**, zero
+  mismatches, including four controlled schedules growing IO rows; one
+  alternative source core independently rederived. Public CLI uses a
+  uniquely refined scalar pair and actual examples and relational property:
+  two accepted full output comparisons, source open-sibling objective
+  error, four rejected candidate mapping comparisons (two backends, both
+  output formats), and multiple-group/non-scalar public guards.
+- Locked all-target/all-feature build, **346 library +1 CLI required-LLVM
+  tests**, strict Clippy/fmt/table/precommit pass; original mutual Python
+  tests **12 passed**. Installed native CLI full unchanged rerun
+  **98 exact +4 rejected mapping status contracts +9 native guards**,
+  zero mismatches. First full CLI invocation hit the source-only
+  multiprocessing QueueFeederThread bad-file-descriptor/semaphore-release
+  shutdown stderr exception in mutual-mixed-tdsyn, with exactly matching
+  stdout and exit. Rerun unchanged; no comparator or budget relaxation.
+- Hosted checkpoint 97 Rust and Docs succeeded. Python workflow 28/30
+  successes; full suite 32 failures from existing dependency drift
+  (31 cvc5 construction API failures and 1 sklearn class removal), 7,551
+  passed, 302 skipped, 30 subtests; optional RL MCTS same cvc5 construction
+  failure and 42 passed. Production Python and dependency baseline intact.
+- Exact quiet full aggregate completed **09:56 UTC 1 January 2027:
+  69,652 actual requests, zero comparison-contract mismatches**. Two
+  nonunique stream sequences independently validated (17 native / 12
+  source values); one legitimate alternative Contata core independently
+  rederived. Exact validated executable SHA256s:
+  probe `15d3fb8f26eaa10057d04901ddf3aa2307a32a3eb7203e058207969731450a58`;
+  CLI `051e465aa8c532b2db8eceb423708901aa9f3897a453c577eb283b61304c82fd`.
+- Next: actual Contata/CATA unary scalar version-space enumeration,
+  denotation and source-consistent solver/validation adapter (not an
+  alias for ordinary search); List DSL, broader group shapes, other
+  backends, deterministic budgets/tactics, public API/LSP and GPU remain
+  staged. Python remains authoritative and PR remains draft.

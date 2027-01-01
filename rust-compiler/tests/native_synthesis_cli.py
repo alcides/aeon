@@ -8,6 +8,7 @@ process and is never imported or called by the native binary.
 """
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -106,7 +107,7 @@ def verify(binary):
             "instance : Convert Int Bool where convert x := x>0; "
             "def f [Convert a b] (x:a):b:=?first;"
         )
-        counts = {"exact": 0, "native_guard": 0}
+        counts = {"exact": 0, "rejected_mutual": 0, "native_guard": 0}
         exact = [
             ("random", scalar, ("-s", "random_search", "--budget", "10", "--seed", "7"), 0, "?answer: 3"),
             ("fifo", scalar, ("-s", "enumerative", "--budget", "0"), 0, "?answer: 3"),
@@ -331,6 +332,24 @@ def verify(binary):
             "mutual @example(f 0 = true) def f(n:{v:Int|v>=0}):Bool decreasing_by [n] := ?first; "
             "def g(n:{v:Int|v>=0}):Bool decreasing_by [n] := ?second; end"
         )
+        mutual_closed = (
+            "mutual @example(f 0=true) def f(n:{v:Int|v>=0}):{r:Bool|r=true} decreasing_by [n] := ?first; "
+            "@example(g 0=false) def g(n:{v:Int|v>=0}):{r:Bool|r=false} decreasing_by [n] := ?second; end "
+            "@property(3) def p(b:Bool):Bool := f 0 != g 0;"
+        )
+        mutual_rejected = mutual_closed.replace("f 0 != g 0", "false")
+        mutual_open_examples = mutual_relational + " def solo:Bool:=?solo;"
+        mutual_non_scalar = "inductive Choice | a : Choice | b : Choice\n" + mutual_relational.replace(
+            "def g(n:{v:Int|v>=0}):Bool", "def g(n:{v:Int|v>=0}):Choice"
+        )
+        mutual_multi_example_groups = (
+            mutual_relational
+            + "\n"
+            + mutual_valid.replace("def f(", "def h(")
+            .replace("def g(", "def j(")
+            .replace("?first", "?third")
+            .replace("?second", "?fourth")
+        )
         objective_error = (
             "Unsupported synthesis goal: This backend cannot evaluate objectives or properties over multiple open holes"
         )
@@ -461,6 +480,9 @@ def verify(binary):
                 ),
                 ("mutual-scalars-tdsyn", mutual_scalars, ("--budget", "0"), 0, "?boolean: true"),
                 ("mutual-scalars-fifo", mutual_scalars, ("-s", "enumerative", "--budget", "0"), 0, "?boolean: true"),
+                ("mutual-open-examples-tdsyn", mutual_open_examples, ("--budget", "1"), 2, objective_error),
+                ("mutual-closed-fifo", mutual_closed, ("-s", "enumerative", "--budget", "6"), 0, "?second: false"),
+                ("mutual-closed-tdsyn", mutual_closed, ("--budget", "6"), 0, "?second: false"),
             ]
         )
 
@@ -494,14 +516,44 @@ def verify(binary):
         counts["exact"] += 1
         print("synthesis exact: tdsyn-shared-factory-seed", flush=True)
 
+        # The source CLI displays a genuine fallback as a solution even
+        # when its independent whole-program gate rejected all three rounds.
+        # Native returns a failure, makes the candidate-only status explicit,
+        # and never emits a completed program. Verify the actual source
+        # candidate mapping separately from this intentionally stricter status.
+        for backend in ("enumerative", "tdsyn_enumerative"):
+            for fmt in ("default", "json"):
+                name = f"mutual-rejected-{backend}-{fmt}"
+                flags = ("-s", backend, "--budget", "6", "--synthesis-format", fmt)
+                native = run(name, mutual_rejected, flags)
+                source = run(name, mutual_rejected, flags, source=True)
+                assert source[0] == 0 and "Synthesized:" in source[1] and not source[2], (name, source)
+                assert (
+                    native[0] == 2 and native[2] == "Mutual synthesis rejected by the joint gate: PropertyRejected\n"
+                ), (name, native)
+                assert native[1].startswith("Rejected mutual candidate holes:\n"), native
+                assert "Synthesized:" not in native[1] and "#pprint" not in native[1], native
+                source_mapping = source[1].split("Synthesized holes:\n", 1)[1].split("Synthesized:\n", 1)[0].strip()
+                native_mapping = native[1].split("Rejected mutual candidate holes:\n", 1)[1].strip()
+                if fmt == "json":
+                    assert (
+                        json.loads(source_mapping)
+                        == json.loads(native_mapping)
+                        == {"?first": "true", "?second": "false"}
+                    )
+                else:
+                    assert source_mapping == native_mapping == "?first: true\n?second: false"
+                counts["rejected_mutual"] += 1
+                print(f"synthesis rejected mapping: {name}", flush=True)
+
         # These are specifically documented incomplete native entrypoints,
         # not claims that the Python source has the same limitation.
         guards = [
             (
-                "mutual-relational-tdsyn",
-                mutual_relational,
+                "mutual-non-scalar-tdsyn",
+                mutual_non_scalar,
                 ("--budget", "1"),
-                "mutual relational objectives and examples require native obligation refinement",
+                "objective-bearing mutual search requires scalar stubs and ordinary goals",
             ),
             ("bad-expansion", scalar, ("--tdsyn-expansion", "other"), "Invalid TDSyn expansion"),
             ("unsupported-backend", scalar, ("-s", "smt"), "Unsupported native synthesizer: smt"),
@@ -512,10 +564,16 @@ def verify(binary):
                 "Native synthesis with runtime refinement contracts is not implemented",
             ),
             (
-                "mutual-relational-fifo",
-                mutual_relational,
+                "mutual-multiple-example-groups-fifo",
+                mutual_multi_example_groups,
                 ("-s", "enumerative"),
-                "mutual relational objectives and examples require native obligation refinement",
+                "objective-bearing mutual search requires one closed mutual owner group",
+            ),
+            (
+                "mutual-non-scalar-fifo",
+                mutual_non_scalar,
+                ("-s", "enumerative"),
+                "objective-bearing mutual search requires scalar stubs and ordinary goals",
             ),
             ("bad-budget", scalar, ("-s", "random_search", "--budget", "x"), "Invalid synthesis budget"),
             ("bad-format", scalar, ("-s", "random_search", "--synthesis-format", "x"), "Invalid synthesis format"),
