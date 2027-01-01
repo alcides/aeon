@@ -72,6 +72,7 @@ import search_abduction_differential  # noqa: E402
 import tactic_state_differential  # noqa: E402
 import literal_models_differential  # noqa: E402
 import compilation_differential  # noqa: E402
+import contata_refinement_differential  # noqa: E402
 import vc_display_differential  # noqa: E402
 
 
@@ -86,6 +87,8 @@ def kind(value):
 
 def oracle(r):
     op = r["op"]
+    if op == "contata_refinement":
+        return contata_refinement_differential.oracle(r)
     if op == "vc_display":
         return vc_display_differential.oracle(r)
     if op == "module_link":
@@ -290,7 +293,9 @@ def compare_batch(probe, batch):
     details = []
     for offset, (request, line) in enumerate(zip(batch, lines, strict=True)):
         result = json.loads(line)
-        if request.get("runtime_search"):
+        if request["op"] == "contata_refinement":
+            result, expected = contata_refinement_differential.compare(request, result)
+        elif request.get("runtime_search"):
             result, expected = synthesis_runtime_differential.compare_search(request, result)
         elif (
             request["op"] == "verification_driver"
@@ -437,6 +442,7 @@ def compare_batches(probe, requests, llvm_jobs, llvm_batch_size=64):
     print(
         f"Native stream model choices (independent source validation): {dict(search_walk_differential.STREAM_MODELS)}"
     )
+    print(f"Native Contata source core choices: {contata_refinement_differential.CORE_CHOICES}")
     print(f"Native differential: {count} requests, {mismatches} mismatches")
     return bool(mismatches)
 
@@ -560,6 +566,7 @@ def main():
         tactic_state_differential.connected_corpus(),
         literal_models_differential.corpus(),
         literal_models_differential.connected_corpus(),
+        contata_refinement_differential.corpus(),
         compilation_differential.corpus(),
         compilation_differential.artifact_corpus(),
         compilation_differential.core_metadata_corpus(),

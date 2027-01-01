@@ -4082,3 +4082,77 @@ Compare exact full mapping, rendered core, error and exit apart from
 terminal wall-dependent progress lines; check actual source visit order,
 three versus two rounds and fractional budget. Guard relational group
 entrypoints explicitly. No complete source parity or cutover claimed.
+
+### Scalar Contata trace-guided obligation refinement
+
+Port the source `_accumulate_trace`, `_smt_unsat_core_obligations`,
+`_property_to_ir`, `_property_counterexamples`, and the actual
+`_refine_obligations` path for supported scalar values. Co-synthesis
+acceptance remains a distinct gate: the public relational group route is
+still guarded pending actual per-member runtime fitness and independent
+whole-group example/property acceptance. A refinement outcome is not a
+proof of any candidate or program.
+
+Trace observations use actual native evaluator call entries, including
+the original parent index and scalar return value, excluding callable
+partial applications. Source dedup uses function **text**, argument and
+result representations; finite scalar tagged values preserve representation
+identity (including signed zero) separately from Python numeric equality
+(Bool/Int/Float and exact mixed integer comparison). Preserve first
+observed identities and encounter order. An edge exists only between a
+recorded parent and its child with equal results and different text/argument
+representation; unrelated equal return values, repeated identical calls,
+partial results and unrelated traces cannot imply structure. Malformed or
+incomplete traces and unsupported non-scalar runtime carriers are explicit
+failures, not synthetic observations.
+
+Create one real Z3 uninterpreted function per source name text with the
+first encountered argument/result signature. Bool, unbounded Int and
+finite Float-as-shortest-decimal-Real use real Z3 sorts. Strings and Unit
+are encoded as source opaque Val constants keyed by value; no extra
+distinctness axioms. Reject incompatible signatures and unsupported sorts,
+rather than cause solver sort exceptions; Int-to-Real promotion is
+supported. Source pins observations on an identical function/argument
+tuple from the spec (Python numeric equality); only unpinned facts are
+tracked, alongside spec, declared-function edges, and supported relational
+IR: values, applications, negation, equality/disequality, boolean and/or
+and four order comparisons. Unsupported relational subexpressions are
+explicitly counted as skipped as the source skips them. Bound search and
+solver/input resources. Only an actual UNSAT tracked query with observation
+labels is eligible for refinement. Solve again using just the spec,
+structure and translated relational constraints; never include contradictory
+observations in this model or enable model completion. Decode concrete
+typed model numerals/Bool/rational Float and actual reverse-mapped opaque
+constants only; do not make up opaque witnesses. Restrict results to group
+members, exclude unchanged observations and keep solver unknown, inconsistent
+spec, no blame and no decoded obligation explicit. A satisfiable or
+inconclusive trace is not a candidate acceptance.
+
+Actual example probing substitutes a call tail into the original linked
+core and executes the native evaluator with tracing; independently drive
+each unary property at the source's integer inputs 0..=8. Only a genuine
+Boolean False produces a relational IR: concretely evaluate non-member
+subterms and closed call arguments, preserve supported symbolic member calls
+and boolean/relational operators. Rerun each distinct member call separately
+before accumulating trace facts; do not join equal outputs from unrelated
+runs. Source's property-call set iteration is not ordered, so the native
+first-encounter schedule may select a different legitimate unsat core.
+Append only newly derived member IO examples, based on actual solver
+obligations and source duplicate equality. Native source-built core probe
+uses genuine compilation, real metadata, runtime and solver; no Python
+execution in the Rust binary.
+
+Compare the actual source accumulator and tracked solver (force ground
+values in direct solver cases), actual filled mutual example and property
+programs through original Aeon driver including source refinement metadata,
+and enforce native timeout/unknown, malformed trace, non-finite scalar and
+sort guards on installed probe outside Python PATH. For the one explicitly
+identified source property case whose unordered call-set can change the
+UNSAT core, spec, trace fact/edge sets and relational IR must still match.
+If a different added obligation is proposed, independently rerun the real
+source solver on the actual observed blame claims for that candidate, with
+unchanged spec/structure/relations; only an independently rederived exact
+obligation of the same count passes. This permits valid nonunique core
+choice, not arbitrary output or a weakened acceptance test. Arrays, ADTs,
+opaque containers, incompatible signatures and hard unsupported operations
+remain guarded; no complete co-synthesis or CLI/LSP parity claimed.

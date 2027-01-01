@@ -1,0 +1,401 @@
+"""Independent Contata tests: real source trace accumulator, solver and refinement.
+
+Actual source group examples/properties execute through the original Aeon
+driver. A recording wrapper around the original source solver exposes its
+inputs, then delegates to that same solver; no expected model is fabricated.
+Only semantic sets are normalized where the source iterates a Python set
+(unsat-core IDs, unique property calls).
+"""
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+
+from aeon.core.types import Top
+from aeon.facade.driver import AeonConfig, AeonDriver
+from aeon.synthesis.identification import iterate_top_level
+from aeon.synthesis.modules.contata import cosynthesis as source
+from aeon.synthesis.uis.api import SilentSynthesisUI
+from aeon.typechecking.typeinfer import check_type
+from aeon.utils.name import Name
+
+from ast_differential import decode_literal, encode_literal
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def name(n):
+    return {"text": n.name, "id": str(n.id)}
+
+
+def decode_name(n):
+    return Name(n["text"], int(n["id"]))
+
+
+def call(n, args, exact=True):
+    return {"name": name(n) if exact else n.name, "args": [encode_literal(a) for a in args]}
+
+
+def fact(n, args, result, exact=True):
+    return {"call": call(n, args, exact), "result": encode_literal(result)}
+
+
+def edge(parent, child, exact=True):
+    return {"parent": call(*parent, exact), "child": call(*child, exact)}
+
+
+def decode_call(c):
+    return decode_name(c["name"]), tuple(decode_literal(a) for a in c["args"])
+
+
+def decode_fact(f):
+    n, args = decode_call(f["call"])
+    return n, args, decode_literal(f["result"])
+
+
+def decode_edge(e):
+    return decode_call(e["parent"]), decode_call(e["child"])
+
+
+def encode_ir(ir):
+    match ir:
+        case ("val", value):
+            return {"kind": "val", "value": encode_literal(value)}
+        case ("app", n, args):
+            return {"kind": "app", "name": n, "args": [encode_literal(a) for a in args]}
+        case ("not", inner):
+            return {"kind": "not", "inner": encode_ir(inner)}
+        case ("bin", op, left, right):
+            return {"kind": "bin", "op": op, "left": encode_ir(left), "right": encode_ir(right)}
+        case _:
+            raise ValueError(ir)
+
+
+def decode_ir(ir):
+    match ir["kind"]:
+        case "val":
+            return "val", decode_literal(ir["value"])
+        case "app":
+            return "app", ir["name"], tuple(decode_literal(a) for a in ir["args"])
+        case "not":
+            return "not", decode_ir(ir["inner"])
+        case "bin":
+            return "bin", ir["op"], decode_ir(ir["left"]), decode_ir(ir["right"])
+        case _:
+            raise ValueError(ir)
+
+
+def ordered(values):
+    return sorted(values, key=lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+
+
+def request(kind, **kwargs):
+    return {"op": "contata_refinement", "request": {"kind": kind, **kwargs}}
+
+
+def trace_row(n, args, result, parent=None):
+    return {"call": call(n, args), "result": {"kind": "scalar", "value": encode_literal(result)}, "parent": parent}
+
+
+def partial(n, args, parent=None):
+    return {"call": call(n, args), "result": {"kind": "callable"}, "parent": parent}
+
+
+def solve(spec, observed, symbolic, members, relational=()):
+    return request(
+        "solve",
+        spec=[fact(*f) for f in spec],
+        observed=[fact(*f) for f in observed],
+        symbolic=[edge(*e) for e in symbolic],
+        members=members,
+        relational=[encode_ir(ir) for ir in relational],
+        timeout_ms=10000,
+    )
+
+
+def source_case(src, members, *, core_choice=False):
+    root = Path(tempfile.mkdtemp(prefix="aeon-native-contata-"))
+    path = root / "Main.ae"
+    path.write_text(src)
+    result = request(
+        "source", cwd=str(root), package=str(REPO / "aeon"), path=str(path), members=members, timeout_ms=30000
+    )
+    if core_choice:
+        result["contata_core_choice"] = True
+    return result
+
+
+def corpus():
+    f, g, h = Name("f", 6), Name("g", 7), Name("h", 8)
+    f2 = Name("f", 9)
+    # Enter order and genuine parent/child relation; unrelated equal outputs
+    # cannot forge edges. Duplicate calls/edges keep the first Name identity.
+    yield request(
+        "accumulate",
+        traces=[
+            [trace_row(f, (2,), True), trace_row(g, (1,), True, 0), trace_row(f, (0,), True, 1)],
+            [trace_row(h, (8,), True), trace_row(g, (1,), True), trace_row(f2, (0,), True)],
+        ],
+    )
+    yield request(
+        "accumulate",
+        traces=[
+            [trace_row(f, (1,), False), trace_row(g, (0,), True, 0), trace_row(h, (0,), False)],
+            [trace_row(f, (1,), False), trace_row(f, (1,), False, 0), trace_row(f2, (1,), False, 0)],
+        ],
+    )
+    yield request(
+        "accumulate",
+        traces=[
+            [partial(f, (2,)), trace_row(g, (1,), 4, 0), trace_row(h, (3,), 4)],
+            [trace_row(f, (0,), 4), partial(g, (1,), 0), trace_row(h, (3,), 4, 1)],
+        ],
+    )
+    yield request(
+        "accumulate",
+        traces=[
+            [trace_row(f, (+0.0,), -0.0), trace_row(g, (-0.0,), 0.0, 0), trace_row(f, (-0.0,), 0.0, 0)],
+            [trace_row(f, (True,), 1), trace_row(g, (1,), True, 0), trace_row(f2, (True,), 1, 0)],
+            [trace_row(f, ("a'b",), "x"), trace_row(g, ("a\nb",), "x", 0)],
+        ],
+    )
+    yield request("accumulate", traces=[])
+    yield request("accumulate", traces=[[trace_row(f, (2**90,), None), trace_row(g, (2**90,), None, 0)]])
+    # Original source tests' grounded tail relation; observations at a pinned
+    # call are ignored, including conflicting values. Member IDs can differ
+    # for the same textual function name, as in the actual source UF map.
+    yield solve(
+        [(f, (0,), True), (f, (1,), False), (f, (2,), True)],
+        [(g, (0,), False), (g, (1,), False), (f2, (2,), False)],
+        [((f, (1,)), (g, (0,))), ((f, (2,)), (g, (1,)))],
+        ["f", "g"],
+    )
+    yield solve([(f, (2,), True)], [(g, (1,), True)], [((f, (2,)), (g, (1,)))], ["f", "g"])
+    yield solve([(f, (2,), True)], [(g, (1,), False)], [], ["f", "g"])
+    yield solve([(f, (2,), True)], [(g, (1,), False)], [((f, (2,)), (g, (1,)))], ["f"])
+    yield solve([(f, (0,), 1), (f, (0,), 2)], [(g, (0,), 3)], [], ["f", "g"])
+    yield solve([], [], [((f, (0,)), (g, (0,)))], ["f", "g"])
+    yield solve([(f, (0,), "a")], [(g, (1,), "b")], [((f, (0,)), (g, (1,)))], ["f", "g"])
+    # Distinct Val constants are intentionally not constrained distinct.
+    yield solve([(f, ("a",), "a")], [(g, ("b",), "b")], [], ["f", "g"])
+    # Ground relational IR: these outputs are forced, not arbitrary models.
+    for n in (0, 1, 2, -3, 10, 2**80):
+        for required, observed in (
+            (True, False),
+            (False, True),
+            (3, -3),
+            (2**80, -(2**80)),
+            (1.25, -2.5),
+            (-0.125, 3.75),
+        ):
+            yield solve(
+                [(f, (n,), required)],
+                [(g, (n,), observed), (f2, (n,), observed)],
+                [((f, (n,)), (g, (n,)))],
+                ["f", "g"],
+            )
+            # Equality can force an obligation through a relational app
+            # without a symbolic edge; nested Boolean IR handled separately.
+            yield solve(
+                [(f, (n,), required)],
+                [(g, (n,), observed)],
+                [],
+                ["f", "g"],
+                [("bin", "==", ("app", "f", (n,)), ("app", "g", (n,)))],
+            )
+    for n in range(5):
+        yield solve(
+            [(f, (n,), True)],
+            [(g, (n,), True)],
+            [],
+            ["f", "g"],
+            [("bin", "==", ("app", "f", (n,)), ("not", ("app", "g", (n,))))],
+        )
+        yield solve(
+            [(f, (n,), n + 1)],
+            [(g, (n,), n)],
+            [],
+            ["f", "g"],
+            [
+                (
+                    "bin",
+                    "&&",
+                    ("bin", ">=", ("app", "g", (n,)), ("app", "f", (n,))),
+                    ("bin", "<=", ("app", "g", (n,)), ("app", "f", (n,))),
+                )
+            ],
+        )
+        yield solve(
+            [(f, (n,), False)],
+            [(g, (n,), False)],
+            [],
+            ["f", "g"],
+            [("bin", "||", ("app", "f", (n,)), ("app", "g", (n,)))],
+        )
+    yield solve([(f, (0,), False)], [(g, (1,), True)], [], ["f", "g"], [("app", "undeclared", (0,))])
+    # Actual compiled filled-core trace/evaluation/refinement integration,
+    # including a failing anchored sibling and a consistent reference.
+    for odd in ("false", "if n = 0 then false else even (n - 1)"):
+        yield source_case(
+            f"""mutual
+  @example(even 0 = true)
+  @example(even 2 = true)
+  def even(n:{{x:Int|x>=0}}):Bool decreasing_by [n] := if n = 0 then true else odd (n - 1);
+  @example(odd 0 = false)
+  def odd(n:{{x:Int|x>=0}}):Bool decreasing_by [n] := {odd};
+end""",
+            ["even", "odd"],
+        )
+    # Separate calls with equal values never create cross-call tail edges.
+    yield source_case(
+        """mutual
+  @example(f 0 = 0)
+  @example(f 2 = 2)
+  def f(n:{x:Int|x>=0}):Int decreasing_by [n] := if n = 0 then 0 else g (n - 1);
+  @example(g 0 = 0)
+  def g(n:{x:Int|x>=0}):Int decreasing_by [n] := 0;
+end""",
+        ["f", "g"],
+    )
+    # Property probing sees the same anchored traces and failing unary Int
+    # IR, even if ordinary PBT sampling happens to use different inputs.
+    yield source_case(
+        """mutual
+  @example(even 0 = true)
+  def even(n:{x:Int|x>=0}):Bool decreasing_by [n] := if n = 0 then true else odd (n - 1);
+  @example(odd 0 = false)
+  def odd(n:{x:Int|x>=0}):Bool decreasing_by [n] := false;
+end
+@property(10)
+def comp(n:{x:Int|0<=x && x<6}):Bool:=even n = !(odd n);
+""",
+        ["even", "odd"],
+        core_choice=True,
+    )
+    yield source_case(
+        """mutual
+  @example(even 0 = true)
+  def even(n:{x:Int|x>=0}):Bool decreasing_by [n] := if n = 0 then true else odd (n - 1);
+  @example(odd 0 = false)
+  def odd(n:{x:Int|x>=0}):Bool decreasing_by [n] := if n = 0 then false else even (n - 1);
+end
+@property(10)
+def comp(n:{x:Int|0<=x && x<6}):Bool:=even n = !(odd n);
+""",
+        ["even", "odd"],
+    )
+
+
+def oracle(req):
+    r = req["request"]
+    if r["kind"] == "accumulate":
+        observed, symbolic, seen_obs, seen_sym = [], [], set(), set()
+        for t in r["traces"]:
+            trace = []
+            for entry in t:
+                n, args = decode_call(entry["call"])
+                v = entry["result"]
+                result = (lambda _x: None) if v["kind"] == "callable" else decode_literal(v["value"])
+                trace.append([n, args, result, -1 if entry["parent"] is None else entry["parent"]])
+            source._accumulate_trace(trace, observed, symbolic, seen_obs, seen_sym)
+        return {"observed": [fact(*f) for f in observed], "symbolic": [edge(*e) for e in symbolic]}
+    if r["kind"] == "solve":
+        result = source._smt_unsat_core_obligations(
+            [decode_fact(f) for f in r["spec"]],
+            [decode_fact(f) for f in r["observed"]],
+            [decode_edge(e) for e in r["symbolic"]],
+            set(r["members"]),
+            [decode_ir(ir) for ir in r["relational"]],
+        )
+        return {"obligations": ordered([fact(*f) for f in result])}
+    assert r["kind"] == "source"
+    d = AeonDriver(
+        AeonConfig(no_main=True, synthesizer="enumerative", synthesis_budget=10, synthesis_ui=SilentSynthesisUI())
+    )
+    assert not d.parse(aeon_code=Path(r["path"]).read_text(), filename=r["path"])
+    assert check_type(d.typing_ctx, d.core, Top())
+    names = {binding.var_name.name: binding.var_name for binding in iterate_top_level(d.core)}
+    members = [(names[k], names[k]) for k in r["members"]]
+    before = {n: list(d.metadata.get(n, {}).get("io_examples", [])) for n, _ in members}
+    captured = []
+    actual_solver = source._smt_unsat_core_obligations
+
+    def capture(spec, observed, symbolic, member_names, relational=None):
+        captured.append((spec[:], observed[:], symbolic[:], list(relational or [])))
+        return actual_solver(spec, observed, symbolic, member_names, relational=relational)
+
+    source._smt_unsat_core_obligations = capture
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            count = source._refine_obligations(d.core, members, d.evaluation_ctx, d.metadata)
+    finally:
+        source._smt_unsat_core_obligations = actual_solver
+    assert len(captured) == 1
+    spec, obs, sym, rel = captured[0]
+    added = [
+        fact(n, a, v, False)
+        for n, _ in members
+        for a, v in d.metadata.get(n, {}).get("io_examples", [])
+        if (a, v) not in before[n]
+    ]
+    assert len(added) == count
+    return {
+        "spec": [fact(*f, False) for f in spec],
+        "observed": ordered([fact(*f, False) for f in obs]),
+        "symbolic": ordered([edge(*e, False) for e in sym]),
+        "relational": [encode_ir(ir) for ir in rel],
+        "added": ordered(added),
+    }
+
+
+# Only the explicitly identified source case with unordered property calls
+# permits an alternative blame/core, and only after the actual source
+# solver reproduces the native proposed obligations from actual observations.
+CORE_CHOICES = {"cases": 0, "different": 0}
+
+
+def compare(req, native):
+    expected = oracle(req)
+    if not req.get("contata_core_choice"):
+        return native, expected
+    CORE_CHOICES["cases"] += 1
+    if native == expected:
+        return native, expected
+    if (
+        set(native) != set(expected)
+        or any(native[k] != expected[k] for k in expected if k != "added")
+        or len(native.get("added", [])) != len(expected["added"])
+        or not native.get("added")
+    ):
+        return native, expected
+
+    def c(call):
+        return Name(call["name"], 0), tuple(decode_literal(a) for a in call["args"])
+
+    def f(fact):
+        n, args = c(fact["call"])
+        return n, args, decode_literal(fact["result"])
+
+    # Do not replace source results with the native result. Re-invoke the
+    # actual source UNSAT-core/refinement solver with just the independently
+    # observed claims for the proposed blame calls, keeping spec, actual tail
+    # edges and relational IR unchanged. Thus an alternative requires the
+    # actual source solver to find a conflict and derive the exact value.
+    wanted = {json.dumps(item["call"], sort_keys=True) for item in native["added"]}
+    actual_blame_claims = [f(obs) for obs in expected["observed"] if json.dumps(obs["call"], sort_keys=True) in wanted]
+    if not actual_blame_claims:
+        return native, expected
+    checked = source._smt_unsat_core_obligations(
+        [f(v) for v in expected["spec"]],
+        actual_blame_claims,
+        [(c(e["parent"]), c(e["child"])) for e in expected["symbolic"]],
+        set(req["request"]["members"]),
+        [decode_ir(ir) for ir in expected["relational"]],
+    )
+    checked = ordered([fact(*v, False) for v in checked])
+    if checked == native["added"]:
+        CORE_CHOICES["different"] += 1
+        return native, {**expected, "added": checked}
+    return native, expected

@@ -6967,3 +6967,103 @@ synthesis and public LSP/CLI.
   backends and tactics, PBE/deterministic budgets, public API and LSP
   versioned apply-or-discard, and GPU. Python remains authoritative.
   No merge, release or cutover.
+
+## Checkpoint 93: real native scalar Contata trace-guided refinement
+
+- Port source trace accumulation and actual tracked UNSAT-core obligation
+  derivation, not a reconstruction from synthetic expected outputs.
+  Native evaluator trace records the real parent index, argument and result;
+  preserve ordered finite scalar repr-shaped dedup by source function text,
+  genuine parent-child equal-result edge semantics, and skip callable
+  partial results. Distinguish Python numeric equality from representation
+  identity (including signed zero). Invalid/incomplete traces and opaque
+  non-scalar runtime values are explicit native guards.
+- Build actual Z3 uninterpreted functions (Bool, unbounded Int,
+  shortest-decimal Float Real; original opaque Val String/Unit constants).
+  Source spec pins identical function/argument calls; track only unpinned
+  observations, plus ground spec, declared-function structure and supported
+  relational IR. A satisfiable or unknown query is not a proof of a group;
+  only actual labeled unsat-core observation claims drive refinement.
+  Independently solve the spec/structure/relations without observations,
+  decode concrete model values without completion, filter to source
+  members and changed outcomes, never invent opaque values. Unknown,
+  contradictory spec, missing observation blame, no decoded obligation
+  and resource/unsupported failures remain explicit. Source accepts
+  nonunique arbitrary solver choices; native checks actual model evidence
+  instead of treating arbitrary choice as forced truth.
+- Actual `refine_obligations` accepts a filled native linked core and
+  metadata, probes ordinary member IO example calls, evaluates unary Int
+  property counterexamples at source 0..=8, translates actual concrete
+  non-member expressions/member call arguments and symbolic supported
+  operators, then executes each distinct member call in a fresh native
+  traced evaluator. Only genuine trace facts/edges go to solver, and only
+  new deduplicated scalar member obligations are appended to actual
+  metadata. No runtime execution of a Python implementation. The full
+  public mutual relational group acceptance/fitness route is still
+  explicitly unsupported; this is the actual refinement phase, not a
+  complete public relational synthesis claim.
+- **107 new independent source comparisons** (6 accumulator, 96 actual
+  tracked SMT, 5 actual compiled filled mutual groups) plus five native
+  guard requests. The independent Python source spy records inputs to
+  the original source solver without replacing it. Direct observations
+  and source-rendered typed facts exact; the real property-guide case
+  allows alternative core choice only when the actual source solver,
+  given the real original spec/edges/relations and independently observed
+  proposed blame claims, independently rederives the exact same
+  obligation of equal count. First final dedicated run observed one
+  such validated distinct choice; post-formatter exact run observed
+  source's same choice. Both passed, zero comparison-contract mismatches.
+  Native PATH excludes Python; CI dedicated smoke and general differential
+  corpus extended. Guards directly exercise timeout, actual unknown
+  resource-limited solver, malformed trace, non-finite scalar and
+  incompatible argument sort. New Rust tests exercise the real solver,
+  pinning/member scope, trace parent and signed zero semantics, opaque
+  values and concrete relational IR.
+- Exact locked build all targets/features, strict Clippy, rustfmt,
+  generated tables and pre-commit all pass after fixture-only formatting.
+  **336 library + 1 CLI Rust tests** pass; **117 original focused Python
+  tests** pass across suites/retry. Initial original joint SyGuS
+  optimization test hit its wall-time budget on a busy machine; unchanged
+  isolated retry passed in 7.20s. Dedicated synthesis assessment 577/0,
+  1,018 random attempts, 86 first-valid and two budget results.
+  Native installed synthesis CLI 95 exact + eight guards, normal
+  CLI/check/runtime contract/artifact and LLVM source-comparing/native-only
+  sweeps retained. Exact executable and probe checksums recorded.
+- Hosted checkpoint 92 Docs passed, all 16 example shards and
+  synthesis-examples passed (Python 28/30 successes). Actual CI
+  full-suite 32 failed/7,550 passed/303 skipped/30 subtests:
+  30 cvc5 constructor API failures, one different specialized source
+  SyGuS wall-budget exhaustion, one sklearn removed classifier. Optional
+  RL MCTS same cvc5 API issue, 42 passed. The separate specialized
+  source test also exhausted its budget in two unchanged frozen
+  local retries (6.96s and 5.71s); no production Python/test/dependency
+  edits to resolve
+  any source failure. Prior Rust migration workflow still running at
+  23:50 UTC.
+- Final normal installed CLI 49 exact, error class, five native guards,
+  two cache checks; both LLVM source-comparing/native-only modes 65
+  exact results each plus contract/unsupported/resource/library guards;
+  check mode 43 file invocations (30 exact streams, 3 binder-only
+  normalized and 3 assertion-message comparisons); runtime contracts
+  10 exact successes, 15 blame, 14 disabled, one unsupported; artifact
+  test 46 native invocations including 14 independent source comparisons.
+  All pass with final executable unchanged. Independent exact native
+  LLVM NDArray smoke **588 actual checked-source machine comparisons,
+  zero mismatches**, LLVM 19.1.7.
+- Final full aggregate finished at **00:07 UTC 1 January 2027:
+  69,530 actual requests, zero comparison-contract mismatches**.
+  Existing two nonunique SMT sequences independently validated (17
+  native / 12 source values); the new Contata property case had one
+  different source core choice independently rederived by the original
+  source solver. Dedicated smoke and aggregate are separate runs of
+  the new cases, not extra aggregate requests. Final binary hashes
+  were verified before/after all comparisons.
+- Next: actual independent source-style joint acceptance for filled
+  mutual groups using whole-program checked core, all generated
+  examples and all property trials (not the existing open-target-only
+  property selection on a completed program). Then integrate member
+  fitness with original open-target relevance, actual mutual runtime,
+  accumulated per-member obligations between rounds, genuine joint
+  acceptance, and the Contata version-space fast path. Other backends,
+  tactics, deterministic budgets, public API/LSP and GPU remain.
+  Python remains authoritative; no merge/release/cutover.
