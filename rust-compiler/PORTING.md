@@ -7494,3 +7494,82 @@ synthesis and public LSP/CLI.
   standalone/group Contata dispatch remain staged, alongside List DSL,
   other backends, deterministic budgets/tactics, LSP and GPU. Python
   remains authoritative; draft stays open, never automatically merged.
+
+### Checkpoint 100 — actual native scalar CATA denotation and SMT selection
+
+- Port source `cata._denote`, `_build_ufs`, `_spec_assertions`
+  and the scalar branch of `synthesize_group` in
+  `contata_scalar_cata.rs`. Consume the actual lazy-round
+  version-space generator; no copied fixture solutions. Implement
+  exact concrete-guard short-circuiting, symbolic ITEs, strictly
+  smaller nonnegative concrete recursive arguments, scalar UF
+  signatures, Int/Bool arithmetic/coercion and equality (including
+  source Z3Py mixed-sort comparison orientation), structural
+  `isEmpty nil`, undefined destructors and typed sort errors.
+- Each candidate solver contains **every** member's ground
+  example facts and that candidate's own member denotations.
+  Skip source unsupported-shape errors; do not silently skip
+  sort/configuration errors, resource limits or unknown/timeout.
+  Acceptance callback only after SAT, emission only after callback
+  accepts, original member and candidate order. Reject unknown
+  example targets, invalid/duplicate/colliding member names and
+  List signatures explicitly. Bound examples, trials/assertions,
+  candidate depth, integer size and wall time.
+- The independent actual Python source denotation is compared on
+  **24 version-space streams, 18,333 candidate/input values**:
+  **6,584 exact SMT sort and expression pairs** (whitespace only
+  normalized), **11,465** source ValueError skip cases, **284**
+  Z3Py sort/type errors. Mixed signatures, negative, zero,
+  arbitrary-size and Bool inputs, recursive shapes, symbolic and
+  concrete guards. This is formula parity, not merely outcome counts.
+- **28 actual source `synthesize_group` comparisons**, 19 selected
+  groups, 36 SAT callback trials and 26 emitted bodies, matching
+  exactly including source sort error, no result cases, rejected
+  callback order and incomplete groups. Genuine mutually recursive
+  even/odd solution in both source member orders, predicate and
+  arithmetic examples, mixed signatures, large integers, no examples,
+  max size zero, conflicting sibling facts and a changed sibling pin
+  changing the SAT callback sequence. The per-member existential
+  solver is not proof of actual joint acceptance.
+- Dedicated Contata smoke **316 actual comparisons +17 explicit
+  native guards**, zero discrepancies, source `tests/contata_test.py`
+  **8 passed**. Locked all-target/all-feature build, strict Clippy,
+  fmt and table checks, precommit, **353 library +1 CLI required-LLVM
+  Rust tests** pass. Installed normal CLI **49 exact +1 error class
+  +5 guards +2 cache**, synthesis CLI **99 exact +4 rejected mapping
+  status contracts +9 guards**, both zero mismatches.
+- Hosted #99 Python: **28/30 successes**, full suite **32 known
+  dependency drift failures** (31 cvc5 construction API, one removed
+  sklearn PassiveAggressiveClassifier), 7,550 passed, 303 skipped,
+  30 subtests; optional RL MCTS same cvc5 error. Docs passed.
+  Hosted Rust reached the aggregate after all earlier smoke/CLI steps
+  passed, including the repaired normal CLI guard.
+- Next: actual core binding on in-scope parameter/member/operator
+  identities, polymorphic operator instantiation, checked exact
+  refinement-output example adaptation, real validation/archive and
+  native public single/mutual Contata dispatch. List denotation/pins,
+  remaining synthesis backends, deterministic budgets/tactics, LSP
+  and GPU remain staged. No Python production/default changes.
+- Full quiet **serial** aggregate completed 1 January 2027, 16:33
+  UTC: **69,787 actual requests, zero comparison-contract
+  mismatches**. Two alternative stream sequences (17 native / 12
+  source values) independently validated; one alternative Contata
+  solver core independently rederived. Two preceding parallel
+  aggregates each had one timing-sensitive, pre-existing native
+  max(x,y) abduction discrepancy (eager lazy-walk and isolated
+  abduced-branches respectively). Exact first request passed three
+  isolated reruns; reconstructed 64-request batches gave 1 and 0
+  mismatches. A temporary diagnostic-only binary observed actual
+  Unknown at 1.079s and no guards for the same eager refined goal,
+  while successful attempts completed in 0.6–0.8s. Both source and
+  native use the one-second subdeadline. This is evidence of timing
+  sensitivity, not a proof of the cause of every historical failure.
+  No production abduction changes, no deadline or comparator changes,
+  and no fixture/corpus removal. Serial execution changed only LLVM
+  worker concurrency from two to one; the original validated binary,
+  complete corpus, batch sizing and per-program limits were retained.
+  #99 hosted Rust CI also completed successfully. Exact validated
+  executable SHA256s: probe
+  `14268b0d99074ecd012585ddd575df8e027124b04f5e1d408c1bb4ea66a6fc62`;
+  CLI
+  `c888358ae94bcdece7c77ae7cd4cd72a304ea5f44a57a8844dda0619684fdc0b`.

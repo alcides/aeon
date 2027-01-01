@@ -4452,3 +4452,41 @@ by intercepting the generator invoked by actual `synthesize_group`
 before it searches, not by manufacturing candidate expectations.
 Compare entire ordered finite streams or bounded lazy prefixes,
 including syntax, size, recursive marker and observation vector.
+
+## Scalar CATA denotation and example-consistency selection
+
+`contata_scalar_cata` consumes the actual native version-space stream
+for unary Int/Bool members. It ports the source's scalar `_denote`
+semantics without a Python runtime: concrete literals and x, list
+scaffold `isEmpty nil`, undefined destructors, strictly decreasing
+concrete nonnegative recursive arguments, and concrete guard
+short-circuiting before symbolic Z3 ITE construction. Symbolic guards
+require both branch denotations. Z3Py's Int/Bool coercion is explicit:
+Int-sort contexts convert Bool by ITE, Bool-sort contexts cannot cast
+Int, Bool+Bool uses arithmetic ITEs, and unsupported Bool/Bool ordering
+or subtraction is a sort error. The source mixed Bool/Int comparison
+orientation is preserved. No List-valued denotation, list pins,
+identity-colliding member names or duplicate member declarations are
+accepted by this scalar fragment.
+
+The scalar group selector starts a fresh solver for each candidate,
+asserts **all** ground examples of every member, and then constrains
+that candidate on the current member's own inputs. It skips source
+ValueError-equivalent unsupported shapes but returns native sort,
+unknown, deadline and resource errors explicitly. Only a SAT candidate
+reaches the acceptance callback, in actual member/stream order; the
+emission callback happens only after acceptance. No example means no
+accepted candidate. Contradictory sibling facts prevent any candidate
+from being accepted. This existential per-member feasibility is not
+proof that the resulting definitions jointly satisfy their examples,
+termination or types. Native public Contata dispatch, binding on
+actual core names, mandatory example adaptation and final verification
+remain staged; Python remains the reference/default.
+
+Comparisons invoke the actual independent source CATA generator,
+`_denote` and `synthesize_group`, including exact Z3 sorts and printed
+SMT expressions (only whitespace normalized), ValueError and sort
+failure classes, chosen terms and the SAT/accepted callback sequences.
+The actual mutually recursive even/odd solution, both member orders,
+predicate and arithmetic examples, mixed signatures, large integers,
+contradictory sibling pins and rejected callbacks are included.

@@ -120,7 +120,7 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/literal_model_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native recursive source-unit and linker smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/compilation_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
-      - name: Native Contata version space, public owner search, round refinement and joint gate (Python absent from PATH)
+      - name: Native Contata denotation, scalar search, version space and joint gate (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/contata_refinement_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native core metadata and VC-display smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/core_display_smoke.py --probe rust-compiler/target/debug/aeon-port-probe

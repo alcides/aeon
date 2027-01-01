@@ -9,6 +9,7 @@ import subprocess
 
 from contata_refinement_differential import (
     CORE_CHOICES,
+    cata_search_case,
     compare,
     corpus,
     fact,
@@ -56,6 +57,16 @@ def verify(binary):
                 counts["space_nested_ifs"] += sum(row[0].count("(if ") > 1 for row in actual["bodies"])
                 counts["space_list_scaffold"] += sum("nil" in row[0] for row in actual["bodies"])
                 counts[f"space_{actual['end']}"] += 1
+            if kind == "cata_denote":
+                for _, values in actual["bodies"]:
+                    counts["cata_denotations"] += len(values)
+                    for v in values:
+                        counts[f"cata_{v['error']}" if isinstance(v, dict) else "cata_valid"] += 1
+            if kind == "cata_search":
+                counts["cata_selected_groups"] += actual.get("bodies") is not None
+                counts["cata_callback_trials"] += len(actual["candidates"])
+                counts["cata_emitted_bodies"] += len(actual["accepted"])
+                counts["cata_search_sort_error"] += actual.get("error") == "sort_error"
             if kind == "owner_rounds" and any(rows != actual["calls"][0][2] for rows in actual["refinement_rows"]):
                 counts["rounds_with_rows"] += 1
             if (
@@ -71,6 +82,26 @@ def verify(binary):
     assert counts["version_space"] == 83 and counts["space_candidates"] == 6556
     assert counts["space_recursive"] == 6111 and counts["space_nested_ifs"] == 2532
     assert counts["space_list_scaffold"] == 2247 and counts["space_exhausted"] == 81 and counts["space_prefix"] == 2
+    assert counts["cata_denote"] == 24 and counts["cata_search"] == 28
+    assert counts["cata_denotations"] == 18333
+    assert (
+        counts["cata_valid"] == 6584 and counts["cata_unsupported_shape"] == 11465 and counts["cata_sort_error"] == 284
+    )
+    assert counts["cata_selected_groups"] == 19 and counts["cata_callback_trials"] > counts["cata_emitted_bodies"]
+    assert counts["cata_search_sort_error"] == 1
+    scalar = [("f", "Int", "Int")]
+    cata_guards = [
+        (cata_search_case(scalar, [("f", 0, 0)], timeout=0), "timeout"),
+        (cata_search_case(scalar, [("f", 0, 0)], depth=5), "resource_limit"),
+        (cata_search_case([("f", "List", "Int")], []), "unsupported_signature"),
+        (cata_search_case([("head", "Int", "Int")], []), "invalid_members"),
+        (cata_search_case(scalar + scalar, []), "invalid_members"),
+        (cata_search_case(scalar, [("g", 0, 0)]), "invalid_examples"),
+    ]
+    for actual, (_, reason) in zip(run(binary, [r for r, _ in cata_guards]), cata_guards, strict=True):
+        assert actual["error"] == reason, actual
+        assert not actual.get("accepted") and not actual.get("candidates") and not actual.get("bodies"), actual
+        counts["native_guard"] += 1
     guard_cases = [
         (space_case([("f", "List", "Int")], "Int", []), "unsupported_signature"),
         (space_case([], "Int", []), "invalid_members"),

@@ -1054,6 +1054,7 @@ def comp(n:{x:Int|0<=x && x<6}):Bool:=even n = !(odd n);
         case["request"]["public"] = True
         yield case
     yield from version_space_corpus()
+    yield from cata_scalar_corpus()
 
 
 def space_case(
@@ -1178,8 +1179,138 @@ def oracle_version_space(r):
     return {"bodies": bodies, "end": "prefix" if len(bodies) == r["limit"] else "exhausted"}
 
 
+def cata_search_case(members, examples, *, depth=2, merge=True, reject=0, timeout=30000):
+    return request(
+        "cata_search",
+        members=[dict(name=n, arg_type=a, ret_type=r) for n, a, r in members],
+        examples=[[m, encode_literal(a), encode_literal(v)] for m, a, v in examples],
+        max_size=depth,
+        merge_observations=merge,
+        reject_first=reject,
+        timeout_ms=timeout,
+    )
+
+
+def cata_scalar_corpus():
+    scalar = [
+        [("f", "Int", "Int")],
+        [("p", "Int", "Bool")],
+        [("even", "Int", "Bool"), ("odd", "Int", "Bool")],
+        [("f", "Bool", "Bool")],
+        [("f", "Int", "Int"), ("g", "Bool", "Bool")],
+        [("g", "Bool", "Int"), ("f", "Int", "Bool")],
+    ]
+    for members in scalar:
+        for goal in ("Int", "Bool"):
+            for merge in (True, False):
+                r = space_case(
+                    members,
+                    goal,
+                    [-1, 0, 1, 3, 2**90, True, False],
+                    depth=2,
+                    bank=5,
+                    conditions=3,
+                    recursive=4,
+                    keep=4,
+                    merge=merge,
+                    limit=256,
+                )
+                r["request"]["kind"] = "cata_denote"
+                del r["request"]["closure"]
+                yield r
+
+    for merge in (True, False):
+        yield cata_search_case(scalar[0], [("f", 0, 1), ("f", 1, 2), ("f", 5, 6)], merge=merge)
+        yield cata_search_case(scalar[0], [("f", 2**100, 2**100)], merge=merge)
+        yield cata_search_case(scalar[1], [("p", i, i == 0) for i in range(4)], merge=merge)
+        yield cata_search_case(scalar[3], [("f", False, False), ("f", True, True)], merge=merge)
+        yield cata_search_case(scalar[0], [("f", True, 1), ("f", False, 0)], merge=merge)
+        yield cata_search_case(scalar[0], [("f", -1, -1), ("f", 0, 0)], merge=merge)
+    even_odd = [(name, i, (i % 2 == 0) == (name == "even")) for i in range(5) for name in ("even", "odd")]
+    yield cata_search_case(scalar[2], even_odd, depth=3)
+    yield cata_search_case(list(reversed(scalar[2])), even_odd, depth=3)
+    # A member's candidate can be constrained by facts of its sibling, and
+    # a conflicting sibling spec rules out candidates even for the first.
+    mixed = [("a", "Int", "Int"), ("b", "Int", "Int")]
+    yield cata_search_case(mixed, [("a", 1, 3), ("b", 0, 3)], depth=1, reject=1)
+    yield cata_search_case(mixed, [("a", 1, 3), ("b", 0, 0)], depth=1, reject=1)
+    yield cata_search_case(mixed, [("a", 0, 0), ("b", 0, 0), ("b", 0, 1)], depth=1)
+    yield cata_search_case(mixed, [("a", 0, 0)], depth=1)
+    yield cata_search_case(scalar[0], [], depth=1)
+    yield cata_search_case(scalar[0], [("f", 0, 0), ("f", 0, 1)], depth=1)
+    yield cata_search_case(scalar[0], [("f", 0, 4)], depth=0)
+    yield cata_search_case(scalar[0], [("f", 0, 0)], depth=0, reject=1)
+    yield cata_search_case(scalar[0], [("f", 0, 0)], depth=0, reject=2)
+    yield cata_search_case(scalar[1], [("p", 0, True)], depth=1, reject=2)
+    yield cata_search_case(mixed, [("a", 0, 0), ("b", 0, 0)], depth=0, reject=1)
+    yield cata_search_case(scalar[4], [("f", 2, 4), ("g", False, False)], depth=1)
+    yield cata_search_case([("f", "Bool", "Int")], [("f", True, 3), ("f", False, 4)], depth=1)
+    yield cata_search_case(scalar[3], [("f", 0, True)], depth=0)
+
+
+def oracle_cata_denote(r):
+    from aeon.synthesis.modules.contata import cata
+    from itertools import islice
+    import z3
+
+    members = [cata.MemberSig(**m) for m in r["members"]]
+    inputs = [decode_literal(v) for v in r["inputs"]]
+    ufs = cata._build_ufs(members)
+    rows = []
+    for body in islice(cata._enumerate_bodies(members, r["goal"], inputs=inputs, **r["options"]), r["limit"]):
+        values = []
+        for v in inputs:
+            try:
+                d = cata._denote(body, v, ufs)
+                values.append([str(d.sort()), " ".join(d.sexpr().split())])
+            except ValueError:
+                values.append({"error": "unsupported_shape"})
+            except (TypeError, z3.Z3Exception):
+                values.append({"error": "sort_error"})
+        rows.append([str(body), values])
+    return {"bodies": rows, "end": "prefix" if len(rows) == r["limit"] else "exhausted"}
+
+
+def oracle_cata_search(r):
+    from aeon.synthesis.modules.contata import cata
+    import z3
+
+    members = [cata.MemberSig(**m) for m in r["members"]]
+    examples = [cata.Example(n, decode_literal(a), decode_literal(v)) for n, a, v in r["examples"]]
+    candidates, accepted, counts = [], [], {}
+
+    def accept(n, b):
+        candidates.append([n, str(b)])
+        counts[n] = counts.get(n, 0) + 1
+        return counts[n] > r["reject_first"]
+
+    def on_candidate(n, b):
+        accepted.append([n, str(b)])
+
+    try:
+        res = cata.synthesize_group(
+            members,
+            examples,
+            max_size=r["max_size"],
+            accept_candidate=accept,
+            on_candidate=on_candidate,
+            merge_observations=r["merge_observations"],
+        )
+    except (TypeError, z3.Z3Exception):
+        return {"error": "sort_error", "candidates": candidates, "accepted": accepted}
+    return {
+        "bodies": None if res is None else [[n, str(b)] for n, b in res.bodies.items()],
+        "candidates": candidates,
+        "accepted": accepted,
+    }
+
+
 def oracle(req):
     r = req["request"]
+    if r["kind"] == "cata_denote":
+        return oracle_cata_denote(r)
+    if r["kind"] == "cata_search":
+        return oracle_cata_search(r)
     if r["kind"] == "version_space":
         return oracle_version_space(r)
     if r["kind"] == "owner_search":

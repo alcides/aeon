@@ -25,6 +25,22 @@ pub enum Request {
         limit: usize,
         timeout_ms: u32,
     },
+    CataDenote {
+        members: Vec<aeon_compiler::contata_version_space::MemberSig>,
+        goal: aeon_compiler::contata_version_space::DslType,
+        inputs: Vec<Literal>,
+        options: aeon_compiler::contata_version_space::SpaceOptions,
+        limit: usize,
+        timeout_ms: u32,
+    },
+    CataSearch {
+        members: Vec<aeon_compiler::contata_version_space::MemberSig>,
+        examples: Vec<(String, Literal, Literal)>,
+        max_size: usize,
+        merge_observations: bool,
+        reject_first: usize,
+        timeout_ms: u32,
+    },
     Solve {
         spec: Vec<Fact>,
         observed: Vec<Fact>,
@@ -184,6 +200,14 @@ fn normalize(report: RefinementReport) -> Value {
         "added":sorted(report.added.iter().map(|f|fact(f,false)).collect()),
     })
 }
+fn scalar_input(v: Literal) -> Option<aeon_compiler::contata_version_space::ScalarInput> {
+    use aeon_compiler::contata_version_space::ScalarInput;
+    match v {
+        Literal::Int(n) => Some(ScalarInput::Int(n.0)),
+        Literal::Bool(b) => Some(ScalarInput::Bool(b)),
+        _ => None,
+    }
+}
 pub fn run(req: Request) -> Value {
     match req {
         Request::VersionSpace {
@@ -252,6 +276,113 @@ pub fn run(req: Request) -> Value {
                 }
             }
             json!({"bodies":bodies,"end":"prefix"})
+        }
+        Request::CataDenote {
+            members,
+            goal,
+            inputs,
+            options,
+            limit,
+            timeout_ms,
+        } => {
+            use aeon_compiler::{
+                contata_scalar_cata::Denoter, contata_version_space::VersionSpace,
+            };
+            use z3::ast::Ast;
+            if limit > 8192 || inputs.len() > 32 {
+                return json!({"error":"resource_limit"});
+            }
+            let Some(inputs) = inputs
+                .into_iter()
+                .map(scalar_input)
+                .collect::<Option<Vec<_>>>()
+            else {
+                return json!({"error":"unsupported_signature"});
+            };
+            let denoter = match Denoter::new(&members) {
+                Ok(d) => d,
+                Err(e) => return json!({"error":e}),
+            };
+            let mut space = match VersionSpace::new(
+                members,
+                goal,
+                inputs.clone(),
+                options,
+                std::time::Duration::from_millis(timeout_ms.into()),
+            ) {
+                Ok(s) => s,
+                Err(e) => return json!({"error":e}),
+            };
+            let mut bodies = vec![];
+            for _ in 0..limit {
+                match space.next_body() {
+                    Ok(Some(body)) => {
+                        let values = inputs
+                            .iter()
+                            .map(|input| match denoter.denote(&body, input) {
+                                Ok(d) => json!([
+                                    d.get_sort().to_string(),
+                                    d.to_string()
+                                        .split_whitespace()
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                ]),
+                                Err(e) => json!({"error":e}),
+                            })
+                            .collect::<Vec<_>>();
+                        bodies.push(json!([body.syntax(), values]));
+                    }
+                    Ok(None) => return json!({"bodies":bodies,"end":"exhausted"}),
+                    Err(e) => return json!({"bodies":bodies,"error":e}),
+                }
+            }
+            json!({"bodies":bodies,"end":"prefix"})
+        }
+        Request::CataSearch {
+            members,
+            examples,
+            max_size,
+            merge_observations,
+            reject_first,
+            timeout_ms,
+        } => {
+            use aeon_compiler::contata_scalar_cata::{Example, synthesize_group};
+            let Some(examples) = examples
+                .into_iter()
+                .map(|(member, arg, out)| {
+                    Some(Example {
+                        member,
+                        arg: scalar_input(arg)?,
+                        out: scalar_input(out)?,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+            else {
+                return json!({"error":"unsupported_signature"});
+            };
+            let mut accepted = vec![];
+            let mut candidates = vec![];
+            let mut seen: HashMap<String, usize> = HashMap::new();
+            let result = synthesize_group(
+                &members,
+                &examples,
+                max_size,
+                merge_observations,
+                std::time::Duration::from_millis(timeout_ms.into()),
+                |n, b| {
+                    let count = seen.entry(n.into()).or_default();
+                    *count += 1;
+                    candidates.push(json!([n, b.syntax()]));
+                    *count > reject_first
+                },
+                |n, b| accepted.push(json!([n, b.syntax()])),
+            );
+            match result {
+                Ok(result) => {
+                    json!({"bodies":result.map(|r|r.bodies.iter().map(|(n,b)|json!([n,b.syntax()])).collect::<Vec<_>>()),"candidates":candidates,"accepted":accepted})
+                }
+                Err(e) => json!({"error":e,"candidates":candidates,"accepted":accepted}),
+            }
         }
         Request::Accumulate { traces } => {
             let mut a = TraceAccumulator::default();

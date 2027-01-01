@@ -37,6 +37,7 @@ pub mod name_resolution;
 pub mod compilation;
 pub mod compilation_artifact;
 pub mod contata_refinement;
+pub mod contata_scalar_cata;
 pub mod contata_version_space;
 pub mod joint_acceptance;
 pub mod module_interface;
