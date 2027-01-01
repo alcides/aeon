@@ -7067,3 +7067,84 @@ synthesis and public LSP/CLI.
   acceptance, and the Contata version-space fast path. Other backends,
   tactics, deterministic budgets, public API/LSP and GPU remain.
   Python remains authoritative; no merge/release/cutover.
+
+## Checkpoint 94: actual Contata joint whole-program acceptance
+
+- Port native `joint_acceptance::check`, the source _joint_accepts
+  boundary after applying actual proposed fills. Require conclusive
+  whole-program verification against Top; preserve explicit native SMT,
+  unsupported and resource outcomes. The existing objective-free
+  three-round mutual schedule now calls the same executable gate.
+- For every metadata example, resolve the helper's textual name to the
+  actual last top-level Rec identity. Preserve Rec/Let/Annotation spine,
+  use fresh complete Evaluator for each helper and exact Boolean True;
+  check all examples before deciding whether to start properties.
+  Missing helper, False, non-Bool and ordinary runtime faults are not
+  successful examples. No stub or stale prefix is accepted as evidence.
+- Factor property preparation into OpenTargets (previous behavior) and
+  All (actual source run_properties, including unrelated properties
+  and completed programs with no holes). Use real input samplers
+  (random search, seed 0, dependent specialized types, case reuse and
+  native ADT/runtime input validation), source top-level Rec order and
+  textual metadata rule; explicitly record source malformed property
+  skips. Fresh full evaluator per trial preserves actual simultaneous
+  closures. Stop each failing property's trial stream at first failure
+  but still check subsequent properties. Shrinking is report-only,
+  not claimed here. Unknown/unsupported/timeouts/shape or input bounds
+  cannot count as satisfied properties.
+- Native differential probe compiles actual source, applies actual
+  proposed scalar fills by exact bound identity, independently verifies
+  and executes all specs. Reference calls original _joint_accepts and
+  wrappers around real run_examples/run_properties capture actual
+  ordered outcomes/trial counts/skips. **18 new source comparisons**
+  (accepted/rejected recursive group, actual scalar fills including
+  refinement/type rejection, multiple example and property outcomes,
+  failure gating, unrelated properties, Bool trial prefix, dependent
+  and nullary, actual ADT corpus and explicit malformed skip).
+  Dedicated native-PATH-absent smoke **125 comparisons** (6 accumulator,
+  96 real solver, 5 compiled refinement, 18 joint-gate) plus **7 native
+  guards**, zero mismatches; rerun after fixture formatting, same
+  result. One different legitimate core choice independently rederived
+  by actual source solver. Four new native unit tests cover actual
+  example helper ID/missing binding, example failure before input
+  generation, resource/deadline guards and exact-Bool annotation spine.
+- Exact locked all-target/all-feature build, **340 library +1 CLI
+  required-LLVM Rust tests**, strict Clippy/fmt/table/precommit all pass.
+  All **117 original focused Python cases passed** in 83.46s without
+  retries using frozen Python 3.12. Dedicated native synthesis
+  assessment 577/0, 1,018 random attempts, 86 first-valid/2 budget.
+- Hosted checkpoint 92 Rust and Docs successful. Checkpoint 93 Docs
+  successful, Python 28/30 successes including all 16 example shards
+  and synthesis-examples; actual full-suite logs 32 failed/7,551
+  passed/302 skipped/30 subtests (31 cvc5 API construction failures,
+  one removed sklearn classifier). Optional RL MCTS same cvc5 issue,
+  42 passes. No source production/test/dependency edits to hide drift.
+- Independent LLVM NDArray smoke **588 actual source machine
+  comparisons / zero mismatches**, LLVM 19.1.7. Installed synthesis
+  CLI **95 exact +8 guards**, normal 49 exact +error class, five native
+  guards, two caches; check 43 invocations (30 exact streams, 3
+  binder-only normalized, 3 assertion-message comparisons); runtime
+  contracts 10 exact, 15 blame, 14 disabled, one unsupported; actual
+  artifact 46 invocations incl14 independent source comparisons; LLVM
+  source-comparing 65 exact results plus contract/resource/library
+  guards. All pass on the same final executable.
+  Both installed LLVM modes 65 exact results each, plus guards, passed.
+- Final aggregate completed at **01:00 UTC 1 January 2027: 69,548
+  actual differential requests, zero comparison-contract mismatches**.
+  Two existing nonunique SMT sequences independently validated (17
+  native / 12 source values); the Contata property case used the same
+  source core choice in this aggregate (dedicated smoke independently
+  checked a different choice). No double-counting the dedicated smokes.
+  Exact final probe SHA256
+  `e4ca84598f770c87dbaed643eb1c0df211011cd4049553cf7457b78c07f44020`;
+  installed CLI SHA256
+  `17369f085a4e93e8fa89d6f00c71d1663f99c281a6e7803b0dcc32621db1cc60`,
+  independently rechecked after all final sweeps.
+- Next: actual per-member property relevance using original open-target
+  set even when siblings are temporarily filled, native mutual runtime
+  fitness/dependency caches matching source prefix and requirement
+  behavior, owner-specific goal selection and accumulated round-wise
+  obligations. The public relational group path stays explicitly guarded
+  until these are integrated with the new joint gate; later Contata
+  version-space fast path, additional backends, tactics/deterministic
+  budgets, public API and LSP, GPU. Python remains authoritative.

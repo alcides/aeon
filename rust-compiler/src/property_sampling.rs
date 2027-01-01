@@ -992,6 +992,61 @@ pub fn prepare_with_backends(
     timeout_ms: u32,
     backends: &[InputBackend],
 ) -> PropertyPlan {
+    prepare_selected(
+        ctx,
+        program,
+        metadata,
+        registry,
+        fresh,
+        timeout_ms,
+        backends,
+        PropertyScope::OpenTargets,
+    )
+}
+
+// Source run_properties checks every declared property, even when the
+// completed program has no open targets. Source explicitly reports malformed
+// (polymorphic or non-Bool) properties as skipped, not as tested successes.
+enum PropertyScope<'a> {
+    OpenTargets,
+    All { skipped: &'a mut Vec<Name> },
+}
+
+pub(crate) fn prepare_all(
+    ctx: &TypingContext,
+    program: &Term,
+    metadata: &Metadata,
+    registry: &ConstructorRegistry,
+    fresh: &FreshCounter,
+    timeout_ms: u32,
+) -> (PropertyPlan, Vec<Name>) {
+    let mut skipped = vec![];
+    let plan = prepare_selected(
+        ctx,
+        program,
+        metadata,
+        registry,
+        fresh,
+        timeout_ms,
+        &[InputBackend::RandomSearch],
+        PropertyScope::All {
+            skipped: &mut skipped,
+        },
+    );
+    (plan, skipped)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_selected(
+    ctx: &TypingContext,
+    program: &Term,
+    metadata: &Metadata,
+    registry: &ConstructorRegistry,
+    fresh: &FreshCounter,
+    timeout_ms: u32,
+    backends: &[InputBackend],
+    mut scope: PropertyScope<'_>,
+) -> PropertyPlan {
     if backends.is_empty() {
         return PropertyPlan::from_error(unsupported("PBT input backend list is empty"));
     }
@@ -1007,9 +1062,10 @@ pub fn prepare_with_backends(
         let mut by_name = HashMap::new();
         for d in &defs {
             check_time(deadline)?;
-            if !get_holes(d.value)
-                .map_err(|_| PreparationError::ResourceLimit)?
-                .is_empty()
+            if matches!(scope, PropertyScope::OpenTargets)
+                && !get_holes(d.value)
+                    .map_err(|_| PreparationError::ResourceLimit)?
+                    .is_empty()
             {
                 targets.insert(d.name.clone());
             }
@@ -1029,13 +1085,19 @@ pub fn prepare_with_backends(
             if !seen.insert(d.name.pretty()) {
                 continue;
             }
-            if dependency_closure(d.name, &by_name)?.is_disjoint(&targets) {
+            if matches!(scope, PropertyScope::OpenTargets)
+                && dependency_closure(d.name, &by_name)?.is_disjoint(&targets)
+            {
                 continue;
             }
             if matches!(
                 &*d.ty.node,
                 TypeNode::Polymorphism { .. } | TypeNode::RefinementPolymorphism { .. }
             ) {
+                if let PropertyScope::All { skipped } = &mut scope {
+                    skipped.push(d.name.clone());
+                    continue;
+                }
                 return Err(unsupported(format!(
                     "Cannot check property {}: polymorphic properties are not yet supported",
                     d.name
@@ -1057,6 +1119,10 @@ pub fn prepare_with_backends(
                 ty = result;
             }
             if !ty.source_eq(&Type::builtin("Bool")) {
+                if let PropertyScope::All { skipped } = &mut scope {
+                    skipped.push(d.name.clone());
+                    continue;
+                }
                 return Err(unsupported(format!(
                     "Cannot check property {}: return type must be Bool",
                     d.name

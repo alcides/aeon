@@ -1,5 +1,5 @@
 use aeon_compiler::{
-    ast::TermNode,
+    ast::{Literal, Term, TermNode, Type, default_location},
     compilation::{CompilationSession, CompileOptions},
     contata_refinement::{
         self, Call, Edge, Fact, RefinementReport, RelIr, ScalarTraceEntry, TraceAccumulator,
@@ -8,7 +8,7 @@ use aeon_compiler::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -25,6 +25,15 @@ pub enum Request {
         timeout_ms: u32,
         #[serde(default)]
         rlimit: Option<u32>,
+        #[serde(default)]
+        detail: bool,
+    },
+    JointAcceptance {
+        cwd: PathBuf,
+        package: PathBuf,
+        path: PathBuf,
+        fills: Vec<(String, Literal)>,
+        timeout_ms: u32,
         #[serde(default)]
         detail: bool,
     },
@@ -95,6 +104,101 @@ pub fn run(req: Request) -> Value {
                     json!({"obligations":sorted(r.obligations.iter().map(|f|fact(f,true)).collect())})
                 }
                 Err(e) => json!({"error":e}),
+            }
+        }
+        Request::JointAcceptance {
+            cwd,
+            package,
+            path,
+            fills,
+            timeout_ms,
+            detail,
+        } => {
+            let mut s = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = s.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(true),
+                    ..Default::default()
+                },
+            );
+            if !outcome.accepted() {
+                return json!({"compile_errors":format!("{:?}",outcome.errors)});
+            }
+            let unit = outcome.unit.unwrap();
+            let Ok(linked) = s.link_unit(&unit) else {
+                return json!({"link_error":true});
+            };
+            let Ok(mut core) =
+                aeon_compiler::synthesis_problem::without_main_placeholder(&linked.core)
+            else {
+                return json!({"missing_core":true});
+            };
+            let Ok(targets) = aeon_compiler::synthesis_problem::raw_hole_targets(&linked.core)
+            else {
+                return json!({"missing_targets":true});
+            };
+            for (hole, value) in fills {
+                let mut matching = targets
+                    .iter()
+                    .flat_map(|(_, holes)| holes)
+                    .filter(|n| n.pretty() == hole);
+                let Some(name) = matching.next() else {
+                    return json!({"missing_hole":hole});
+                };
+                if matching.any(|other| other != name) {
+                    return json!({"ambiguous_hole":hole});
+                }
+                let ty = Type::builtin(match &value {
+                    Literal::Bool(_) => "Bool",
+                    Literal::Int(_) => "Int",
+                    Literal::Float(_) => "Float",
+                    Literal::String(_) => "String",
+                    Literal::Unit => "Unit",
+                });
+                let candidate = Term::new(
+                    TermNode::Literal {
+                        literal: value.into(),
+                        ty,
+                    },
+                    default_location(),
+                );
+                let Ok(filled) = aeon_compiler::search_worklist::substitute_holes_map(
+                    &core,
+                    &HashMap::from([(name.clone(), candidate)]),
+                ) else {
+                    return json!({"fill_error":true});
+                };
+                core = filled;
+            }
+            let report = aeon_compiler::joint_acceptance::check(
+                &linked.context,
+                &core,
+                &linked.metadata,
+                &unit.registry,
+                &mut s.display_counter(),
+                aeon_compiler::verification_driver::CheckOptions {
+                    timeout_ms,
+                    source_path: None,
+                    strict_decidable: false,
+                },
+            );
+            if detail || !report.conclusive() {
+                json!(report)
+            } else {
+                use aeon_compiler::joint_acceptance::CheckTrial;
+                json!({
+                    "accepted": report.accepted(),
+                    "examples": report.examples.iter().map(|e|json!([e.owner.pretty(),e.index,e.outcome==CheckTrial::Passed])).collect::<Vec<_>>(),
+                    "properties": report.properties.iter().map(|p|json!([p.name.pretty(),p.trials.len(),p.trials.iter().all(|t|*t==CheckTrial::Passed)])).collect::<Vec<_>>(),
+                    "skipped": report.skipped_properties.iter().map(|n|n.pretty()).collect::<Vec<_>>(),
+                })
             }
         }
         Request::Source {

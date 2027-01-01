@@ -127,6 +127,139 @@ def source_case(src, members, *, core_choice=False):
     return result
 
 
+def joint_case(src, fills=()):
+    root = Path(tempfile.mkdtemp(prefix="aeon-native-joint-acceptance-"))
+    path = root / "Main.ae"
+    path.write_text(src)
+    return request(
+        "joint_acceptance",
+        cwd=str(root),
+        package=str(REPO / "aeon"),
+        path=str(path),
+        fills=[(name, encode_literal(value)) for name, value in fills],
+        timeout_ms=30000,
+    )
+
+
+def joint_corpus():
+    from runpy import run_path
+
+    even_odd = run_path(str(REPO / "tests" / "mutual_synthesis_test.py"))["_EVEN_ODD"]
+
+    for odd in ("false", "true"):
+        yield joint_case(even_odd.format(odd_base=odd))
+    # Source accepts only the actual filled values, not the original holes or
+    # a sibling stub: vary both candidate bodies, including type rejection.
+    for f, g in [(0, 0), (1, 1), (0, 1), (1, 0), (-1, 0), (True, 1)]:
+        yield joint_case(
+            """mutual
+  def f(n:{x:Int|x>=0}):{r:Int|r>=0} decreasing_by [n] := ?hf;
+  def g(n:{x:Int|x>=0}):{r:Int|r>=0} decreasing_by [n] := ?hg;
+end
+@property(6)
+def agrees(n:{x:Int|0<=x && x<6}):Bool:=f n = g n;
+""",
+            [("hf", f), ("hg", g)],
+        )
+    for example, property_ in [(True, True), (False, True), (True, False), (False, False)]:
+        yield joint_case(
+            f"""mutual
+  @example(f 0 = 0)
+  @example(f 2 = {0 if example else 1})
+  def f(n:{{x:Int|x>=0}}):Int decreasing_by [n] := 0;
+  @example(g 1 = 0)
+  def g(n:{{x:Int|x>=0}}):Int decreasing_by [n] := 0;
+end
+@property(4)
+def agreement(n:{{x:Int|0<=x && x<6}}):Bool:=f n = g n;
+@property(3)
+def unrelated(n:Bool):Bool:={str(property_).lower()};
+@property(2)
+def after(n:Bool):Bool:=true;
+"""
+        )
+    # All checks are executed even without a group-reference or any open
+    # targets. Cases also exercise exact Bool and dependent input generation.
+    for result in ("true", "false"):
+        yield joint_case(
+            f"""@property(3)
+def ordinary(n:Bool):Bool:={result};
+@property(5)
+def dep(x:{{v:Int | 0 <= v && v <= 3}})(y:{{v:Int | v = x}}):Bool:=x = y;
+@property(1)
+def nullary:Bool:=true;
+"""
+        )
+    # Fixed scalar seed and repeated corpus: one of these predicates fails
+    # only after a successful trial, not at an invented first failure.
+    yield joint_case("""@property(12)
+def bool_first(b:Bool):Bool:=b;
+@property(12)
+def bool_second(b:Bool):Bool:=!b;
+""")
+    # Real checked ADT inputs of an executable completed source context.
+    yield joint_case("""inductive Choice | a : Choice | b : Choice
+def known:Choice:=Choice.a;
+@property(4)
+def choice(x:Choice):Bool:=true;
+""")
+    yield joint_case("""def ordinary(n:Int):Int:=n;""")
+    # Explicit malformed properties are skipped by the source runner, but
+    # their later runnable sibling must still be checked.
+    yield joint_case("""@property(3)
+def wrong(n:Int):Int:=n;
+@property(2)
+def good(n:Bool):Bool:=true;
+""")
+
+
+def oracle_joint(r):
+    from aeon.core.terms import Literal
+    from aeon.core.types import t_int, t_bool, t_float, t_string
+    from aeon.synthesis.identification import incomplete_functions_and_holes
+    from aeon.synthesis.pbt import runner
+
+    d = AeonDriver(
+        AeonConfig(no_main=True, synthesizer="enumerative", synthesis_budget=10, synthesis_ui=SilentSynthesisUI())
+    )
+    assert not d.parse(aeon_code=Path(r["path"]).read_text(), filename=r["path"])
+    names = {h.name: h for _, holes in incomplete_functions_and_holes(d.typing_ctx, d.core) for h in holes}
+    types = {int: t_int, bool: t_bool, float: t_float, str: t_string}
+    fills = {}
+    for hole, raw in r["fills"]:
+        value = decode_literal(raw)
+        fills[names[hole]] = Literal(value, types[type(value)])
+    examples, properties, skipped = [], [], []
+    original_examples, original_properties = runner.run_examples, runner.run_properties
+
+    def observe_examples(*args, **kwargs):
+        results = original_examples(*args, **kwargs)
+        for result in results:
+            owner, remainder = result.name.split(" example #", 1)
+            index = int(remainder.split(":", 1)[0])
+            examples.append([owner, index, result.passed])
+        return results
+
+    def observe_properties(*args, **kwargs):
+        results = original_properties(*args, **kwargs)
+        for result in results:
+            if result.passed and result.error is not None:
+                skipped.append(result.name.name)
+            else:
+                properties.append([result.name.name, result.trials, result.passed])
+        return results
+
+    runner.run_examples, runner.run_properties = observe_examples, observe_properties
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            accepted = source._joint_accepts(
+                d.typing_ctx, d.evaluation_ctx, d.core, fills, d.metadata, d.constructor_names
+            )
+    finally:
+        runner.run_examples, runner.run_properties = original_examples, original_properties
+    return {"accepted": accepted, "examples": examples, "properties": properties, "skipped": skipped}
+
+
 def corpus():
     f, g, h = Name("f", 6), Name("g", 7), Name("h", 8)
     f2 = Name("f", 9)
@@ -287,9 +420,13 @@ def comp(n:{x:Int|0<=x && x<6}):Bool:=even n = !(odd n);
         ["even", "odd"],
     )
 
+    yield from joint_corpus()
+
 
 def oracle(req):
     r = req["request"]
+    if r["kind"] == "joint_acceptance":
+        return oracle_joint(r)
     if r["kind"] == "accumulate":
         observed, symbolic, seen_obs, seen_sym = [], [], set(), set()
         for t in r["traces"]:

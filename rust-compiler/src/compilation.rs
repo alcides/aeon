@@ -1221,7 +1221,6 @@ impl CompilationSession {
     > {
         use crate::{
             search_walk::{LazyWalker, WalkError},
-            synthesis_assessment::verification_observation,
             synthesis_public::SynthesisFailure,
         };
         if !unit.is_main || !unit.deferred.is_empty() || ordered.is_empty() {
@@ -1356,25 +1355,25 @@ impl CompilationSession {
                         )
                         .map_err(WalkError::from)?;
                     }
-                    let checked = CheckedCore::check(
+                    let checked = crate::joint_acceptance::check(
                         &linked.context,
                         &joined,
-                        &top,
-                        &mut self.fresh,
+                        &linked.metadata,
                         &unit.registry,
+                        &mut self.fresh,
                         CheckOptions {
                             timeout_ms: options.timeout_ms,
                             source_path: None,
                             strict_decidable: options.strict_decidable,
                         },
                     );
-                    let observed = verification_observation(&checked);
-                    if !observed.conclusive {
-                        return Err(SynthesisFailure::Unverified(
-                            "inconclusive mutual assignment check".into(),
-                        ));
+                    if !checked.conclusive() {
+                        return Err(SynthesisFailure::Unverified(format!(
+                            "inconclusive mutual assignment check: {:?}",
+                            checked.end
+                        )));
                     }
-                    if observed.value {
+                    if checked.accepted() {
                         break;
                     }
                 }

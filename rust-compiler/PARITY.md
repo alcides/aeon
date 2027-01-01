@@ -4156,3 +4156,57 @@ obligation of the same count passes. This permits valid nonunique core
 choice, not arbitrary output or a weakened acceptance test. Arrays, ADTs,
 opaque containers, incompatible signatures and hard unsupported operations
 remain guarded; no complete co-synthesis or CLI/LSP parity claimed.
+
+### Contata whole-group acceptance
+
+The source co-synthesis oracle applies the actual member fills, checks the
+whole core against Top, checks every generated @example helper in metadata
+order, and only if all examples pass runs every @property from the actual
+filled program. This is different from single-target or joint-product
+fitness: a property can relate multiple members, refer to no open target,
+or be completely unrelated to the mutual group. Completed programs must
+not use the open-target selection rule (which would incorrectly return
+an empty corpus).
+
+The native acceptance boundary checks the real substituted core using the
+existing verifier, separating conclusive rejection from unknown or resource
+limits. The caller passes genuine fills, not provisional sibling stubs;
+the existing objective-free mutual schedule uses this boundary after
+assembling the group. Source metadata example helper text resolves to the
+last actual top-level Rec identity, not to an arbitrary name with the
+same spelling; Let and Annotation wrappers remain on the execution spine.
+Evaluate each example against a fresh complete native interpreter, require
+exact Boolean true, record every example, and do not begin properties
+after any example fails. Missing helpers, false/non-Boolean and ordinary
+runtime faults cannot count as success.
+
+Select every declared property in source Rec order with the source
+first-textual-binding rule, explicitly record malformed polymorphic or
+non-Bool source skips rather than claiming they executed, and build real
+input corpora using the supported random-search sampling path (seed 0,
+dependent arguments, type validation, runtime validation, scalar cache
+reuse, available completed definitions for ADT inputs). Fresh whole-program
+evaluation per trial retains simultaneous mutual closures. Require exact
+Boolean true; stop that property's original trial sequence on first
+failure but execute subsequent properties. The acceptance predicate does
+not return the source's minimized counterexample rendering: shrinking is
+a separately observable reporting path. Known malformed sample counts,
+unsupported generation/evaluation, solver unknown, timeout and bounded
+native resources remain inconclusive, never an accepted assignment.
+Native task deadlines guard the full operation as well as a maximum
+five-second trial, distinct from source's per-trial wall-time policy.
+
+The independent oracle calls the actual Python _joint_accepts on original
+compiled programs and actual proposed scalar fills. Wrappers record
+actual run_examples and run_properties results without replacing either
+function: compare the acceptance Boolean, ordered example owner/index and
+result, ordered property name/trial count/result, and explicit skip
+identities. Source examples include accepted/rejected recursive even/odd,
+wrong candidate types/refinements, all example outcomes and gating,
+unrelated failed property followed by later successful ones, dependent
+and nullary input, deterministic Bool streams, and an actual ADT corpus.
+Native guards and exact-Bool, lookup and deadline unit tests are
+additional, not source parity counts. This boundary does not yet expose
+relational co-synthesis in the installed public dispatch: per-member
+fitness must preserve original open-target exclusions, mutual runtime and
+round-wise obligation updates before that guard can be removed.

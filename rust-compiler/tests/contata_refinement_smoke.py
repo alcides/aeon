@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from contata_refinement_differential import CORE_CHOICES, compare, corpus, fact, request, trace_row
+from contata_refinement_differential import CORE_CHOICES, compare, corpus, fact, joint_case, request, trace_row
 from aeon.utils.name import Name
 
 
@@ -64,6 +64,13 @@ def verify(binary):
         v = actual.get(key)
         assert (v.get("kind") if isinstance(v, dict) else v) == kind, (r, actual)
         assert not actual.get("obligations", []), actual
+        counts["native_guard"] += 1
+    too_many = joint_case("@property(1025) def p(b:Bool):Bool:=true;")
+    zero_time = joint_case("@property(2) def p(b:Bool):Bool:=true;")
+    zero_time["request"]["timeout_ms"] = 0
+    for actual, expected in zip(run(binary, [too_many, zero_time]), ["resource_limit", "timeout"], strict=True):
+        assert actual["end"]["status"] == expected, actual
+        assert not actual.get("properties"), actual
         counts["native_guard"] += 1
     print(f"Native Contata: {dict(counts)}, independently checked source core choices: {CORE_CHOICES}; zero mismatches")
 
