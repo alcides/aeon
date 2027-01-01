@@ -884,6 +884,7 @@ impl CompilationSession {
             property_plan,
             &unit.registry,
             timeout_ms,
+            true,
         )
     }
 
@@ -1284,6 +1285,10 @@ impl CompilationSession {
             if sites.is_empty() {
                 return Err(SynthesisFailure::Unverified("empty owner group".into()));
             }
+            let originally_open = sites
+                .iter()
+                .map(|s| s.function.clone())
+                .collect::<HashSet<_>>();
             if sites.len() == 1 {
                 let spec = sites[0];
                 mapping.push((
@@ -1293,6 +1298,7 @@ impl CompilationSession {
                         &linked,
                         &program,
                         spec,
+                        &originally_open,
                         options,
                         options.budget,
                         &mut walker,
@@ -1329,6 +1335,7 @@ impl CompilationSession {
                         &linked,
                         &sketch,
                         spec,
+                        &originally_open,
                         options,
                         per_budget,
                         &mut walker,
@@ -1400,14 +1407,15 @@ impl CompilationSession {
         linked: &LinkedProgram,
         program: &Term,
         spec: &crate::synthesis_problem::HoleSpec,
+        originally_open: &HashSet<crate::name::Name>,
         options: &crate::synthesis_public::SynthesisOptions<'_>,
         budget: std::time::Duration,
         walker: &mut crate::search_walk::LazyWalker,
     ) -> Result<Option<Term>, crate::synthesis_public::SynthesisFailure> {
         use crate::{
             joint_assessment::{DriverKind, JointAssessment, JointRandomEnd},
-            property_sampling::PropertyPlan,
-            search_walk::FullSearchOptions,
+            property_sampling::{PropertyPlan, TargetPropertyScope, prepare_for_targets},
+            search_walk::{FullSearchOptions, WalkError},
             synthesis_assessment::{AssessmentOutcome, LinkedAssessment},
             synthesis_public::{OrdinaryBackend, SynthesisFailure},
         };
@@ -1418,16 +1426,61 @@ impl CompilationSession {
             ty: spec.ty.clone(),
             ctx: spec.ctx.snapshot(),
         };
+        // A true member uses the current filled sketch and its original
+        // open-owner set, preserving shared metadata for other owners.
+        // Public objective-bearing groups remain guarded until round-wise
+        // refinement and final acceptance are integrated.
+        let plan = prepare_for_targets(
+            &linked.context,
+            program,
+            &linked.metadata,
+            &unit.registry,
+            &self.fresh,
+            options.timeout_ms,
+            TargetPropertyScope {
+                selected: &HashSet::from([spec.function.clone()]),
+                originally_open,
+            },
+        );
+        let PropertyPlan::Ready { corpora } = &plan else {
+            return Err(match plan {
+                PropertyPlan::Unsupported { reason } => WalkError::Unsupported { reason },
+                PropertyPlan::ResourceLimit => WalkError::ResourceLimit,
+                PropertyPlan::Timeout => WalkError::Timeout,
+                PropertyPlan::Ready { .. } => unreachable!(),
+            }
+            .into());
+        };
+        let started = std::time::Instant::now();
+        let adapter_budget_ms = (budget.as_millis() / 5).min(2000) as u32;
+        let mut metadata = linked.metadata.clone();
+        let original_entry = metadata.get(&spec.function).cloned().unwrap_or_default();
+        let adapted = crate::synthesis_examples::adapt_examples(
+            program,
+            &spec.function,
+            &original_entry,
+            corpora,
+            &unit.registry,
+            adapter_budget_ms,
+        )?;
+        if adapted.budget_exhausted {
+            return Err(WalkError::Timeout.into());
+        }
+        if adapted.metadata != original_entry {
+            *metadata.entry(&spec.function) = adapted.metadata;
+        }
+        let budget = budget.saturating_sub(started.elapsed());
         Ok(match options.backend {
             OrdinaryBackend::Tdsyn { random, both, lazy } => {
                 let site = LinkedAssessment::new(
                     program.clone(),
                     linked.context.snapshot(),
                     spec,
-                    linked.metadata.clone(),
-                    PropertyPlan::empty(),
+                    metadata,
+                    plan,
                     &unit.registry,
                     options.timeout_ms,
+                    false,
                 )?;
                 let run = self.search_linked_tdsyn(
                     unit,
@@ -1462,13 +1515,14 @@ impl CompilationSession {
                     program.clone(),
                     linked.context.snapshot(),
                     vec![spec],
-                    linked.metadata.clone(),
-                    PropertyPlan::empty(),
+                    metadata,
+                    plan,
                     &unit.registry,
                     &mut self.fresh,
                     options.timeout_ms,
                     Some(budget),
                     DriverKind::SingleEnumerative,
+                    false,
                 )?
                 .with_independent_siblings()?;
                 let run = site.single(options.seed, &mut self.fresh, 4096, 4096, 65536)?;
@@ -1621,6 +1675,7 @@ impl CompilationSession {
             timeout_ms,
             budget,
             kind,
+            true,
         )
     }
 

@@ -960,6 +960,37 @@ pub(crate) fn runtime_fitness_fault(end: crate::runtime::RuntimeSpecEnd) -> Asse
     }
 }
 
+/// Source-quality local goals after member-only property preparation. Ordinary
+/// single-target dispatch may include additional benchmark goals; a mutual
+/// member must not inherit the unrelated sibling's objectives.
+pub fn linked_goals(
+    metadata: &crate::decorators::Metadata,
+    owner: &Name,
+    corpora: &[crate::property_sampling::PropertyCorpus],
+    include_other_benchmarks: bool,
+) -> Vec<Goal> {
+    let mut goals = metadata
+        .get(owner)
+        .and_then(|m| m.goals.clone())
+        .unwrap_or_default();
+    if include_other_benchmarks {
+        for (_, meta) in &metadata.functions {
+            for goal in meta.goals.as_deref().unwrap_or_default() {
+                if goal.kind != crate::decorators::GoalKind::Size && !goals.contains(goal) {
+                    goals.push(goal.clone());
+                }
+            }
+        }
+    }
+    goals.extend(corpora.iter().map(|corpus| Goal {
+        minimize: true,
+        length: crate::decorators::GoalLength::Integer(crate::ast::DecimalInt(1.into())),
+        function: corpus.name.clone(),
+        kind: crate::decorators::GoalKind::Property,
+    }));
+    goals
+}
+
 /// Actual single linked site, shared by explicit assessment and full
 /// grammar search. Runtime fitness owns problem-local prefix state.
 pub(crate) struct LinkedAssessment<'registry> {
@@ -975,6 +1006,7 @@ pub(crate) struct LinkedAssessment<'registry> {
     fitness: RefCell<crate::runtime::BundledFitness<'registry>>,
 }
 impl<'registry> LinkedAssessment<'registry> {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         program: Term,
         context: TypingContext,
@@ -983,20 +1015,8 @@ impl<'registry> LinkedAssessment<'registry> {
         property_plan: crate::property_sampling::PropertyPlan,
         registry: &'registry ConstructorRegistry,
         timeout_ms: u32,
+        include_other_benchmarks: bool,
     ) -> Result<Self> {
-        let mut goals = metadata
-            .get(&site.function)
-            .and_then(|m| m.goals.clone())
-            .unwrap_or_default();
-        // A single-hole source backend also ranks the separate benchmark
-        // functions' non-size goals, preserving metadata insertion order.
-        for (_, meta) in &metadata.functions {
-            for goal in meta.goals.as_deref().unwrap_or_default() {
-                if goal.kind != crate::decorators::GoalKind::Size && !goals.contains(goal) {
-                    goals.push(goal.clone());
-                }
-            }
-        }
         use crate::property_sampling::PropertyPlan;
         let corpora = match property_plan {
             PropertyPlan::Ready { corpora } => corpora,
@@ -1004,12 +1024,12 @@ impl<'registry> LinkedAssessment<'registry> {
             PropertyPlan::ResourceLimit => return Err(WalkError::ResourceLimit),
             PropertyPlan::Timeout => return Err(WalkError::Timeout),
         };
-        goals.extend(corpora.iter().map(|corpus| Goal {
-            minimize: true,
-            length: crate::decorators::GoalLength::Integer(crate::ast::DecimalInt(1.into())),
-            function: corpus.name.clone(),
-            kind: crate::decorators::GoalKind::Property,
-        }));
+        let goals = linked_goals(
+            &metadata,
+            &site.function,
+            &corpora,
+            include_other_benchmarks,
+        );
         let has_goals = !goals.is_empty();
         let bounded = metadata
             .functions

@@ -4271,3 +4271,57 @@ and relevance boundary, not the complete source _synthesize_one
 adapter/round search. IO example adaptation, per-member backend search
 validator/fitness integration, and genuine accumulated refinement rounds
 remain explicit deferrals in public relational co-synthesis.
+
+
+### Owner-local checked example adaptation before search
+
+The source `_synthesize_one` adapter for backends that do not require
+examples copies the current member's metadata, appends CSV observations,
+then derives evaluated example and fixed property labels in that order.
+This checkpoint implements that actual executable seam, not a surrogate
+label producer, and leaves refinement-derived fallback for
+example-required backends explicit.
+
+The native extraction follows the source's leading Let/Rec and actual
+Abstraction spine. Strip Annotation, TypeApplication and
+RefinementApplication at call boundaries. Substitute Let values and
+sample cases by exact bound identity. Only both orientations of fully
+applied target equalities, including unconditional conjunctions, yield
+pairs of prospective input/output expressions. Conditional/disjunctive
+properties, other relations, target-on-both-sides and transitive target
+references do not become labels. Build a minimal independent expression
+slice from exact value references; current holes and the target are
+forbidden. A filled sibling may be evaluated by an explicit example,
+while cross-owner property relevance was already excluded using the
+originally open group. Preserve the source singleton slicing semantics
+instead of silently adding otherwise unneeded group members or helpers.
+
+Evaluate each side with the actual native evaluator under one bounded
+adapter deadline and per-expression bound. Ordinary runtime failures
+and non-data values do not produce rows. Unsupported native behavior or
+resource exhaustion is explicit; a native timeout is marked rather than
+claimed complete. Preserve Python scalar kinds; Unit and unregistered
+or ill-shaped tuples are not data. Registered constructor trees are
+kept for constructor IO; the separate legacy IO encoding recursively
+flattens List_nil/List_cons only, including nested List values while
+preserving other constructor fields. Source repr identity deduplicates
+observations (int/float/Bool distinct, signed zero distinct, NaN repr
+canonicalized); contradictory labels survive. Existing rows preserve
+order and duplicates, numeric training rows include only exact int/float
+values, and actual target parameters accompany generated labels. Each
+derivation phase has the source 64-observation cap. Shared metadata is
+unchanged.
+
+Both native linked TDSyn and FIFO owner constructors now use owner-only
+benchmark goals and receive the selected property plan and local adapted
+metadata from the current sketch. Ordinary public single-target dispatch
+retains its existing external benchmark-goal behavior. The public mutual
+objective-bearing route and unfinished-sibling fitness remain explicitly
+guarded until owner search validators, genuine per-round refinement, and
+joint acceptance are independently exercised end to end. The direct
+compiled source adapter differential covers CSV/explicit/generated rows,
+actual property corpus order, equality orientation and Let instantiation,
+contradictions, cross-owner exclusions, current sibling state, independent
+helpers, Bool/String/Float/nullary, registered ADT data and flattened
+nested Lists, and zero budget/Unit non-data. No original runtime property
+or mandatory/example validation is removed by derived labels.

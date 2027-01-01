@@ -166,6 +166,7 @@ impl<'registry> JointAssessment<'registry> {
         timeout_ms: u32,
         source_budget: Option<Duration>,
         kind: DriverKind,
+        include_other_benchmarks: bool,
     ) -> Result<Self> {
         let anchor = holes
             .first()
@@ -194,7 +195,9 @@ impl<'registry> JointAssessment<'registry> {
                     });
                 }
                 if (kind == DriverKind::Joint
-                    || (kind == DriverKind::SingleEnumerative && goal.kind != GoalKind::Size))
+                    || (kind == DriverKind::SingleEnumerative
+                        && include_other_benchmarks
+                        && goal.kind != GoalKind::Size))
                     && !goals.contains(goal)
                 {
                     goals.push(goal.clone());

@@ -855,7 +855,7 @@ impl PropertyPlan {
         Self::Ready { corpora: vec![] }
     }
 }
-fn references(term: &Term) -> Result<HashSet<Name>> {
+pub(crate) fn references(term: &Term) -> Result<HashSet<Name>> {
     let mut pending = vec![term];
     let mut refs = HashSet::new();
     let mut remaining = 100_000usize;

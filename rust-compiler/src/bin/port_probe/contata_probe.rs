@@ -35,6 +35,8 @@ pub enum Request {
         owner: String,
         sibling_fills: Vec<(String, Literal)>,
         candidates: Vec<Literal>,
+        #[serde(default)]
+        adapter_budget_ms: Option<u32>,
         timeout_ms: u32,
     },
     JointAcceptance {
@@ -122,15 +124,16 @@ pub fn run(req: Request) -> Value {
             owner,
             sibling_fills,
             candidates,
+            adapter_budget_ms,
             timeout_ms,
         } => {
             use aeon_compiler::{
-                ast::{DecimalInt, TypeNode},
-                decorators::{Goal, GoalKind, GoalLength},
+                ast::TypeNode,
                 property_sampling::{PropertyPlan, TargetPropertyScope, prepare_for_targets},
                 runtime::{BundledFitness, RuntimeSpecEnd},
                 search_worklist::substitute_holes_map,
-                synthesis_assessment::verification_observation,
+                synthesis_assessment::{linked_goals, verification_observation},
+                synthesis_examples::adapt_examples,
                 synthesis_problem::{raw_hole_targets, without_main_placeholder},
                 verification_driver::{CheckOptions, CheckedCore},
             };
@@ -222,20 +225,38 @@ pub fn run(req: Request) -> Value {
             let PropertyPlan::Ready { corpora } = plan else {
                 return json!({"property_plan":plan});
             };
-            // Actual owner-only goals plus eligible corpora: no copying of
-            // unrelated sibling goals. This is the runtime fitness seam,
-            // not the full adapt_example_metadata or search orchestration.
-            let mut goals = linked
-                .metadata
-                .get(function)
-                .and_then(|e| e.goals.clone())
-                .unwrap_or_default();
-            goals.extend(corpora.iter().map(|c| Goal {
-                function: c.name.clone(),
-                kind: GoalKind::Property,
-                length: GoalLength::Integer(DecimalInt(1.into())),
-                minimize: true,
-            }));
+            // The independently compared local adapter supplies mutable
+            // local metadata only; shared specification data is unchanged.
+            if let Some(budget_ms) = adapter_budget_ms {
+                let entry = linked.metadata.get(function).cloned().unwrap_or_default();
+                return match adapt_examples(
+                    &sketch,
+                    function,
+                    &entry,
+                    &corpora,
+                    &unit.registry,
+                    budget_ms,
+                ) {
+                    Ok(report) => {
+                        let meta = report.metadata;
+                        let params = meta
+                            .io_params
+                            .as_ref()
+                            .map(|ns| ns.iter().map(|n| n.pretty()).collect::<Vec<_>>());
+                        json!({
+                            "evaluated_examples":report.evaluated_examples,
+                            "property_examples":report.property_examples,
+                            "io_examples":meta.io_examples,
+                            "constructor_io_examples":meta.constructor_io_examples,
+                            "training_data":meta.training_data,
+                            "io_params":params,
+                            "budget_exhausted":report.budget_exhausted,
+                        })
+                    }
+                    Err(error) => json!({"adapter_error":error}),
+                };
+            }
+            let goals = linked_goals(&linked.metadata, function, &corpora, false);
             let kinds = goals.iter().map(|g| json!(g.kind)).collect::<Vec<_>>();
             let property_names = corpora.iter().map(|c| c.name.pretty()).collect::<Vec<_>>();
             let mut fitness = match BundledFitness::with_properties(

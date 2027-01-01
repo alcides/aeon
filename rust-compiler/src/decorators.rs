@@ -51,6 +51,9 @@ pub struct Example {
 pub enum GroundValue {
     Scalar(Literal),
     List(Vec<Literal>),
+    // Legacy flattened List values can themselves contain constructor or
+    // list values. Existing scalar-list wire format remains unchanged.
+    NestedList(Vec<GroundValue>),
     Constructor {
         tag: String,
         arguments: Vec<GroundValue>,

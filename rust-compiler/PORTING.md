@@ -7227,3 +7227,78 @@ synthesis and public LSP/CLI.
   explicitly guarded until independently validated. Contata version-space
   fast path, additional backends/tactics/budgets, public API/LSP and GPU
   remain staged, not claimed complete; Python remains authoritative.
+
+## Checkpoint 96: executable owner-local example adaptation
+
+- Port source `adapt_example_metadata` for the non-example-required
+  synthesis path: copy the current owner entry, append CSV, actual
+  evaluated example helpers, then fixed sampled property equalities.
+  Preserve exact bound target/arity, annotation/type/refinement wrappers,
+  Let and sample substitution, unconditional conjunctions and both
+  equality orientations. A prospective input or expected expression
+  must be independently executable: traverse actual value references
+  over current Let/Rec definitions, reject the target and current
+  unfinished definitions transitively, and reconstruct only the source
+  slice. A temporarily filled sibling may be used by an explicit
+  example; relational property relevance still uses the original open
+  owner set from checkpoint 95. No label is inferred from a relational,
+  disjunctive or conditional assertion.
+- Evaluate independent sides using the actual native evaluator under
+  the bounded adapter and per-expression deadline. Do not invent rows
+  after errors or evaluate unrelated helpers. Ordinary runtime errors
+  and non-data results yield no label; unsupported native/resource
+  outcomes and deadlines are explicit. Preserve exact scalar type,
+  registered constructor shape/depth, separate constructor and recursively
+  flattened legacy List IO (including nested lists), original metadata,
+  source repr-style row deduplication (including signed zero, int/float/
+  Bool distinctions, preserved contradictory observations), numeric-only
+  training rows and exact owner parameters. Keep the 64-row cap per
+  source derivation phase. Refinement-derived fallback for backends that
+  require examples remains a distinct deferral.
+- The current native independent owner constructor now prepares actual
+  member corpora with the original open-owner set, applies the local
+  adapter and reduces the available search budget by its elapsed time;
+  its TDSyn and FIFO assessment constructors exclude other owners'
+  benchmark goals. Ordinary single-target behavior remains unchanged.
+  Shared metadata is preserved. Public objective-bearing mutual groups
+  and unfinished-sibling runtime fitness remain explicitly guarded
+  until genuine round-wise refinements, selected candidate validation,
+  and joint acceptance are integrated end to end.
+- **19 new actual compiled source member-adapter comparisons**, using
+  the real source adapter and actual fixed corpora in the active
+  compilation session (including ADT constructor-order semantics).
+  Covered CSV, exact evaluated and property labels (8/22 real rows),
+  equality orientation, Let and argument instantiation, contradictory
+  labels, no-label assertions, cross-owner exclusions, current sibling
+  fill vs open sibling, independent helpers, nullary, Bool/String/
+  Float/Int/Unit, actual sampled ADT and nested List encoding, and
+  zero-budget behavior. Dedicated Contata smoke **154 real comparisons
+  +7 guards**, zero mismatches; independently rederived one alternative
+  legitimate source solver core. Two new native tests cover type/bit
+  identity deduplication and nested List versus constructor encoding.
+- Exact locked all-target/all-feature build, **344 library +1 CLI
+  required-LLVM Rust tests**, strict Clippy/fmt/table/precommit pass.
+  Source focused adapter cases **26 passed** (23 deselected) in 9.67s;
+  installed native synthesis CLI **95 exact +8 guards** passed, including
+  independent/mutual/seed/zero-budget paths. These are not a claim that
+  relational public search or other example-driven backends are complete.
+- Hosted checkpoint 95 Rust and Docs successful, Python 28/30 successes.
+  Actual Python full-suite failure logs: 32 failed, 7,551 passed, 302
+  skipped, 30 subtests (31 cvc5 construction API failures and one removed
+  sklearn PassiveAggressiveClassifier). Optional RL MCTS same cvc5 API,
+  42 passes. No production Python or dependency edits to mask drift.
+- Full aggregate on the unchanged exact native binaries completed
+  **05:39 UTC 1 January 2027: 69,625 actual requests, zero
+  comparison-contract mismatches**. Two preceding nonunique stream
+  sequence choices independently validated (17 native / 12 source
+  values); Contata property case used same source core in aggregate.
+  Installed probe SHA256 `c29c50632512d049d21a4277ab0328ff5248b1cf148df2e9a799d2459fac00f2`;
+  CLI SHA256 `b23719ff2fa3fc34608a71696fffe4c2c7db6aad3e747f7259960eb167a315fe`.
+- Next: actual objective-bearing per-member search and per-round
+  obligation refinement, followed by joint whole-program runtime gate.
+  Source ordinary FIFO and TDSyn support optimization (rank real
+  objective scores); do not conflate ordinary Pareto ranking with
+  satisfaction-only backend checks or with the final joint acceptance.
+  Contata version-space, additional backends/tactics/deterministic
+  budgets, public API/LSP and GPU remain staged. Keep Python authoritative
+  and the draft open, with no merge/default cutover.

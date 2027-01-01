@@ -32,7 +32,13 @@ def verify(binary):
     for r, actual in zip(cases, run(binary, cases), strict=True):
         a, b = compare(r, actual)
         assert a == b, (r, a, b)
-        counts[r["request"]["kind"]] += 1
+        if "adapter_budget_ms" in r["request"]:
+            counts["member_adapter"] += 1
+            counts["actual_evaluated_rows"] += len(actual["evaluated_examples"])
+            counts["actual_property_rows"] += len(actual["property_examples"])
+        else:
+            counts[r["request"]["kind"]] += 1
+    assert counts["member_adapter"] == 19 and counts["actual_evaluated_rows"] > 0 and counts["actual_property_rows"] > 0
     f = Name("f", 1)
     g = Name("g", 2)
     base = dict(

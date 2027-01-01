@@ -308,6 +308,225 @@ end
             )
 
 
+def member_examples_corpus():
+    # Genuine compiled source, actual source property corpora and helpers.
+    # Keep labels, assertions and cross-owner selection distinct.
+    base = """def reference (n:Int):Int := n+1;
+mutual
+  @example(f (1+1) = 3)
+  @example(3 = f 2)
+  @example(f 0 > 0)
+  def f(n:Int):Int := ?hf;
+  @example(g 0 = 5)
+  def g(n:Int):Int := ?hg;
+end
+@property(3) def first(x:Bool):Bool := f 1 = reference 1 && 3 = f 1 && f 1 = 2;
+@property(3) def cross(x:Bool):Bool := f 0 = g 0;
+@property(3) def relation(x:Bool):Bool := f 0 = f 1;
+@property(3) def disjunction(x:Bool):Bool := f 0 = 4 || f 0 = 5;
+@property(3) def conditional(x:Bool):Bool := if x then f 0 = 4 else true;
+"""
+    cases = [
+        (base, "f", [("hg", 1)], 5000),
+        (base, "g", [("hf", 1)], 5000),
+        (base, "f", [("hg", 1)], 0),
+        (
+            r"""@csv_data("0,1\n2,3")
+@example(f (1+1)=3)
+@example(f 0=9)
+def f(n:Int):Int := ?hf;
+@property(4) def p(x:Bool):Bool := f 0=1 && f 2=3 && f 2=4;
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """def f(n:Int):Int := ?hf;
+def depends(n:Int):Int := f n;
+@property(3) def p(x:Bool):Bool := f 2 = depends 1;
+@property(3) def q(x:Bool):Bool := depends 2 = 9;
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """def f(n:Int):Int := ?hf;
+@property(4) def p(x:Bool):Bool := let y := 2 in (f y = (y+1)) && (f (y+1) = y);
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """@example(f true = false) def f(n:Bool):Bool := ?hf;
+@property(4) def p(x:Bool):Bool := f x = !x;
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """@example(f "abc" = "def") def f(n:String):String := ?hf;
+@property(2) def p(x:Bool):Bool := f "abc" = "def" && f ""="";
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """def f: Int := ?hf;
+@property(3) def p(x:Bool):Bool := f = 2;
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """def f(n:Int):Int := ?hf;
+@property(3) def p(x:Bool):Bool := f (1+1) = 5 && f 3 = 9;
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """inductive Box | box (n:Int) : Box
+def f(n:Box):Int := ?hf;
+@property(3) def p(x:Bool):Bool := f (Box.box 3) = 2;
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """inductive Box | box (n:Int) : Box
+def f(n:Int):Box := ?hf;
+@property(3) def p(x:Bool):Bool := f 1 = Box.box 2;
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """def f(n:Float):Float := ?hf;
+@property(2) def p(x:Bool):Bool := f 0.0 = 1.0 && f (0.0 - 0.0) = 2.0;
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """import List;
+def f(n:Int): (List Int) := ?hf;
+@property(2) def p(x:Bool):Bool := f 1 = [1, 2] && f 0 = List.nil{Int};
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """import List;
+def f(n:(List (List Int))):Int := ?hf;
+@property(2) def p(x:Bool):Bool := f [[1, 2], [3]] = 5;
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """inductive Choice | first : Choice | second : Choice
+@example(f Choice.first = true)
+def f(n:Choice):Bool := ?hf;
+@property(4) def p(x:Choice):Bool := f x = true;
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """def f(n:Unit):Int := ?hf;
+@property(2) def p(x:Bool):Bool := f unit = 1;
+""",
+            "f",
+            [],
+            5000,
+        ),
+        (
+            """mutual
+  @example(f 0 = g 0)
+  def f(n:Int):Int := ?hf;
+  def g(n:Int):Int := ?hg;
+end
+""",
+            "f",
+            [("hg", 3)],
+            5000,
+        ),
+        (
+            """mutual
+  @example(f 0 = g 0)
+  def f(n:Int):Int := ?hf;
+  def g(n:Int):Int := ?hg;
+end
+""",
+            "f",
+            [],
+            5000,
+        ),
+    ]
+    for src, owner, sibling_fills, budget in cases:
+        root = Path(tempfile.mkdtemp(prefix="aeon-native-member-adapter-"))
+        path = root / "Main.ae"
+        path.write_text(src)
+        yield request(
+            "member_fitness",
+            cwd=str(root),
+            package=str(REPO / "aeon"),
+            path=str(path),
+            owner=owner,
+            sibling_fills=[(n, encode_literal(v)) for n, v in sibling_fills],
+            candidates=[],
+            adapter_budget_ms=budget,
+            timeout_ms=30000,
+        )
+
+
+def adapter_wire(entry, constructors):
+    def ground(value, constructor):
+        if isinstance(value, tuple):
+            if constructor or (value and type(value[0]) is str and value[0] in constructors):
+                return {
+                    "kind": "constructor",
+                    "value": {"tag": value[0], "arguments": [ground(v, True) for v in value[1:]]},
+                }
+            if all(type(v) in (int, float, bool, str) for v in value):
+                return {"kind": "list", "value": [encode_literal(v) for v in value]}
+            return {"kind": "nested_list", "value": [ground(v, False) for v in value]}
+        return {"kind": "scalar", "value": encode_literal(value)}
+
+    def rows(key, *, constructor=False, default=None):
+        vals = entry.get(key, default)
+        return (
+            None
+            if vals is None
+            else [[[ground(v, constructor) for v in ins], ground(out, constructor)] for ins, out in vals]
+        )
+
+    return {
+        "evaluated_examples": rows("evaluated_examples", constructor=True, default=[]),
+        "property_examples": rows("property_examples", constructor=True, default=[]),
+        "constructor_io_examples": rows("constructor_io_examples", constructor=True),
+        "io_examples": rows("io_examples"),
+        "training_data": None
+        if "training_data" not in entry
+        else [[encode_literal(v) for v in row] for row in entry["training_data"]],
+        "io_params": None if "io_params" not in entry else [n.name for n in entry["io_params"]],
+        "budget_exhausted": False,
+    }
+
+
 def oracle_member_fitness(r):
     from aeon.core.terms import Literal
     from aeon.core.types import t_int, t_bool, t_float, t_string
@@ -337,15 +556,47 @@ def oracle_member_fitness(r):
 
     for name, value in r["sibling_fills"]:
         original = substitution(original, lit(value), names[name])
-    corpora = property_corpora_for_target(
-        d.typing_ctx,
-        original,
-        d.metadata,
-        owner,
-        owners,
-        constructor_names=d.constructor_names,
-        evaluation_ctx=d.evaluation_ctx,
-    )
+    # In the real source entry point the active compilation session owns
+    # the constructor registry. In particular sampled ADT labels must be
+    # prepared with that registry, not a recently used session's registry.
+    if "adapter_budget_ms" in r:
+        with d.session.activate():
+            corpora = property_corpora_for_target(
+                d.typing_ctx,
+                original,
+                d.metadata,
+                owner,
+                owners,
+                constructor_names=d.constructor_names,
+                evaluation_ctx=d.evaluation_ctx,
+            )
+    else:
+        corpora = property_corpora_for_target(
+            d.typing_ctx,
+            original,
+            d.metadata,
+            owner,
+            owners,
+            constructor_names=d.constructor_names,
+            evaluation_ctx=d.evaluation_ctx,
+        )
+    if "adapter_budget_ms" in r:
+        from aeon.synthesis.entrypoint import _ectx_for_workers
+        from aeon.synthesis.example_adapters import adapt_example_metadata
+
+        with d.session.activate():
+            entry = adapt_example_metadata(
+                d.typing_ctx,
+                _ectx_for_workers(d.evaluation_ctx),
+                original,
+                owner,
+                d.metadata.get(owner, {}),
+                corpora,
+                hole_name=holes[0],
+                budget=r["adapter_budget_ms"] / 1000,
+                requires_examples=False,
+            )
+        return adapter_wire(entry, d.constructor_names)
     goals = list(d.metadata.get(owner, {}).get("goals", []))
     goals.extend(Goal(minimize=True, length=1, function=c.spec.name, kind="property") for c in corpora)
     setup = io.StringIO()
@@ -544,6 +795,7 @@ def comp(n:{x:Int|0<=x && x<6}):Bool:=even n = !(odd n);
 
     yield from joint_corpus()
     yield from member_fitness_corpus()
+    yield from member_examples_corpus()
 
 
 def oracle(req):

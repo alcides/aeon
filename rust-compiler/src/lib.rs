@@ -136,6 +136,7 @@ pub mod search_walk;
 pub mod search_weakest;
 pub mod search_worklist;
 pub mod synthesis_assessment;
+pub mod synthesis_examples;
 pub mod synthesis_problem;
 pub mod synthesis_public;
 pub mod synthesis_scope;
