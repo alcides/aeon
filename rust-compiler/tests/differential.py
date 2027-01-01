@@ -548,6 +548,7 @@ def main():
         property_sampling_differential.scalar_corpus(),
         property_sampling_differential.adt_corpus(),
         property_sampling_differential.backend_corpus(),
+        property_sampling_differential.member_corpus(),
         search_worklist_differential.corpus(),
         search_components_differential.corpus(),
         synthesis_typeclasses_differential.corpus(),

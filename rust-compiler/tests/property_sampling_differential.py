@@ -217,12 +217,20 @@ def specialised_types(corpus):
     return types
 
 
-def property_plan_expected(driver, ctx, program, native_plan=None, solver_choice=False, backends=("random_search",)):
+def property_plan_expected(
+    driver, ctx, program, native_plan=None, solver_choice=False, backends=("random_search",), member_scope=None
+):
     """Use source relevance helpers to distinguish stage restrictions from
     actual source corpus generation for the implemented scalar domain."""
     targets = incomplete_functions_and_holes(ctx, program)
-    names = {f for f, _ in targets}
-    anchor = targets[0][0]
+    if member_scope is None:
+        names = {f for f, _ in targets}
+        originally_open = names
+        anchor = targets[0][0]
+    else:
+        names, originally_open = member_scope
+        anchor = next(iter(names))
+    other_targets = originally_open - names
     collected, skipped = runner._collect_properties(program, driver.metadata)
     values = runner._top_level_values(program)
 
@@ -237,10 +245,12 @@ def property_plan_expected(driver, ctx, program, native_plan=None, solver_choice
                     pending.extend(runner._term_references(values[n]) - seen)
         return seen
 
-    if any(dependencies(s.name) & names for s in skipped):
+    if member_scope is None and any(dependencies(s.name) & names for s in skipped):
         return {"status": "unsupported"}, None, anchor
-    relevant = [spec for spec in collected if dependencies(spec.name) & names]
-    if not relevant:
+    relevant = [
+        spec for spec in collected if dependencies(spec.name) & names and not dependencies(spec.name) & other_targets
+    ]
+    if member_scope is None and not relevant:
         return {"status": "ready", "corpora": []}, [], anchor
     if any(spec.samples > 1024 for spec in relevant):
         return {"status": "resource_limit"}, None, anchor
@@ -251,7 +261,7 @@ def property_plan_expected(driver, ctx, program, native_plan=None, solver_choice
             program,
             driver.metadata,
             names,
-            names,
+            originally_open,
             constructor_names=driver.constructor_names,
             input_synthesizers=backends,
             evaluation_ctx=driver.evaluation_ctx,
@@ -267,7 +277,7 @@ def property_plan_expected(driver, ctx, program, native_plan=None, solver_choice
         from aeon.synthesis.pbt.generators import build_adt_context
         from aeon.typechecking.context import TypingContext, VariableBinder
 
-        unavailable = set(names)
+        unavailable = set(originally_open)
         while True:
             added = {n for n, body in values.items() if runner._term_references(body) & unavailable} - unavailable
             if not added:
@@ -567,6 +577,87 @@ def backend_corpus():
     yield q
 
 
+def member_corpus():
+    from llvm_cpu_differential import request
+    from ast_differential import encode_literal
+
+    # A true mutual declaration with a relational property plus per-member,
+    # unrelated and transitive properties. Fills are actual bound hole
+    # substitutions, not metadata-only edits.
+    base = """mutual
+def f(n:Int):Int := ?hf;
+def g(n:Int):Int := ?hg;
+end
+def relay(n:Int):Int := f n;
+@property(4) def onlyf(x:Bool):Bool := f 0 = 0;
+@property(3) def indirect(x:Int):Bool := relay x = 0;
+@property(5) def onlyg(x:Bool):Bool := g 0 = 0;
+@property(2) def pair(x:Int):Bool := f x = g x;
+@property(2) def unrelated(x:Bool):Bool := x;
+"""
+
+    def case(source, selected, fills=(), *, solver_choice=False):
+        q = request(source)
+        q["op"] = "verification_driver"
+        q["request"].update(
+            kind="property_source_plan",
+            timeout_ms=15000,
+            member={"selected": list(selected), "fills": [(n, encode_literal(v)) for n, v in fills]},
+        )
+        q["solver_choice"] = solver_choice
+        return q
+
+    for selected, fills in [
+        (["f"], []),
+        (["g"], []),
+        (["f", "g"], []),
+        (["f"], [("hg", 0)]),
+        (["f"], [("hg", 1)]),
+        (["g"], [("hf", 0)]),
+        (["f", "g"], [("hg", 0)]),
+        (["f"], [("hf", 0), ("hg", 0)]),
+        (["g"], [("hf", 0), ("hg", 1)]),
+    ]:
+        yield case(base, selected, fills)
+    # Malformed properties reaching the selected owner reject even when
+    # reaching the other original owner as well; only irrelevant malformed
+    # properties can be skipped during single-member corpus generation.
+    for broken in [
+        "@property(3) def wrong(x:Int):Int := f x;",
+        "@property(3) def wrong(x:Int):Int := g x;",
+        "@property(3) def wrong(x:Int):Int := f x + g x;",
+    ]:
+        for selected, fills in [(["f"], [("hg", 0)]), (["g"], [("hf", 1)])]:
+            yield case(base + broken, selected, fills)
+    # Excluded cross-target property does not consume any sample budget.
+    yield case(base.replace("@property(2) def pair", "@property(2000) def pair"), ["f"], [("hg", 0)])
+    # Transitive lexical references from the actual current candidate may
+    # change after replacing a hole, but original open owners remain excluded.
+    dependent = """mutual
+def f(n:{x:Int|x>=0}):Int decreasing_by [n] := if n=0 then ?hf else g (n-1);
+def g(n:{x:Int|x>=0}):Int decreasing_by [n] := ?hg;
+end
+@property(3) def onlyf(x:Bool):Bool:=f 0=0;
+@property(3) def onlyg(x:Bool):Bool:=g 0=0;
+"""
+    yield case(dependent, ["f"], [("hg", 0)])
+    yield case(dependent, ["g"], [("hf", 0)])
+    adt = """inductive Choice | a : Choice | b : Choice
+mutual
+def f(n:Int):Int:=?hf;
+def g(n:Int):Int:=?hg;
+end
+def hidden:Choice:=if g 0=0 then Choice.a else Choice.b;
+def stable:Choice:=Choice.a;
+@property(4) def member(x:Choice)(b:Bool):Bool:=(f 0=0)||b;
+@property(4) def combined(x:Choice):Bool:=f 0=g 0;
+"""
+    yield case(adt, ["f"], [("hg", 0)])
+    yield case(adt, ["f", "g"], [("hg", 0)])
+    dependent_types = base + """@property(3) def dependent(x:Bool)(y:{v:Bool|v=x}):Bool:= f 0=0;"""
+    yield case(dependent_types, ["f"], [("hg", 0)])
+
+
 def compare_adt(q, native):
     """Actual source-linked corpus generation independent of the joint solver."""
     import os
@@ -586,6 +677,21 @@ def compare_adt(q, native):
             return {"error": native.get("error")}, {"error": "SourceRejected"}
         with driver.session.activate():
             program = without_main_placeholder(driver.core)
+            member_scope = None
+            if "member" in r:
+                from aeon.core.substitutions import substitution
+                from ast_differential import decode_literal
+
+                original = incomplete_functions_and_holes(driver.typing_ctx, program)
+                all_owners = {n for n, _ in original}
+                selected = {n for n in all_owners if n.name in r["member"]["selected"]}
+                assert len(selected) == len(r["member"]["selected"])
+                holes = {h.name: h for _, hs in original for h in hs}
+                for hole, raw in r["member"]["fills"]:
+                    value = decode_literal(raw)
+                    ty = {int: Y.t_int, bool: Y.t_bool, float: Y.t_float, str: Y.t_string}[type(value)]
+                    program = substitution(program, Literal(value, ty), holes[hole])
+                member_scope = (selected, all_owners)
             try:
                 expected, _, _ = property_plan_expected(
                     driver,
@@ -594,6 +700,7 @@ def compare_adt(q, native):
                     native.get("property_plan"),
                     q.get("solver_choice", False),
                     tuple(r.get("backends", ("random_search",))),
+                    member_scope,
                 )
             except RuntimeError as error:
                 if q.get("enum_exhausted"):

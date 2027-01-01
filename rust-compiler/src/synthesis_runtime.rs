@@ -6,7 +6,7 @@ use super::{
     runtime_native_scalar::scalar_native_names,
 };
 use crate::{
-    ast::{CoreValue, Term, TermNode, default_location},
+    ast::{CoreValue, DecimalInt, Term, TermNode, default_location},
     decorators::{Goal, GoalKind, GoalLength, Metadata},
     inductives::ConstructorRegistry,
     name::Name,
@@ -86,7 +86,7 @@ struct Binding<'a> {
     value: &'a Term,
     term: &'a Term,
     recursive: bool,
-    mutual: bool,
+    mutual: Option<&'a DecimalInt>,
 }
 fn bindings(mut t: &Term) -> Result<Vec<Binding<'_>>> {
     let mut result = vec![];
@@ -98,14 +98,14 @@ fn bindings(mut t: &Term) -> Result<Vec<Binding<'_>>> {
                 var_value,
                 body,
                 ..
-            } => (var_name, var_value, body, false, false),
+            } => (var_name, var_value, body, false, None),
             TermNode::Rec {
                 var_name,
                 var_value,
                 body,
                 mutual_group_id,
                 ..
-            } => (var_name, var_value, body, true, mutual_group_id.is_some()),
+            } => (var_name, var_value, body, true, mutual_group_id.as_ref()),
             _ => break,
         };
         if result.len() >= MAX_BINDINGS {
@@ -314,11 +314,10 @@ impl<'term, 'registry> CandidateRuntime<'term, 'registry> {
         if self.computed.contains_key(binding.name) {
             return Ok(());
         }
-        if binding.mutual {
-            return Err(unsupported(
-                "mutual runtime binding group is not ported at this seam",
-            ));
-        }
+        // Source prebind_prefix and _collect_expression_goals evaluate one
+        // binding at a time with its tail replaced. Even a mutual Rec here
+        // executes as a singleton group; do NOT tie unseen suffix siblings.
+        // Requirement cache uses bind_group instead, with a different seam.
         let value = self
             .evaluator
             .eval(&with_tail(binding), self.env, 0)
@@ -339,6 +338,32 @@ impl<'term, 'registry> CandidateRuntime<'term, 'registry> {
         Ok(())
     }
 
+    // Source _require_slice operates on the suffix starting at the current
+    // anchor, not on the original whole group if that anchor is a later
+    // member. All members of the same (contiguous) group in that suffix
+    // are required, even when only one member's return is requested.
+    fn group_range(&self, index: usize) -> Result<Option<std::ops::Range<usize>>> {
+        let Some(gid) = self.bindings[index].mutual else {
+            return Ok(None);
+        };
+        let mut start = index;
+        while start > self.anchor && self.bindings[start - 1].mutual == Some(gid) {
+            start -= 1;
+        }
+        let mut end = index + 1;
+        while end < self.bindings.len() && self.bindings[end].mutual == Some(gid) {
+            end += 1;
+        }
+        if self.bindings[self.anchor..start]
+            .iter()
+            .chain(&self.bindings[end..])
+            .any(|b| b.mutual == Some(gid))
+        {
+            return Err(unsupported("noncontiguous mutual runtime group"));
+        }
+        Ok(Some(start..end))
+    }
+
     fn needed(&self, name: &Name) -> Result<HashSet<usize>> {
         let mut required = HashSet::new();
         let mut pending = vec![name.clone()];
@@ -347,17 +372,34 @@ impl<'term, 'registry> CandidateRuntime<'term, 'registry> {
             let Some(&index) = self.indices.get(&name) else {
                 continue;
             };
-            if self.computed.contains_key(&name) || !required.insert(index) {
+            // Prefix bindings are already evaluated separately by the source
+            // prebind_prefix path and are not part of the requirement slice.
+            if index < self.anchor {
+                continue;
+            }
+            if !required.insert(index) {
                 continue;
             }
             let binding = &self.bindings[index];
-            if binding.mutual {
-                return Err(unsupported("mutual runtime dependency group is not ported"));
+            let group = self.group_range(index)?;
+            if self.computed.contains_key(&name)
+                && group.as_ref().is_none_or(|r| {
+                    r.clone()
+                        .all(|i| self.computed.contains_key(self.bindings[i].name))
+                })
+            {
+                continue;
             }
             let mut visible = self.bindings[..index]
                 .iter()
                 .map(|b| (b.name.pretty().to_owned(), b.name.clone()))
                 .collect::<HashMap<_, _>>();
+            if let Some(group) = group {
+                for member in &self.bindings[group] {
+                    visible.insert(member.name.pretty().to_owned(), member.name.clone());
+                    pending.push(member.name.clone());
+                }
+            }
             if binding.recursive {
                 visible.insert(binding.name.pretty().into(), binding.name.clone());
             }
@@ -368,12 +410,70 @@ impl<'term, 'registry> CandidateRuntime<'term, 'registry> {
         Ok(required)
     }
 
+    fn bind_group(&mut self, group: std::ops::Range<usize>) -> Result<()> {
+        // CandidateEvaluationCache.evaluate rebuilds the *entire* contiguous
+        // group once per not-yet-cached member, all against the same prior
+        // context. Only after every member has evaluated does it extend the
+        // context. Closures belonging to that evaluation share its own knots.
+        // Reproducing two singleton bindings or one stale group closure would
+        // lose actual cross-recursion and observable eager effects.
+        if group
+            .clone()
+            .all(|i| self.computed.contains_key(self.bindings[i].name))
+        {
+            return Ok(());
+        }
+        for i in group.clone() {
+            let member = self.bindings[i].name;
+            if self.computed.contains_key(member) {
+                continue;
+            }
+            let term = replace_suffix_tail(&self.bindings[group.clone()], variable(member));
+            let value = self
+                .evaluator
+                .eval(&term, self.env, 0)
+                .map_err(runtime_error)?;
+            if self
+                .evaluator
+                .deadline
+                .is_some_and(|d| std::time::Instant::now() >= d)
+            {
+                return Err(RuntimeSpecEnd::Timeout);
+            }
+            self.computed.insert(member.clone(), value);
+            self.order.push(member.clone());
+        }
+        for i in group {
+            let member = self.bindings[i].name;
+            let value = self
+                .computed
+                .get(member)
+                .expect("group members evaluated")
+                .clone();
+            self.env = self
+                .evaluator
+                .child(self.env, member.clone(), value)
+                .map_err(runtime_error)?;
+        }
+        Ok(())
+    }
+
     fn compute_goal(&mut self, goal: &Goal) -> Result<()> {
+        if self.computed.contains_key(&goal.function) {
+            return Ok(());
+        }
         let needed = self.needed(&goal.function)?;
-        for i in 0..self.bindings.len() {
+        let mut i = self.anchor;
+        while i < self.bindings.len() {
             if needed.contains(&i) {
+                if let Some(group) = self.group_range(i)? {
+                    i = group.end;
+                    self.bind_group(group)?;
+                    continue;
+                }
                 self.bind(i)?;
             }
+            i += 1;
         }
         Ok(())
     }
@@ -841,6 +941,88 @@ mod tests {
         };
         (original, completed, metadata, f, g)
     }
+    #[test]
+    fn mutual_cache_slices_original_suffix_and_rejects_noncontiguous_group() {
+        let f = Name::new("f", 1001);
+        let g = Name::new("g", 1002);
+        let h = Name::new("h", 1003);
+        let goal = Name::new("goal", 1004);
+        let make_group = |n: &Name, value: Term, body: Term| {
+            let b = binding(n, value, body);
+            let mut node = (*b.node).clone();
+            let TermNode::Rec {
+                mutual_group_id, ..
+            } = &mut node
+            else {
+                panic!("rec")
+            };
+            *mutual_group_id = Some(DecimalInt(77.into()));
+            term(node)
+        };
+        let complete = make_group(
+            &f,
+            integer(1),
+            make_group(&g, integer(2), binding(&goal, variable(&g), integer(0))),
+        );
+        let original = make_group(
+            &f,
+            term(TermNode::Hole { name: h.clone() }),
+            make_group(&g, integer(2), binding(&goal, variable(&g), integer(0))),
+        );
+        let reg = ConstructorRegistry::default();
+        let mut runtime = CandidateRuntime::new(&original, &complete, &reg).unwrap();
+        assert_eq!(runtime.group_range(1).unwrap(), Some(0..2));
+        let req = Goal {
+            function: goal.clone(),
+            kind: GoalKind::Require,
+            minimize: true,
+            length: GoalLength::Integer(DecimalInt(0.into())),
+        };
+        assert!(runtime.compute_goal(&req).is_ok());
+        assert_eq!(runtime.order, vec![f.clone(), g.clone(), goal.clone()]);
+        assert!(runtime.compute_goal(&req).is_ok());
+        assert_eq!(runtime.order.len(), 3);
+        let later_anchor = make_group(
+            &f,
+            integer(1),
+            make_group(
+                &g,
+                term(TermNode::Hole { name: h.clone() }),
+                binding(&goal, variable(&g), integer(0)),
+            ),
+        );
+        let mut later = CandidateRuntime::new(&later_anchor, &complete, &reg).unwrap();
+        assert_eq!(later.group_range(1).unwrap(), Some(1..2));
+        assert!(later.bind(0).is_ok());
+        assert!(later.compute_goal(&req).is_ok());
+        assert_eq!(later.order, vec![f.clone(), g.clone(), goal.clone()]);
+        let split = make_group(
+            &f,
+            integer(1),
+            binding(
+                &h,
+                integer(2),
+                make_group(&g, integer(3), binding(&goal, variable(&g), integer(0))),
+            ),
+        );
+        let split_original = make_group(
+            &f,
+            term(TermNode::Hole {
+                name: Name::new("candidate", 0),
+            }),
+            binding(
+                &h,
+                integer(2),
+                make_group(&g, integer(3), binding(&goal, variable(&g), integer(0))),
+            ),
+        );
+        let mut split_runtime = CandidateRuntime::new(&split_original, &split, &reg).unwrap();
+        assert!(matches!(
+            split_runtime.compute_goal(&req),
+            Err(RuntimeSpecEnd::Unsupported { .. })
+        ));
+    }
+
     #[test]
     fn zero_deadline_resource_and_deferred_goals_cannot_be_accepted() {
         let (original, completed, mut metadata, _, g) = scenario(0);

@@ -4210,3 +4210,64 @@ additional, not source parity counts. This boundary does not yet expose
 relational co-synthesis in the installed public dispatch: per-member
 fitness must preserve original open-target exclusions, mutual runtime and
 round-wise obligation updates before that guard can be removed.
+
+### Contata per-member property selection and native runtime fitness
+
+The source independent member search receives the *current* partially
+filled sketch plus the original set of open owners in its mutual group.
+Neither the property relevance set nor the unavailable input-construction
+set may be inferred only from the holes still visible after sibling
+substitution. Use exact bound names for transitive dependency closure
+over actual top-level Rec and Let values (including Annotation spine
+wrappers); metadata property names retain the source textual matching and
+first-binding semantics. Check malformed source property specifications
+that reach a selected owner before excluding runnable cross-member
+properties. Keep runnable properties only when they reach at least one
+selected owner and no other originally open owner. Excluded corpora do
+not consume a sampling budget. Unavailable executable definitions begin
+with all original open owners, even those filled by stubs or candidates,
+and grow by transitive dependency, before native input sampling. Logical
+signatures remain visible; fixed corpus generation uses real source-shaped
+random-search seed, specialized dependent arguments and executable ADT
+validation. All-property joint acceptance remains a distinct operation.
+
+Source mandatory runtime cache uses _require_slice on the suffix starting
+at the owner anchor. Keep the whole contiguous mutual group within that
+suffix, exact bound dependencies and group-wide textual environment for
+supported native scalar global reads. CandidateEvaluationCache actually
+reconstructs the contiguous group and evaluates it once for *each*
+not-yet-cached member in source order, with the same prior context; only
+then extends its context with all the values. Reuse those actual values
+within the same candidate, and do not recompute or copy cache entries
+between distinct candidates. This differs observably from executing
+each Rec one at a time: eager group effects may occur for every queried
+member, and unrelated throwing bindings outside the slice are not run.
+Malformed noncontiguous groups and unsupported nested dependency forms
+remain explicit native guards.
+
+Do not silently improve the source prebind_prefix and expression
+collection paths. They evaluate the singleton Rec with replaced tail,
+even if it originally belonged to a mutual group; a later-member anchor
+can split a group, and an earlier closure may then have no later sibling.
+The property fitness path executes the actual suffix per case after that
+same source prefix, counting failures as source does. Whole-group
+acceptance, in contrast, executes the full filled core. Exact score
+bits, ordinary runtime failure/rejection distinctions, actual eager
+output, repeated candidate caching and requested binding order are
+compared independently, including forward/backward calls, real mutually
+recursive closures, later anchor, property-only and requirement-only
+cases.
+
+The linked member fitness probe compiles actual source with group holes,
+resolves actual owner and sibling hole IDs, applies genuine scalar
+sibling substitutions, selects owner-local metadata goals and only
+eligible property corpora, independently verifies each filled candidate
+and executes the native bundled fitness. The source oracle invokes
+property_corpora_for_target, check_type and real
+make_bundled_fitness_evaluator on the same compiled source and
+assignments. Compare ordered owner objective kinds, corpus names,
+score bits, evaluation failure and actual output. This is the runtime
+and relevance boundary, not the complete source _synthesize_one
+adapter/round search. IO example adaptation, per-member backend search
+validator/fitness integration, and genuine accumulated refinement rounds
+remain explicit deferrals in public relational co-synthesis.

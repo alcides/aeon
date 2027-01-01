@@ -1009,7 +1009,72 @@ pub fn prepare_with_backends(
 // (polymorphic or non-Bool) properties as skipped, not as tested successes.
 enum PropertyScope<'a> {
     OpenTargets,
-    All { skipped: &'a mut Vec<Name> },
+    Targets {
+        selected: &'a HashSet<Name>,
+        originally_open: &'a HashSet<Name>,
+    },
+    All {
+        skipped: &'a mut Vec<Name>,
+    },
+}
+
+/// Source property_corpora_for_targets: the owner set is independent of
+/// the currently open holes in a partially filled mutual sketch. Exclude
+/// all other originally open owners, even if they now hold concrete stubs.
+pub struct TargetPropertyScope<'a> {
+    pub selected: &'a HashSet<Name>,
+    pub originally_open: &'a HashSet<Name>,
+}
+pub fn prepare_for_targets(
+    ctx: &TypingContext,
+    program: &Term,
+    metadata: &Metadata,
+    registry: &ConstructorRegistry,
+    fresh: &FreshCounter,
+    timeout_ms: u32,
+    targets: TargetPropertyScope<'_>,
+) -> PropertyPlan {
+    prepare_selected(
+        ctx,
+        program,
+        metadata,
+        registry,
+        fresh,
+        timeout_ms,
+        &[InputBackend::RandomSearch],
+        PropertyScope::Targets {
+            selected: targets.selected,
+            originally_open: targets.originally_open,
+        },
+    )
+}
+
+// Source _top_level_values includes Let definitions as dependency
+// intermediates even though only Rec definitions declare properties.
+fn all_value_references(mut program: &Term) -> Result<HashMap<Name, HashSet<Name>>> {
+    let mut values = HashMap::new();
+    for _ in 0..MAX_DEFS {
+        match &*program.node {
+            TermNode::Rec {
+                var_name,
+                var_value,
+                body,
+                ..
+            }
+            | TermNode::Let {
+                var_name,
+                var_value,
+                body,
+                ..
+            } => {
+                values.insert(var_name.clone(), references(var_value)?);
+                program = body;
+            }
+            TermNode::Annotation { expr, .. } => program = expr,
+            _ => return Ok(values),
+        }
+    }
+    Err(PreparationError::ResourceLimit)
 }
 
 pub(crate) fn prepare_all(
@@ -1059,7 +1124,7 @@ fn prepare_selected(
     let r = (|| -> Result<Vec<PropertyCorpus>> {
         let defs = definitions(program)?;
         let mut targets = HashSet::new();
-        let mut by_name = HashMap::new();
+        let by_name = all_value_references(program)?;
         for d in &defs {
             check_time(deadline)?;
             if matches!(scope, PropertyScope::OpenTargets)
@@ -1069,8 +1134,21 @@ fn prepare_selected(
             {
                 targets.insert(d.name.clone());
             }
-            by_name.insert(d.name.clone(), references(d.value)?);
         }
+        let originally_open = match &scope {
+            PropertyScope::Targets {
+                selected,
+                originally_open,
+            } => {
+                targets = (*selected).clone();
+                (*originally_open).clone()
+            }
+            _ => targets.clone(),
+        };
+        let other_targets = originally_open
+            .difference(&targets)
+            .cloned()
+            .collect::<HashSet<_>>();
         let config = metadata
             .functions
             .iter()
@@ -1085,9 +1163,8 @@ fn prepare_selected(
             if !seen.insert(d.name.pretty()) {
                 continue;
             }
-            if matches!(scope, PropertyScope::OpenTargets)
-                && dependency_closure(d.name, &by_name)?.is_disjoint(&targets)
-            {
+            let deps = dependency_closure(d.name, &by_name)?;
+            if !matches!(scope, PropertyScope::All { .. }) && deps.is_disjoint(&targets) {
                 continue;
             }
             if matches!(
@@ -1128,9 +1205,16 @@ fn prepare_selected(
                     d.name
                 )));
             }
-            impacted.push((d.name.clone(), args, sample_count(p.samples.as_ref())?));
+            // The source checks malformed properties reaching this target
+            // before excluding runnable cross-owner properties. Defer sample
+            // counts for runnable properties until all malformed skips are
+            // checked. Otherwise an irrelevant oversized corpus could mask
+            // a real malformed property or trigger an unnecessary guard.
+            if deps.is_disjoint(&other_targets) {
+                impacted.push((d.name.clone(), args, p.samples.as_ref()));
+            }
         }
-        let mut unavailable = targets.clone();
+        let mut unavailable = originally_open;
         loop {
             let added = by_name
                 .iter()
@@ -1173,6 +1257,7 @@ fn prepare_selected(
         let mut cached: Vec<(Vec<Type>, usize, Cases)> = vec![];
         let mut cells = 0usize;
         for (name, args, count) in impacted {
+            let count = sample_count(count)?;
             cells = cells
                 .checked_add(
                     count
@@ -1329,6 +1414,101 @@ fn prepare_selected(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn member_selection_walks_let_alias_and_excludes_filled_sibling() {
+        use crate::{ast::DecimalInt, decorators::Property, multiplicity::Multiplicity};
+        let f = Name::new("f", 801);
+        let sibling = Name::new("g", 802);
+        let alias = Name::new("alias", 803);
+        let direct = Name::new("direct", 804);
+        let cross = Name::new("cross", 805);
+        let int = Type::builtin("Int");
+        let boolean = Type::builtin("Bool");
+        let variable = |n: &Name| Term::new(TermNode::Var { name: n.clone() }, default_location());
+        let value = term(CoreValue::Int(DecimalInt(0.into())), &int);
+        let rec = |n: &Name, ty: Type, v: Term, body: Term| {
+            Term::new(
+                TermNode::Rec {
+                    var_name: n.clone(),
+                    var_type: ty,
+                    var_value: v,
+                    body,
+                    multiplicity: Multiplicity::Omega,
+                    decreasing_by: vec![],
+                    mutual_group_id: None,
+                    companions: vec![],
+                },
+                default_location(),
+            )
+        };
+        let let_in = |name: &Name, val: Term, body: Term| {
+            Term::new(
+                TermNode::Let {
+                    var_name: name.clone(),
+                    var_value: val,
+                    body,
+                    multiplicity: Multiplicity::Omega,
+                },
+                default_location(),
+            )
+        };
+        let pvalue = Term::new(
+            TermNode::If {
+                cond: variable(&alias),
+                then: variable(&f),
+                otherwise: variable(&sibling),
+            },
+            default_location(),
+        );
+        // These are dependency inventory fixtures, not a typed runtime query.
+        let program = rec(
+            &f,
+            int.clone(),
+            value.clone(),
+            rec(
+                &sibling,
+                int,
+                value.clone(),
+                let_in(
+                    &alias,
+                    variable(&f),
+                    rec(
+                        &direct,
+                        boolean.clone(),
+                        variable(&alias),
+                        rec(&cross, boolean, pvalue, value),
+                    ),
+                ),
+            ),
+        );
+        let mut metadata = Metadata::default();
+        for n in [&direct, &cross] {
+            metadata.entry(n).property = Some(Property {
+                samples: Some(Literal::Int(DecimalInt(2.into()))),
+            });
+        }
+        let targets = HashSet::from([f.clone()]);
+        let originally_open = HashSet::from([f, sibling]);
+        let reg = ConstructorRegistry::default();
+        let PropertyPlan::Ready { corpora } = prepare_for_targets(
+            &TypingContext::new(vec![]),
+            &program,
+            &metadata,
+            &reg,
+            &FreshCounter::default(),
+            1000,
+            TargetPropertyScope {
+                selected: &targets,
+                originally_open: &originally_open,
+            },
+        ) else {
+            panic!("expected explicit member plan")
+        };
+        assert_eq!(corpora.len(), 1);
+        assert_eq!(corpora[0].name, direct);
+        assert_eq!(corpora[0].cases.len(), 2);
+    }
+
     #[test]
     fn input_validation_checks_dependency_slice_not_unrelated_sketch() {
         let reg = ConstructorRegistry::default();

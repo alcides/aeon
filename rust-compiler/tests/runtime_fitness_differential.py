@@ -302,6 +302,8 @@ def corpus():
             query["request"]["corpora"] = corpora
             yield query
 
+    yield from mutual_corpus()
+
     # Real counters in a controlled temporary directory (no host writes).
     yield q("resource_backend")
     for initial, before, after, fail in (
@@ -388,6 +390,98 @@ def corpus():
         query["op"] = "assessment"
         query["request"].update(kind="source", candidates=[term(int_lit(value))], capacity=4, seed="7", resource=True)
         yield query
+
+
+def mutual_corpus():
+    # The source requirement cache reconstructs a whole contiguous mutual
+    # suffix once per member. It does NOT share the singleton prefix and
+    # expression-collection semantics. Exercise both, including source's
+    # later-member split quirk, with real executable core closures/effects.
+    f, g, x, y, h, h2, req, objective, prop, z, side = [
+        n(t, 900 + i)
+        for i, t in enumerate(("f", "g", "x", "y", "hf", "hg", "require", "objective", "property", "z", "side"))
+    ]
+    fn = Y.AbstractionType(x, I, I)
+    fn2 = Y.AbstractionType(y, I, I)
+    gid = 77
+
+    def rec(name, ty, value, body):
+        return T.Rec(name, ty, value, body, mutual_group_id=gid)
+
+    def call(name, arg):
+        return T.Application(T.Var(name), arg)
+
+    def arithmetic(op, l, r):
+        return app(op, l, r)
+
+    def program(value, *, anchor, sibling_call, recursive=False, eager=False, unrelated=False):
+        candidate = T.Hole(h if anchor == f else h2) if value is None else int_lit(value)
+        f_body = candidate if anchor == f else int_lit(2)
+        g_body = candidate if anchor == g else int_lit(1)
+        if sibling_call == "forward":
+            f_body = arithmetic("+", f_body, call(g, T.Var(x)))
+        elif sibling_call == "backward":
+            g_body = arithmetic("+", g_body, call(f, T.Var(y)))
+        elif recursive:
+            f_body = T.If(
+                arithmetic("==", T.Var(x), int_lit(0)), f_body, call(g, arithmetic("-", T.Var(x), int_lit(1)))
+            )
+            g_body = T.If(
+                arithmetic("==", T.Var(y), int_lit(0)), g_body, call(f, arithmetic("-", T.Var(y), int_lit(1)))
+            )
+        which = f if sibling_call != "backward" else g
+        score = call(which, int_lit(2))
+        tail = chain(
+            [
+                (req, T.If(arithmetic(">=", score, int_lit(3)), int_lit(0), int_lit(1))),
+                (objective, score),
+                (prop, T.Abstraction(z, arithmetic("==", call(which, T.Var(z)), int_lit(3)))),
+            ]
+        )
+        if unrelated:
+            tail = T.Let(EXTRA, app("native", T.Literal("1 // 0", S)), tail)
+        if eager:
+            tail = rec(side, I, printed(T.Literal("group", S), int_lit(0)), tail)
+        return rec(f, fn, T.Abstraction(x, f_body), rec(g, fn2, T.Abstraction(y, g_body), tail))
+
+    corpus = {
+        "name": encode("name", prop),
+        "args": [[encode("name", z), encode("type", I)]],
+        "cases": [[term(int_lit(v))] for v in (0, 1, 2)],
+        "case_types": [[encode("type", I)]] * 3,
+    }
+    for anchor, sibling, recursive in (
+        (f, "forward", False),
+        (f, "backward", False),
+        (f, "none", True),
+        (g, "forward", False),
+        (g, "backward", False),
+        (g, "none", True),
+    ):
+        for mode, goals in (
+            ("cache", [goal(req, 0, "require"), goal(objective)]),
+            ("require_only", [goal(req, 0, "require")]),
+            ("expression", [goal(objective)]),
+            ("property", [goal(prop, kind="property")]),
+        ):
+            kwargs = dict(anchor=anchor, sibling_call=sibling, recursive=recursive)
+            yield q(
+                "bundled_fitness",
+                original=term(program(None, **kwargs)),
+                function=encode("name", anchor),
+                goals=goals,
+                completed=[term(program(v, **kwargs)) for v in (0, 2, 2, 3, 2)],
+                corpora=[corpus] if mode == "property" else [],
+            )
+    for eager, unrelated in ((True, False), (False, True), (True, True)):
+        kwargs = dict(anchor=f, sibling_call="forward", eager=eager, unrelated=unrelated)
+        yield q(
+            "bundled_fitness",
+            original=term(program(None, **kwargs)),
+            function=encode("name", f),
+            goals=[goal(req, 0, "require"), goal(objective), goal(objective)],
+            completed=[term(program(v, **kwargs)) for v in (0, 2, 2, 3, 2)],
+        )
 
 
 def resource_oracle(r):
@@ -529,6 +623,16 @@ def oracle(r):
         result = actual(t, ctx)
         if isinstance(t, (T.Let, T.Rec)) and isinstance(t.body, T.Var) and t.body.name == t.var_name:
             order.append(encode("name", t.var_name))
+        elif isinstance(t, T.Rec) and t.mutual_group_id is not None:
+            # Cache invokes the actual full group with the requested
+            # member as tail. Record the observable query, not root name.
+            members = []
+            node = t
+            while isinstance(node, T.Rec) and node.mutual_group_id == t.mutual_group_id:
+                members.append(node.var_name)
+                node = node.body
+            if isinstance(node, T.Var) and node.name in members:
+                order.append(encode("name", node.name))
         return result
 
     with patch.object(fitness_eval, "aeon_eval", observe):

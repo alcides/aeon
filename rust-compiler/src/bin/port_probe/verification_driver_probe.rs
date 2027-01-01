@@ -19,6 +19,11 @@ pub struct SurroundingSketch {
     entries: Vec<Entry>,
 }
 #[derive(Deserialize)]
+pub struct MemberPropertyRequest {
+    selected: Vec<String>,
+    fills: Vec<(String, aeon_compiler::ast::Literal)>,
+}
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     SynthesisScope {
@@ -261,6 +266,8 @@ pub enum Request {
         timeout_ms: u32,
         #[serde(default)]
         backends: Option<Vec<aeon_compiler::property_sampling::InputBackend>>,
+        #[serde(default)]
+        member: Option<MemberPropertyRequest>,
     },
     PropertySamples {
         ty: Type,
@@ -1587,6 +1594,7 @@ pub fn run(req: Request) -> Value {
             path,
             timeout_ms,
             backends,
+            member,
         } => {
             use aeon_compiler::{
                 compilation::{CompilationSession, CompileOptions},
@@ -1608,6 +1616,84 @@ pub fn run(req: Request) -> Value {
             );
             if !outcome.accepted() {
                 return json!({"error":"SourceRejected","reason":format!("{:?}",outcome.errors)});
+            }
+            if let Some(member) = member {
+                use aeon_compiler::{
+                    ast::{Literal, TermNode, default_location},
+                    property_sampling::{TargetPropertyScope, prepare_for_targets},
+                    search_worklist::substitute_holes_map,
+                    synthesis_problem::raw_hole_targets,
+                };
+                use std::collections::{HashMap, HashSet};
+                let unit = outcome.unit.expect("accepted unit");
+                let Ok(linked) = session.link_unit(&unit) else {
+                    return json!({"error":"link failed"});
+                };
+                let Ok(targets) = raw_hole_targets(&linked.core) else {
+                    return json!({"error":"target inventory failed"});
+                };
+                let mut selected = HashSet::new();
+                for name in member.selected {
+                    let mut matches = targets.iter().filter(|(n, _)| n.pretty() == name);
+                    let Some((n, _)) = matches.next() else {
+                        return json!({"error":"missing selected owner"});
+                    };
+                    if matches.next().is_some() {
+                        return json!({"error":"ambiguous selected owner"});
+                    }
+                    selected.insert(n.clone());
+                }
+                let originally_open = targets
+                    .iter()
+                    .map(|(n, _)| n.clone())
+                    .collect::<HashSet<_>>();
+                let mut sketch = linked.core.clone();
+                for (hole, value) in member.fills {
+                    let mut matching = targets
+                        .iter()
+                        .flat_map(|(_, hs)| hs)
+                        .filter(|n| n.pretty() == hole);
+                    let Some(name) = matching.next() else {
+                        return json!({"error":"missing fill"});
+                    };
+                    if matching.any(|other| other != name) {
+                        return json!({"error":"ambiguous fill"});
+                    }
+                    let ty = Type::builtin(match &value {
+                        Literal::Bool(_) => "Bool",
+                        Literal::Int(_) => "Int",
+                        Literal::Float(_) => "Float",
+                        Literal::String(_) => "String",
+                        Literal::Unit => "Unit",
+                    });
+                    let replacement = Term::new(
+                        TermNode::Literal {
+                            literal: value.into(),
+                            ty,
+                        },
+                        default_location(),
+                    );
+                    let Ok(next) = substitute_holes_map(
+                        &sketch,
+                        &HashMap::from([(name.clone(), replacement)]),
+                    ) else {
+                        return json!({"error":"fill substitution failed"});
+                    };
+                    sketch = next;
+                }
+                let plan = prepare_for_targets(
+                    &linked.context,
+                    &sketch,
+                    &linked.metadata,
+                    &unit.registry,
+                    &session.display_counter(),
+                    timeout_ms,
+                    TargetPropertyScope {
+                        selected: &selected,
+                        originally_open: &originally_open,
+                    },
+                );
+                return json!({"property_plan":plan});
             }
             match session.synthesis_property_plan_with_backends(
                 &outcome.unit.expect("accepted unit"),

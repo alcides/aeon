@@ -28,6 +28,15 @@ pub enum Request {
         #[serde(default)]
         detail: bool,
     },
+    MemberFitness {
+        cwd: PathBuf,
+        package: PathBuf,
+        path: PathBuf,
+        owner: String,
+        sibling_fills: Vec<(String, Literal)>,
+        candidates: Vec<Literal>,
+        timeout_ms: u32,
+    },
     JointAcceptance {
         cwd: PathBuf,
         package: PathBuf,
@@ -105,6 +114,187 @@ pub fn run(req: Request) -> Value {
                 }
                 Err(e) => json!({"error":e}),
             }
+        }
+        Request::MemberFitness {
+            cwd,
+            package,
+            path,
+            owner,
+            sibling_fills,
+            candidates,
+            timeout_ms,
+        } => {
+            use aeon_compiler::{
+                ast::{DecimalInt, TypeNode},
+                decorators::{Goal, GoalKind, GoalLength},
+                property_sampling::{PropertyPlan, TargetPropertyScope, prepare_for_targets},
+                runtime::{BundledFitness, RuntimeSpecEnd},
+                search_worklist::substitute_holes_map,
+                synthesis_assessment::verification_observation,
+                synthesis_problem::{raw_hole_targets, without_main_placeholder},
+                verification_driver::{CheckOptions, CheckedCore},
+            };
+            use std::collections::HashSet;
+            let mut s = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = s.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(false),
+                    ..Default::default()
+                },
+            );
+            if !outcome.accepted() {
+                return json!({"compile_errors":format!("{:?}",outcome.errors)});
+            }
+            let unit = outcome.unit.unwrap();
+            let Ok(linked) = s.link_unit(&unit) else {
+                return json!({"link_error":true});
+            };
+            let Ok(targets) = raw_hole_targets(&linked.core) else {
+                return json!({"missing_targets":true});
+            };
+            let Some((function, holes)) = targets.iter().find(|(n, _)| n.pretty() == owner) else {
+                return json!({"missing_owner":true});
+            };
+            if holes.len() != 1 {
+                return json!({"ambiguous_member":true});
+            }
+            let hole = &holes[0];
+            let literal = |value: Literal| {
+                let ty = Type::builtin(match &value {
+                    Literal::Bool(_) => "Bool",
+                    Literal::Int(_) => "Int",
+                    Literal::Float(_) => "Float",
+                    Literal::String(_) => "String",
+                    Literal::Unit => "Unit",
+                });
+                Term::new(
+                    TermNode::Literal {
+                        literal: value.into(),
+                        ty,
+                    },
+                    default_location(),
+                )
+            };
+            let Ok(mut sketch) = without_main_placeholder(&linked.core) else {
+                return json!({"missing_core":true});
+            };
+            for (name, value) in sibling_fills {
+                let mut matching = targets
+                    .iter()
+                    .flat_map(|(_, hs)| hs)
+                    .filter(|n| n.pretty() == name);
+                let Some(n) = matching.next() else {
+                    return json!({"missing_fill":true});
+                };
+                if n == hole || matching.any(|other| other != n) {
+                    return json!({"ambiguous_fill":true});
+                }
+                let Ok(next) =
+                    substitute_holes_map(&sketch, &HashMap::from([(n.clone(), literal(value))]))
+                else {
+                    return json!({"fill_error":true});
+                };
+                sketch = next;
+            }
+            let original_targets = targets
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect::<HashSet<_>>();
+            let plan = prepare_for_targets(
+                &linked.context,
+                &sketch,
+                &linked.metadata,
+                &unit.registry,
+                &s.display_counter(),
+                timeout_ms,
+                TargetPropertyScope {
+                    selected: &HashSet::from([function.clone()]),
+                    originally_open: &original_targets,
+                },
+            );
+            let PropertyPlan::Ready { corpora } = plan else {
+                return json!({"property_plan":plan});
+            };
+            // Actual owner-only goals plus eligible corpora: no copying of
+            // unrelated sibling goals. This is the runtime fitness seam,
+            // not the full adapt_example_metadata or search orchestration.
+            let mut goals = linked
+                .metadata
+                .get(function)
+                .and_then(|e| e.goals.clone())
+                .unwrap_or_default();
+            goals.extend(corpora.iter().map(|c| Goal {
+                function: c.name.clone(),
+                kind: GoalKind::Property,
+                length: GoalLength::Integer(DecimalInt(1.into())),
+                minimize: true,
+            }));
+            let kinds = goals.iter().map(|g| json!(g.kind)).collect::<Vec<_>>();
+            let property_names = corpora.iter().map(|c| c.name.pretty()).collect::<Vec<_>>();
+            let mut fitness = match BundledFitness::with_properties(
+                &sketch,
+                function,
+                &goals,
+                &corpora,
+                &unit.registry,
+                timeout_ms,
+            ) {
+                Ok(f) => f,
+                Err(end) => return json!({"setup_end":end}),
+            };
+            let (_, setup) = fitness.take_setup_effects();
+            let mut results = vec![];
+            for value in candidates {
+                let Ok(completed) =
+                    substitute_holes_map(&sketch, &HashMap::from([(hole.clone(), literal(value))]))
+                else {
+                    return json!({"fill_error":true});
+                };
+                let Ok(remaining) = aeon_compiler::theorem_completion::get_holes(&completed) else {
+                    return json!({"inventory_error":true});
+                };
+                if !remaining.is_empty() {
+                    return json!({"unfilled":true});
+                }
+                let checked = CheckedCore::check(
+                    &linked.context,
+                    &completed,
+                    &Type::new(TypeNode::Top, default_location()),
+                    &mut s.display_counter(),
+                    &unit.registry,
+                    CheckOptions {
+                        timeout_ms,
+                        source_path: None,
+                        strict_decidable: false,
+                    },
+                );
+                let observation = verification_observation(&checked);
+                if !observation.conclusive {
+                    return json!({"unverified":true});
+                }
+                if !observation.value {
+                    results.push(json!({"status":"type_rejected","score_bits":[],"output":""}));
+                    continue;
+                }
+                let report = fitness.evaluate(&completed, timeout_ms);
+                let status = match &report.end {
+                    RuntimeSpecEnd::Passed => "passed",
+                    RuntimeSpecEnd::Rejected { .. } => "rejected",
+                    RuntimeSpecEnd::Error { .. } => "invalid",
+                    _ => return json!({"guard":report.end}),
+                };
+                results.push(
+                    json!({"status":status,"score_bits":report.score_bits,"output":report.output}),
+                );
+            }
+            json!({"goals":kinds,"properties":property_names,"setup_output":setup,"scores":results})
         }
         Request::JointAcceptance {
             cwd,

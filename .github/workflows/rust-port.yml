@@ -100,7 +100,7 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/joint_smt_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native bounded CNF structural contract without Python PATH
         run: .venv/bin/python rust-compiler/tests/bounded_cnf_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
-      - name: Native deterministic property corpus sampling without Python PATH
+      - name: Native deterministic property corpus and original member scope without Python PATH
         run: .venv/bin/python rust-compiler/tests/property_sampling_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native seeded lazy typed walks without Python PATH
         run: .venv/bin/python rust-compiler/tests/search_walk_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
@@ -120,7 +120,7 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/literal_model_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native recursive source-unit and linker smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/compilation_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
-      - name: Native Contata whole-group acceptance and trace-guided refinement (Python absent from PATH)
+      - name: Native Contata member fitness, whole-group acceptance and trace-guided refinement (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/contata_refinement_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native core metadata and VC-display smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/core_display_smoke.py --probe rust-compiler/target/debug/aeon-port-probe

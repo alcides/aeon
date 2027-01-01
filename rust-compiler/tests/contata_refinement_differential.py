@@ -260,6 +260,128 @@ def oracle_joint(r):
     return {"accepted": accepted, "examples": examples, "properties": properties, "skipped": skipped}
 
 
+def member_fitness_corpus():
+    base = """mutual
+  @require(f 0 >= 1)
+  @example(f 0 = 2)
+  @minimize_int(f 0)
+  def f(n:Int):Int := ?hf;
+  @require(g 0 >= 1)
+  @example(g 0 = 3)
+  @minimize_int(g 0)
+  def g(n:Int):Int := ?hg;
+end
+@property(3) def first(x:Bool):Bool := f 0=2;
+@property(4) def second(x:Bool):Bool := g 0=3;
+@property(3) def relational(x:Bool):Bool := f 0=g 0;
+"""
+    # Real source metadata and exact owner-selected property corpora over
+    # sibling stubs. The native runtime is not allowed to copy the sibling's
+    # goals or include the cross-owner property in the owner's fitness.
+    for src in (
+        base,
+        base.replace("@require(f 0 >= 1)", "").replace("@require(g 0 >= 1)", ""),
+        base.replace("@example(f 0 = 2)", "").replace("@example(g 0 = 3)", ""),
+        base.replace("@require(f 0 >= 1)", "")
+        .replace("@require(g 0 >= 1)", "")
+        .replace("@example(f 0 = 2)", "")
+        .replace("@example(g 0 = 3)", "")
+        .replace("@minimize_int(f 0)", "")
+        .replace("@minimize_int(g 0)", ""),
+        base.replace(
+            "def f(n:Int):Int := ?hf;", "def f(n:{v:Int|v>=0}):Int decreasing_by [n] := if n=0 then ?hf else g (n-1);"
+        ).replace("def g(n:Int):Int := ?hg;", "def g(n:{v:Int|v>=0}):Int decreasing_by [n] := ?hg;"),
+    ):
+        for owner, sibling in (("f", "hg"), ("g", "hf")):
+            root = Path(tempfile.mkdtemp(prefix="aeon-native-member-fitness-"))
+            path = root / "Main.ae"
+            path.write_text(src)
+            yield request(
+                "member_fitness",
+                cwd=str(root),
+                package=str(REPO / "aeon"),
+                path=str(path),
+                owner=owner,
+                sibling_fills=[(sibling, encode_literal(1))],
+                candidates=[encode_literal(v) for v in (0, 1, 2, 2, 3, 1)],
+                timeout_ms=30000,
+            )
+
+
+def oracle_member_fitness(r):
+    from aeon.core.terms import Literal
+    from aeon.core.types import t_int, t_bool, t_float, t_string
+    from aeon.core.substitutions import substitution
+    from aeon.synthesis.identification import incomplete_functions_and_holes
+    from aeon.synthesis.fitness_eval import without_main_placeholder, make_bundled_fitness_evaluator
+    from aeon.synthesis.pbt.runner import property_corpora_for_target, make_property_fitness
+    from aeon.synthesis.decorators import Goal
+    from aeon.synthesis.api import SpecificationViolation
+    from runtime_fitness_differential import score_bits
+
+    d = AeonDriver(
+        AeonConfig(no_main=True, synthesizer="enumerative", synthesis_budget=10, synthesis_ui=SilentSynthesisUI())
+    )
+    assert not d.parse(aeon_code=Path(r["path"]).read_text(), filename=r["path"])
+    original = without_main_placeholder(d.core)
+    original_targets = incomplete_functions_and_holes(d.typing_ctx, original)
+    owners = {n for n, _ in original_targets}
+    owner, holes = next((n, hs) for n, hs in original_targets if n.name == r["owner"])
+    assert len(holes) == 1
+    names = {h.name: h for _, hs in original_targets for h in hs}
+    types = {int: t_int, bool: t_bool, float: t_float, str: t_string}
+
+    def lit(raw):
+        v = decode_literal(raw)
+        return Literal(v, types[type(v)])
+
+    for name, value in r["sibling_fills"]:
+        original = substitution(original, lit(value), names[name])
+    corpora = property_corpora_for_target(
+        d.typing_ctx,
+        original,
+        d.metadata,
+        owner,
+        owners,
+        constructor_names=d.constructor_names,
+        evaluation_ctx=d.evaluation_ctx,
+    )
+    goals = list(d.metadata.get(owner, {}).get("goals", []))
+    goals.extend(Goal(minimize=True, length=1, function=c.spec.name, kind="property") for c in corpora)
+    setup = io.StringIO()
+    with contextlib.redirect_stdout(setup):
+        fitness = make_bundled_fitness_evaluator(
+            goals,
+            d.evaluation_ctx,
+            owner,
+            original,
+            [make_property_fitness(c, d.evaluation_ctx, target=owner) for c in corpora],
+        )
+    results = []
+    for value in r["candidates"]:
+        completed = substitution(original, lit(value), holes[0])
+        if not check_type(d.typing_ctx, completed, Top()):
+            results.append({"status": "type_rejected", "score_bits": [], "output": ""})
+            continue
+        out = io.StringIO()
+        status = "passed"
+        scores = []
+        try:
+            with contextlib.redirect_stdout(out):
+                scores = score_bits(fitness(completed))
+        except SpecificationViolation:
+            status = "rejected"
+        except Exception:
+            status = "invalid"
+        results.append({"status": status, "score_bits": scores, "output": out.getvalue()})
+    return {
+        "goals": [g.kind for g in goals],
+        "properties": [c.spec.name.name for c in corpora],
+        "setup_output": setup.getvalue(),
+        "scores": results,
+    }
+
+
 def corpus():
     f, g, h = Name("f", 6), Name("g", 7), Name("h", 8)
     f2 = Name("f", 9)
@@ -421,10 +543,13 @@ def comp(n:{x:Int|0<=x && x<6}):Bool:=even n = !(odd n);
     )
 
     yield from joint_corpus()
+    yield from member_fitness_corpus()
 
 
 def oracle(req):
     r = req["request"]
+    if r["kind"] == "member_fitness":
+        return oracle_member_fitness(r)
     if r["kind"] == "joint_acceptance":
         return oracle_joint(r)
     if r["kind"] == "accumulate":

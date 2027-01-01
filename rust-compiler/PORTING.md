@@ -7148,3 +7148,82 @@ synthesis and public LSP/CLI.
   until these are integrated with the new joint gate; later Contata
   version-space fast path, additional backends, tactics/deterministic
   budgets, public API and LSP, GPU. Python remains authoritative.
+
+## Checkpoint 95: original member scope and real bundled mutual fitness
+
+- Port native property selection over the current filled sketch and the
+  original open-owner set, including actual Rec/Let dependencies,
+  transitive unavailable owners, malformed relevant skips before
+  cross-owner exclusion, and unchanged random-search input corpora.
+  This distinguishes independent owner fitness from the all-property
+  joint acceptance introduced at checkpoint 94. **21 new compiled
+  source member-plan comparisons** exercise sibling substitutions,
+  transitive and unrelated dependencies, frozen input-construction
+  exclusions, and actual scalar/ADT property preparation.
+- Preserve source-specific contiguous mutual Rec evaluation for
+  mandatory requirement slices: reconstruct the entire suffix group
+  once per not-yet-computed member in the same prior context, then
+  extend the context together. Cache actual results only within the
+  same candidate. Prebind/expression paths intentionally retain the
+  source singleton Rec semantics, including the later-anchor missing
+  sibling hazard. **27 new actual bundled runtime comparisons** cover
+  real recursive closures, forward/backward dependencies, cache reuse,
+  later anchors, mandatory/property/ordinary fitness, repeated effects,
+  exact numeric score bits and ordinary runtime failures.
+- Add **10 actual compiled source member-fitness comparisons** (60
+  candidate checks) selecting genuine owner-local metadata goals and
+  eligible corpora, applying sibling and candidate fills by exact bound
+  identity, checking them with the source checker/native verifier and
+  executing the original bundled fitness/native counterpart. Compare
+  ordered objective kinds, corpus names, exact score bits, failure and
+  output; no synthetic reward or injected expected term.
+- Dedicated property smoke **111 scalar comparisons / 2,231 checked
+  samples**, **77 real source ADT/backend/member cases** (62 prepared,
+  15 explicitly unsupported; 372 values); assessment smoke **604
+  actual requests** (1018 random attempts, 86 first-valid/2 budget),
+  Contata smoke **135 actual comparisons +7 native guards** and runtime
+  smoke 247 property trials, 104 scalar checks, 26 solver candidates.
+  All passed, with one different valid Contata core independently
+  rederived in the dedicated smoke. Two additional native unit tests.
+- Exact locked all-target/all-feature build, **342 library +1 CLI
+  required-LLVM Rust tests**, strict Clippy/fmt/table/precommit pass on
+  the exact final code. The required suite's first contended run had one
+  existing search timeout; the full unchanged rerun passed. Standalone
+  LLVM NDArray smoke **588 actual source machine comparisons / zero
+  mismatches**, LLVM 19.1.7; smaller isolated transport batches resolved
+  a prior transport timeout without changing any program deadline.
+- Installed CLI unchanged-scope tests passed: synthesis 95 exact +8
+  guards; normal 49 exact plus error/cache/guards; check 43 invocations;
+  runtime contracts 10 exact, 15 blame, 14 disabled, one unsupported;
+  46 artifact invocations (14 independent source comparisons); both
+  LLVM CLI modes 65 exact results each plus resource/library/contract
+  guards. No default CLI cutover.
+- All 131 original focused source test cases passed across the original
+  run and unchanged retries (127 initially, one PBE retry, final three
+  under idle in 15.79s); the earlier budget exhaustions are not silently
+  recategorized or hidden.
+- Hosted checkpoint 94 Rust and Docs workflows succeeded; the existing
+  Python dependency drift remains separate (31 cvc5 construction
+  API failures, one removed sklearn classifier; 7,550 passes, 303
+  skips, 30 subtests; optional MCTS same API issue, 42 passes). No source
+  production or dependency edits to mask this.
+- Full aggregate on byte-for-byte identical locked binaries completed
+  **04:22 UTC 1 January 2027: 69,606 actual differential requests,
+  zero comparison-contract mismatches**. An earlier contended aggregate
+  produced two mismatches in unchanged abduction-related queries
+  (search_lazy_walk and search_abduced_branches), including nondeterministic
+  fallback on isolated retry; the clean run used unchanged corpus,
+  per-program deadlines and two isolated LLVM transport workers with
+  batch size 16. Another interrupted run has no claimed result. Two
+  preexisting nonunique stream model sequences were independently
+  validated (17 native / 12 source values); the Contata property core
+  matched in this aggregate. The exact final probe SHA256 is
+  `3e86c4833cba34b1aadbadf390da2d918f1c4126f5635c2d8c7161d598e36aca`;
+  installed CLI SHA256
+  `24c3de72180b9c511dfe5d120c9bc776beb462ca9594949426cebdc7da77f902`.
+- Next: actual source-style member constructor/adapter for IO examples,
+  owner goals and backend search validators, then round-wise metadata
+  refinement and whole-group gate. Keep public relational co-synthesis
+  explicitly guarded until independently validated. Contata version-space
+  fast path, additional backends/tactics/budgets, public API/LSP and GPU
+  remain staged, not claimed complete; Python remains authoritative.

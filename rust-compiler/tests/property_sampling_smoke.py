@@ -17,7 +17,7 @@ def main():
     args = parser.parse_args()
     logger.disable("aeon")
     requests = list(fixture.scalar_corpus())
-    adt_requests = list(fixture.adt_corpus()) + list(fixture.backend_corpus())
+    adt_requests = list(fixture.adt_corpus()) + list(fixture.backend_corpus()) + list(fixture.member_corpus())
     proc = subprocess.run(
         [str(args.probe.resolve())],
         input="".join(json.dumps(q) + "\n" for q in requests + adt_requests),
