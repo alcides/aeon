@@ -1,0 +1,422 @@
+//! Synthesis-local checked scalar refinement examples. A sampled witness
+//! is not a label unless the separate relation solver proves uniqueness.
+use crate::{
+    ast::{Liquid, LiquidNode, Literal, Term, TermNode, Type, TypeNode, default_location},
+    core_check::Checker,
+    core_typing::TypingContext,
+    core_value_substitute::substitution_in_type,
+    decorators::{FunctionMetadata, GroundValue, IoExample},
+    entailment::{entailment, entailment_context},
+    inductives::ConstructorRegistry,
+    kind::Kind,
+    name::{FreshCounter, Name},
+    property_sampling::PropertyCorpus,
+    smt_solver::{RelationOptions, checked_scalar_relation, prepare_model_clauses},
+    synthesis_examples::{AdaptedExamples, adapt_examples},
+    vcs::Constraint,
+    well_formed::wellformed,
+};
+use serde::Serialize;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", content = "reason", rename_all = "snake_case")]
+pub enum ExampleError {
+    Unsupported(String),
+    NoCheckedExamples(String),
+}
+type Result<T> = std::result::Result<T, ExampleError>;
+fn unsupported(e: impl std::fmt::Debug) -> ExampleError {
+    ExampleError::Unsupported(format!("{e:?}"))
+}
+#[derive(Debug, Clone, Copy)]
+pub struct ExampleOptions {
+    pub max_examples: usize,
+    pub budget_ms: u32,
+    pub seed: u32,
+    // Opt-in test only; never supplied by a production driver.
+    #[cfg(feature = "parity-probe")]
+    pub semantic_validation: bool,
+}
+impl Default for ExampleOptions {
+    fn default() -> Self {
+        Self {
+            max_examples: 32,
+            budget_ms: 2000,
+            seed: 0,
+            #[cfg(feature = "parity-probe")]
+            semantic_validation: false,
+        }
+    }
+}
+
+impl ExampleOptions {
+    fn solver_timeout(self) -> u32 {
+        #[cfg(feature = "parity-probe")]
+        if self.semantic_validation {
+            return 2000;
+        }
+        200
+    }
+    fn solver_rlimit(self) -> Option<u32> {
+        #[cfg(feature = "parity-probe")]
+        if self.semantic_validation {
+            return Some(1_000_000);
+        }
+        None
+    }
+}
+
+#[derive(Serialize)]
+pub struct RefinementExamples {
+    pub io_params: Vec<Name>,
+    pub refinement_examples: Vec<IoExample>,
+    pub refinement_examples_unique: bool,
+    pub refinement_examples_complete: bool,
+    /// Diagnostic evidence: false uniqueness/coverage may be inconclusive,
+    /// not a proven counterexample or a proven incomplete input set.
+    pub sample_end: &'static str,
+    pub uniqueness_unknown: usize,
+    pub coverage_unknown: bool,
+    pub rejected_rows: usize,
+    #[serde(skip)]
+    targets: Vec<Type>,
+    #[serde(skip)]
+    prefix: TypingContext,
+    #[serde(skip)]
+    output: Type,
+    #[serde(skip)]
+    solver_timeout_ms: u32,
+}
+fn scalar_base(ty: &Type) -> Option<Type> {
+    let base = ty.base();
+    if matches!(&*base.node, TypeNode::Constructor { name, args, refinements }
+        if name.id() == &0.into() && matches!(name.pretty(), "Int" | "Bool")
+        && args.is_empty() && refinements.is_empty())
+    {
+        Some(base)
+    } else {
+        None
+    }
+}
+fn literal_term(value: &Literal, ty: &Type) -> Option<Term> {
+    let base = scalar_base(ty)?;
+    if !matches!((value, &*base.node),
+        (Literal::Int(_), TypeNode::Constructor { name, .. }) if name.pretty() == "Int")
+        && !matches!((value, &*base.node),
+        (Literal::Bool(_), TypeNode::Constructor { name, .. }) if name.pretty() == "Bool")
+    {
+        return None;
+    }
+    Some(Term::new(
+        TermNode::Literal {
+            literal: value.clone().into(),
+            ty: base,
+        },
+        default_location(),
+    ))
+}
+fn checked(
+    ctx: &TypingContext,
+    term: &Term,
+    ty: &Type,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    timeout_ms: u32,
+) -> bool {
+    if !matches!(wellformed(ctx, ty, &Kind::Star, fresh), Ok(true)) {
+        return false;
+    }
+    let mut checker = Checker::new(fresh, registry).with_native_entailment(timeout_ms);
+    let Ok(goal) = checker.check(ctx, term, ty) else {
+        return false;
+    };
+    entailment(ctx, goal, fresh, registry, timeout_ms).proved()
+}
+impl RefinementExamples {
+    pub fn matches(
+        &self,
+        outputs: &[GroundValue],
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+    ) -> bool {
+        outputs.len() == self.targets.len()
+            && outputs.iter().zip(&self.targets).all(|(out, ty)| {
+                let GroundValue::Scalar(out) = out else {
+                    return false;
+                };
+                literal_term(out, &self.output).is_some_and(|term| {
+                    checked(
+                        &self.prefix,
+                        &term,
+                        ty,
+                        fresh,
+                        registry,
+                        self.solver_timeout_ms,
+                    )
+                })
+            })
+    }
+    pub fn apply_metadata(&self, entry: &mut FunctionMetadata) {
+        entry.io_params = Some(self.io_params.clone());
+        if self.refinement_examples_unique {
+            entry.io_examples = Some(self.refinement_examples.clone());
+            entry.constructor_io_examples = Some(self.refinement_examples.clone());
+            let numeric = self
+                .refinement_examples
+                .iter()
+                .map(|(ins, out)| {
+                    ins.iter()
+                        .chain(std::iter::once(out))
+                        .map(|v| match v {
+                            GroundValue::Scalar(v @ Literal::Int(_)) => Some(v.clone()),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+                .collect::<Option<Vec<_>>>();
+            if numeric.is_some() {
+                entry.training_data = numeric;
+            }
+        }
+    }
+}
+
+pub fn derive_refinement_examples(
+    ctx: &TypingContext,
+    program: &Term,
+    owner: &Name,
+    hole: Option<&Name>,
+    options: ExampleOptions,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Result<RefinementExamples> {
+    let started = Instant::now();
+    let mut prefix = ctx.snapshot();
+    let mut target = program;
+    let (mut declared, mut body) = loop {
+        match &*target.node {
+            TermNode::Rec {
+                var_name,
+                var_type,
+                var_value,
+                body,
+                ..
+            } => {
+                if var_name == owner {
+                    break (var_type.clone(), var_value);
+                }
+                prefix = prefix.with_var(var_name.clone(), var_type.clone());
+                target = body;
+            }
+            TermNode::Let { var_name, body, .. } if var_name != owner => target = body,
+            _ => {
+                return Err(ExampleError::Unsupported(
+                    "Example generation requires a top-level function".into(),
+                ));
+            }
+        }
+    };
+    let mut params = Vec::new();
+    while let (
+        TypeNode::Abstraction {
+            var_name: binder,
+            var_type,
+            result,
+            ..
+        },
+        TermNode::Abstraction {
+            var_name,
+            body: next,
+        },
+    ) = (&*declared.node, &*body.node)
+    {
+        params.push((var_name.clone(), var_type.clone()));
+        let var = Term::new(
+            TermNode::Var {
+                name: var_name.clone(),
+            },
+            default_location(),
+        );
+        declared =
+            substitution_in_type(result, &var, binder, fresh, registry).map_err(unsupported)?;
+        body = next;
+    }
+    while let TermNode::Let { body: next, .. }
+    | TermNode::Rec { body: next, .. }
+    | TermNode::Annotation { expr: next, .. } = &*body.node
+    {
+        body = next;
+    }
+    if !matches!(&*body.node, TermNode::Hole { name } if hole.is_none_or(|h| h == name)) {
+        return Err(ExampleError::Unsupported(
+            "Automatic examples require a hole in the function's result position".into(),
+        ));
+    }
+    if !matches!(&*declared.node, TypeNode::Refined { refinement, .. }
+        if !matches!(*refinement.node, LiquidNode::Literal { literal: Literal::Bool(true) }))
+    {
+        return Err(ExampleError::Unsupported(format!(
+            "{} needs an output refinement to derive examples",
+            owner.pretty()
+        )));
+    }
+    if params.iter().any(|(_, ty)| scalar_base(ty).is_none()) || scalar_base(&declared).is_none() {
+        return Err(ExampleError::Unsupported(
+            "only Int/Bool refinement examples are implemented".into(),
+        ));
+    }
+    let mut sample_ctx = prefix.snapshot();
+    for (name, ty) in &params {
+        sample_ctx = sample_ctx.with_var(name.clone(), ty.clone());
+    }
+    let result_name = Name::new("example_result", fresh.fresh());
+    sample_ctx = sample_ctx.with_var(result_name.clone(), declared.clone());
+    let goal = Constraint::liquid(Liquid::literal(Literal::Bool(false)), None);
+    let vc = entailment_context(&sample_ctx, goal, fresh, registry).map_err(unsupported)?;
+    let solver_timeout_ms = options.solver_timeout();
+    let clauses =
+        prepare_model_clauses(&vc, fresh, registry, solver_timeout_ms).map_err(unsupported)?;
+    let mut bindings = params.clone();
+    bindings.push((result_name, declared.clone()));
+    let mut targets = Vec::new();
+    let mut checked_targets = std::collections::HashMap::new();
+    let relation = checked_scalar_relation(
+        &clauses,
+        &bindings,
+        registry,
+        RelationOptions {
+            max_rows: options.max_examples,
+            budget: Duration::from_millis(options.budget_ms.into()),
+            started,
+            seed: options.seed,
+            timeout_ms: solver_timeout_ms,
+            rlimit: options.solver_rlimit(),
+        },
+        |row| {
+            let mut specialised = declared.clone();
+            let mut selected: Vec<(Name, Term)> = vec![];
+            for ((name, ty), value) in params.iter().zip(row) {
+                let mut ty = ty.clone();
+                for (previous, arg) in &selected {
+                    ty = substitution_in_type(&ty, arg, previous, fresh, registry)
+                        .map_err(|e| format!("{e:?}"))?;
+                }
+                let Some(arg) = literal_term(value, &ty) else {
+                    return Ok(false);
+                };
+                if !checked(&prefix, &arg, &ty, fresh, registry, solver_timeout_ms) {
+                    return Ok(false);
+                }
+                specialised = substitution_in_type(&specialised, &arg, name, fresh, registry)
+                    .map_err(|e| format!("{e:?}"))?;
+                selected.push((name.clone(), arg));
+            }
+            let Some(arg) = literal_term(&row[params.len()], &declared) else {
+                return Ok(false);
+            };
+            if !checked(
+                &prefix,
+                &arg,
+                &specialised,
+                fresh,
+                registry,
+                solver_timeout_ms,
+            ) {
+                return Ok(false);
+            }
+            checked_targets.insert(row.to_vec(), specialised);
+            Ok(true)
+        },
+    )
+    .map_err(unsupported)?;
+    if relation.rows.is_empty() {
+        return Err(ExampleError::NoCheckedExamples(format!(
+            "No checked refinement examples for {} within the generation budget",
+            owner.pretty()
+        )));
+    }
+    let mut rows = Vec::new();
+    for row in relation.rows {
+        targets.push(
+            checked_targets
+                .remove(&row)
+                .ok_or_else(|| unsupported("missing independently checked target"))?,
+        );
+        rows.push((
+            row[..params.len()]
+                .iter()
+                .cloned()
+                .map(GroundValue::Scalar)
+                .collect(),
+            GroundValue::Scalar(row[params.len()].clone()),
+        ));
+    }
+    Ok(RefinementExamples {
+        io_params: params.into_iter().map(|(name, _)| name).collect(),
+        refinement_examples: rows,
+        refinement_examples_unique: relation.unique,
+        refinement_examples_complete: relation.complete,
+        sample_end: relation.sample_end,
+        uniqueness_unknown: relation.uniqueness_unknown,
+        coverage_unknown: relation.coverage_unknown,
+        rejected_rows: relation.rejected_rows,
+        targets,
+        prefix,
+        output: declared,
+        solver_timeout_ms,
+    })
+}
+
+#[derive(Serialize)]
+pub struct OwnerExamples {
+    pub adapted: AdaptedExamples,
+    pub derived: Option<RefinementExamples>,
+}
+pub struct OwnerExampleRequest<'a> {
+    pub context: &'a TypingContext,
+    pub program: &'a Term,
+    pub owner: &'a Name,
+    pub hole: Option<&'a Name>,
+    pub entry: &'a FunctionMetadata,
+    pub corpora: &'a [PropertyCorpus],
+    pub requires_examples: bool,
+    pub options: ExampleOptions,
+}
+pub fn adapt_owner_examples(
+    request: OwnerExampleRequest<'_>,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+) -> Result<OwnerExamples> {
+    let started = Instant::now();
+    let mut adapted = adapt_examples(
+        request.program,
+        request.owner,
+        request.entry,
+        request.corpora,
+        registry,
+        request.options.budget_ms,
+    )
+    .map_err(unsupported)?;
+    let m = &mut adapted.metadata;
+    let mut derived = None;
+    if request.requires_examples
+        && m.training_data.as_ref().is_none_or(Vec::is_empty)
+        && m.io_examples.as_ref().is_none_or(Vec::is_empty)
+        && m.constructor_io_examples.as_ref().is_none_or(Vec::is_empty)
+        && m.tactic_scripts.as_ref().is_none_or(Vec::is_empty)
+    {
+        let mut options = request.options;
+        options.budget_ms = options
+            .budget_ms
+            .saturating_sub(started.elapsed().as_millis().min(u32::MAX.into()) as u32);
+        let examples = derive_refinement_examples(request.context, request.program, request.owner,
+            request.hole, options, fresh, registry).map_err(|e| match e {
+                ExampleError::Unsupported(reason) => ExampleError::Unsupported(format!("{} needs usable @example/CSV rows, a property equality, or an output refinement: {reason}", request.owner.pretty())),
+                e => e,
+            })?;
+        examples.apply_metadata(m);
+        derived = Some(examples);
+    }
+    Ok(OwnerExamples { adapted, derived })
+}

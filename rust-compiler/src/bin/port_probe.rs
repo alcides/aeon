@@ -55,6 +55,8 @@ mod smt_prepare_probe;
 mod assessment_probe;
 #[path = "port_probe/llvm_cpu_probe.rs"]
 mod llvm_cpu_probe;
+#[path = "port_probe/refinement_examples_probe.rs"]
+mod refinement_examples_probe;
 #[path = "port_probe/refinement_exec_probe.rs"]
 mod refinement_exec_probe;
 #[path = "port_probe/runtime_probe.rs"]
@@ -95,6 +97,9 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    RefinementExamples {
+        request: Box<refinement_examples_probe::Request>,
+    },
     ContataRefinement {
         request: contata_probe::Request,
     },
@@ -295,6 +300,7 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::RefinementExamples { request } => refinement_examples_probe::run(*request),
         Request::ContataRefinement { request } => contata_probe::run(request),
         Request::VcDisplay { request } => vc_display_probe::run(request),
         Request::ModuleLink { request } => compilation_probe::run_link(request),

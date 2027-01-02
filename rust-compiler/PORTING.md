@@ -7947,3 +7947,102 @@ one-second cap is retained when the mode is not selected.
   diagnostic and public response schemas were checked unchanged
   on actual successful whole-group mappings; the extra detail
   is only explicitly requested by the new test harness.
+
+## Checkpoint 102: checked refinement-derived scalar I/O
+
+- Reference: `aeon/synthesis/refinement_examples.py::derive_refinement_examples`
+  and the final example-required fallback of
+  `aeon/synthesis/example_adapters.py::adapt_example_metadata`.
+  Native `src/refinement_examples.rs` combines the existing owner-local
+  CSV/assertion/property adapter with the real scalar refinement
+  relation. It retains the original Rec-prefix lexical judgments,
+  declaration/lambda binder substitution and exact result-hole guard;
+  original metadata is copied, not mutated. `src/smt_solver.rs` adds a
+  separate checked sampling session with native typed models, explicit
+  domains and independent uniqueness/coverage queries. No Z3 handles
+  or non-Send compiler contexts cross the scoped worker boundary.
+- Int/Bool ground inputs are independently checked in dependency order
+  and their result types specialized and checked. A witness is not an
+  exact label unless all sampled input alternatives are UNSAT; a finite
+  bound is not completeness. Report sampler termination, rejected
+  rows and inconclusive uniqueness/coverage explicitly. The source
+  adapter's relational matcher is implemented via actual native
+  typechecking of each candidate output against its specialized
+  type. Only unique Int-only rows get numeric training data in this
+  implemented stage. Nonunique rows retain their relational matcher
+  and do not supply invented labels.
+- New standalone source differential smoke (native PATH empty of
+  Python): **37 real compiled fixtures, 92 independently source-checked
+  native witnesses, zero mismatches** in each of two separately run
+  gates. Four additional actual reference-supported Unit, String,
+  Float and ADT fixtures verify explicit native staged refusal. Per
+  gate: 29 matched success statuses (including pre-existing metadata
+  precedence without derivation), five matched unsupported cases,
+  three matched no-checked-examples cases, four explicit staged
+  guards. Negative/large integers (beyond i64), finite and infinite
+  domains, dependent parameters, Boolean outputs, nullary, nonunique
+  outputs and altered relational matches, no examples and exact cap
+  vs actual exhaustion, contradictory refinements, missing owner,
+  correct/wrong/nested holes, zero budget, CSV/numeric/explicit
+  assertion precedence are exercised. Checked witnesses independently
+  satisfy source type judgments and actual source SMT SAT plus
+  alternative-output/coverage queries; exact finite input sets and
+  binder identities match. No implicit unknown or rejected ground
+  witness accepted in these successful gates. Arbitrary incomplete
+  model order is not normalized into an exact parity claim.
+- The ordinary gate retains the original 2s sampling budget and
+  200ms per-solver check; actual maximum observed adapter times on
+  these fixtures were 202.3ms source and 506.5ms native (adapter times,
+  excluding compilation, process startup and independent comparator).
+  The finite-semantic test-only probe uses the source's native
+  deterministic SMT resource limit (1,000,000 units), same native
+  sampler/uniqueness rlimit and explicit 2s native check safety ceiling
+  within a 5s envelope; maximum adapter times 1,136.8ms and 1,267.5ms.
+  Production limits remain intact. An earlier 5s envelope **without**
+  the separate solver safety/resource mode failed on a source
+  no-checked-examples status (case 9, 488.8ms source vs 299.7ms native
+  returning five rows). That run is retained as a real discrepancy,
+  not counted as semantic success or a retrospectively proven timeout.
+  The subsequent distinct actual source resource-mode gate verifies
+  the finite relation; the ordinary original-budget gate also passed
+  separately, without relaxing its limits. Previous local #101
+  original-budget aggregate differences remain documented.
+- The hosted #101 Rust migration workflow for exact parent
+  `caa51504313b75dae4680b332f0bbae441a59c82` (run 53310823842)
+  completed all three jobs successfully, including the unchanged
+  ordinary aggregate and the separate finite-semantic and wall
+  search/owner jobs. That is a hosted parent result, not a local
+  #102 whole-corpus rerun or a claim that the earlier serial
+  wall discrepancies were erased. The #102 CI includes both new
+  refinement-example gates alongside the unchanged prior corpus.
+- Final native all-target/all-feature build and split required-LLVM
+  Rust tests passed: 358 library + one CLI, plus the isolated original
+  one-second fallback (0.48s), 360 Rust tests total. Focused unchanged
+  Python source tests initially ran during build: 75 passed, two
+  one-second AFTA/Bustle search failures (no expression enumerated).
+  These are actual earlier source failures, not new Rust mismatches;
+  the source production code/dependencies remain unchanged.
+- Deliberate remaining scope: Unit singleton and exact Unicode String,
+  rational-only Float decode/re-encode, bounded constructive ADT
+  domains plus unbounded uniqueness/coverage, all unsupported opaque
+  or polymorphic paths, real runtime candidate relational validation
+  and archive/ranking integration for example-required public
+  backends. The new local adapter and matcher are not public
+  Contata dispatch or complete compiler parity.
+- Strict Clippy initially identified the new large probe request variant;
+  boxing that probe-only request preserves the wire protocol. Final
+  full all-feature build, strict Clippy and no-default-feature check
+  passed. The two full refinement gates were rerun with the final
+  boxed wire request: again 37 cases /92 checked witnesses /0
+  mismatches each plus four guards. Maximum final adapter times
+  were 431.0ms source and 1,756.7ms native in the semantic gate,
+  530.2ms source and 1,038.8ms native in the original-budget gate.
+  These are observations, not performance guarantees.
+- Final unchanged Contata regression smoke also passed 342 actual
+  source comparisons and 17 explicit native guards, zero mismatches;
+  this includes 1,560 generated binding terms and the independently
+  checked jointly accepted/rejected compiled mappings. The two
+  earlier Python one-second failures were rerun in isolation with
+  their original source settings, without simultaneous compilation:
+  both passed (7.29s combined test invocation). The initial failed
+  run is retained; isolation is not proof of the exact prior cause.

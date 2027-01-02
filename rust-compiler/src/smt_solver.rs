@@ -1300,6 +1300,219 @@ pub(crate) fn model_witnesses(
         })
     })
 }
+/// Checked sampling of the actual refinement relation. The callback
+/// performs the separate ground core judgment before a row may block its
+/// inputs. Uniqueness and coverage use another solver with no sample blocks.
+pub(crate) struct RelationWitnesses {
+    pub rows: Vec<Vec<Literal>>,
+    pub unique: bool,
+    pub complete: bool,
+    pub sample_end: &'static str,
+    pub uniqueness_unknown: usize,
+    pub coverage_unknown: bool,
+    pub rejected_rows: usize,
+}
+
+pub(crate) struct RelationOptions {
+    pub max_rows: usize,
+    pub budget: std::time::Duration,
+    pub started: std::time::Instant,
+    pub seed: u32,
+    pub timeout_ms: u32,
+    pub rlimit: Option<u32>,
+}
+
+pub(crate) fn checked_scalar_relation(
+    clauses: &[Clause],
+    bindings: &[(Name, Type)],
+    registry: &ConstructorRegistry,
+    options: RelationOptions,
+    mut check: impl FnMut(&[Literal]) -> Result<bool>,
+) -> Result<RelationWitnesses> {
+    if bindings.is_empty() || bindings.len() > 1024 || options.max_rows > 1024 {
+        return unsupported("refinement example resource limit");
+    }
+    let clauses = clauses
+        .iter()
+        .map(expand_clause)
+        .collect::<Result<Vec<_>>>()?;
+    // The Z3 crate requires Send on a fresh context closure. The lexical
+    // core context contains Rc binders and must stay on the caller's thread.
+    // Exchange only copied scalar tuples and ground-check verdicts; no Z3
+    // ASTs, model handles, or compiler contexts cross the thread boundary.
+    std::thread::scope(|scope| {
+        let (row_tx, row_rx) = std::sync::mpsc::sync_channel::<Vec<Literal>>(0);
+        let (check_tx, check_rx) = std::sync::mpsc::sync_channel::<Result<bool>>(0);
+        let worker = scope.spawn(move || {
+            let empty_scope = Scope::default();
+            z3::with_z3_config(&Config::new(), move || {
+                let mut t = Translator::new(&empty_scope, registry);
+                let sample = Solver::new();
+                let unique_solver = Solver::new();
+                let mut params = Params::new();
+                params.set_u32("timeout", options.timeout_ms);
+                if let Some(limit) = options.rlimit {
+                    params.set_u32("rlimit", limit);
+                }
+                unique_solver
+                    .set_params(&params)
+                    .map_err(|e| e.to_string())?;
+                for c in &clauses {
+                    let formula = counterexample_formula(&mut t, c)?;
+                    sample.assert(&formula);
+                    unique_solver.assert(&formula);
+                }
+                let vars = bindings
+                    .iter()
+                    .map(|(name, ty)| {
+                        let c = t.sorts.variable_carrier(&ty.base())?;
+                        if !matches!(c, Carrier::Int | Carrier::Bool) {
+                            return unsupported(
+                                "only Int/Bool refinement examples are implemented",
+                            );
+                        }
+                        Translator::check_symbol(&name.to_string())?;
+                        Ok(Dynamic::new_const(name.to_string(), &t.sorts.sort(&c)?))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                // Explicitly assert each parameter/output domain, as the source does,
+                // in the actual final lexical scope expanded from entailment.
+                let scope = clauses.last().ok_or("missing relation clause")?;
+                t.scope = &scope.scope;
+                t.vars.clear();
+                t.functions.clear();
+                t.abstract_members.clear();
+                t.memo.clear();
+                for (name, ty) in bindings {
+                    if let crate::ast::TypeNode::Refined {
+                        name: binder,
+                        refinement,
+                        ..
+                    } = &*ty.node
+                    {
+                        let pred = refinement
+                            .substitute(&Liquid::variable(name.clone()), binder)
+                            .map_err(|e| format!("{e:?}"))?;
+                        let domain = t.term(&pred, 0)?.as_bool()?;
+                        sample.assert(&domain);
+                        unique_solver.assert(domain);
+                    }
+                }
+                let mut report = RelationWitnesses {
+                    rows: vec![],
+                    unique: true,
+                    complete: false,
+                    sample_end: "attempt_cap",
+                    uniqueness_unknown: 0,
+                    coverage_unknown: false,
+                    rejected_rows: 0,
+                };
+                let mut seen = HashSet::new();
+                let mut input_blocks = Vec::new();
+                let arity = vars.len() - 1;
+                let mut exhausted = false;
+                for _ in 0..options.max_rows * 4 {
+                    let remaining = options.budget.saturating_sub(options.started.elapsed());
+                    if remaining.is_zero() {
+                        report.sample_end = "budget";
+                        break;
+                    }
+                    if report.rows.len() >= options.max_rows {
+                        report.sample_end = "row_cap";
+                        break;
+                    }
+                    let mut params = Params::new();
+                    params.set_u32(
+                        "timeout",
+                        remaining.as_millis().clamp(1, options.timeout_ms.into()) as u32,
+                    );
+                    params.set_u32("random_seed", options.seed);
+                    if let Some(limit) = options.rlimit {
+                        params.set_u32("rlimit", limit);
+                    }
+                    sample.set_params(&params).map_err(|e| e.to_string())?;
+                    match sample.check() {
+                        SatResult::Unsat => {
+                            exhausted = true;
+                            report.sample_end = "unsat";
+                            break;
+                        }
+                        SatResult::Unknown => {
+                            report.sample_end = "unknown";
+                            break;
+                        }
+                        SatResult::Sat => {}
+                    }
+                    let model = sample.get_model().ok_or("SAT without model")?;
+                    let values = vars
+                        .iter()
+                        .map(|v| {
+                            model
+                                .eval(v, true)
+                                .ok_or_else(|| "missing completed model value".to_owned())
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    let row = values
+                        .iter()
+                        .map(|v| crate::smt_model_values::extract(&model, v))
+                        .collect::<Result<Vec<_>>>()?;
+                    let differences = vars
+                        .iter()
+                        .zip(&values)
+                        .map(|(v, x)| v.ne(x))
+                        .collect::<Vec<_>>();
+                    row_tx
+                        .send(row.clone())
+                        .map_err(|_| "example checker disconnected")?;
+                    if !check_rx
+                        .recv()
+                        .map_err(|_| "example checker disconnected")??
+                    {
+                        report.rejected_rows += 1;
+                        sample.assert(Bool::or(&differences.iter().collect::<Vec<_>>()));
+                        continue;
+                    }
+                    // Int and Bool decoding/encoding is exact; no rounded label
+                    // identity. The empty input tuple is blocked by false.
+                    let block = Bool::or(&differences[..arity].iter().collect::<Vec<_>>());
+                    sample.assert(&block);
+                    if !seen.insert(row[..arity].to_vec()) {
+                        continue;
+                    }
+                    unique_solver.push();
+                    for (v, x) in vars[..arity].iter().zip(&values[..arity]) {
+                        unique_solver.assert(v.eq(x));
+                    }
+                    unique_solver.assert(&differences[arity]);
+                    let uniqueness = unique_solver.check();
+                    report.uniqueness_unknown += usize::from(uniqueness == SatResult::Unknown);
+                    report.unique &= uniqueness == SatResult::Unsat;
+                    unique_solver.pop(1).map_err(|e| e.to_string())?;
+                    input_blocks.push(block);
+                    report.rows.push(row);
+                }
+                if exhausted {
+                    for block in input_blocks {
+                        unique_solver.assert(block);
+                    }
+                    let coverage = unique_solver.check();
+                    report.complete = coverage == SatResult::Unsat;
+                    report.coverage_unknown = coverage == SatResult::Unknown;
+                }
+                Ok(report)
+            })
+        });
+        while let Ok(row) = row_rx.recv() {
+            if check_tx.send(check(&row)).is_err() {
+                break;
+            }
+        }
+        worker
+            .join()
+            .map_err(|_| "refinement relation solver panicked")?
+    })
+}
+
 /// Scalar-only formula translation for one semantic-minimization session.
 /// The Unit sort is deliberately created once per Z3 context, even when
 /// unused: Z3 cannot redeclare the same enumeration sort in that context.

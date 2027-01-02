@@ -4666,3 +4666,58 @@ ceiling and no implicit UNKNOWN/timeout accepted. CI executes **both**
 as separate gates; the original wall fixture is not deleted or allowed
 to pass by returning a timeout, and the original ordinary aggregate
 still covers all requests.
+
+## Checked refinement-derived examples (scalar stage)
+
+The native owner-local example-required adapter now follows the reference
+`derive_refinement_examples` for scalar Int/Bool and the fallback order
+of `adapt_example_metadata`. It operates on actual compiled recursive
+bindings, aligns declaration and lambda binder identities, ignores only
+the reference's result wrappers, and requires the actual result hole
+and a nontrivial output refinement. It preserves CSV/assertion/property
+metadata precedence without changing shared source metadata.
+
+The sampling relation is made from the actual prepared counterexample
+clauses of the projected context, with explicit domain predicates. A
+single sampler and separate unblocked uniqueness/coverage solver share a
+native Z3 context. The caller checks every decoded ground input in
+dependency order and the specialized output using the native core
+checker and entailment. Only accepted inputs block the whole input
+tuple; rejected witnesses block just their input/output tuple. Native
+Z3 handles stay on the solver worker; the lexical checker retains its
+own context and receives only copied literal tuples.
+
+For Int/Bool the raw and reconstructed encodings are exact. A uniqueness
+claim requires UNSAT of an alternative output for each checked input;
+a completeness claim requires actual sampling exhaustion and a second
+UNSAT query over all accepted input blocks. A cap, timeout, solver
+unknown or nonunique output is not such a proof. Nonunique rows remain
+relational witnesses checked by the specialized output type; exact I/O
+labels and numeric training rows are added only in the source-defined
+unique/numeric cases. The source's default 32-row/128-attempt limit,
+two-second sampling budget and 200ms per-solver check remain unchanged
+in ordinary operation.
+
+The new smoke has two independent gates. Finite-semantic characterization
+uses the actual source session's existing deterministic SMT resource
+limit (1,000,000 units), a native opt-in parity-probe resource limit of
+the same size, a 5s sample envelope and a 2s native per-check safety cap.
+The native ground checker uses its 2s safety timeout only in this test
+mode. This does not claim that SMT accounting is identical between
+language bindings or that the original deadlines are met. The distinct
+ordinary gate retains the original two-second sample and 200ms solver
+limits. Both exercise actual native compilation with Python absent
+from native PATH. All sampled native rows are independently checked in
+the original source's typed context, using exact lexical parameter IDs,
+ground source judgments, SAT of the actual witness, independent
+alternative-output queries and a coverage query. Finite complete input
+sets are compared exactly; arbitrary incomplete/nonunique solver model
+order is not. Source and native unknown results are explicit, not treated
+as success.
+
+Unit, Float, String, constructor/ADT and opaque domains remain explicit
+unsupported guards in this scalar slice. In particular a bounded ADT
+sample cannot establish unbounded uniqueness, and rounded real samples
+would require re-encoding before the independent uniqueness query. No
+public example-driven backend dispatch, archive completion, release or
+compiler cutover is implied.
