@@ -1,5 +1,8 @@
 # Aeon compilation cache
 *.aec
+# Opt-in native cache (keep private cache data and key out of Git).
+*.aen
+local-authentication.key
 
 __pycache__/
 *.py[cod]

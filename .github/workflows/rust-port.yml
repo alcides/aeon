@@ -1,0 +1,201 @@
+name: Rust compiler migration
+
+on:
+  pull_request:
+    paths:
+      - 'rust-compiler/**'
+      - 'aeon/**'
+      - 'uv.lock'
+      - 'pyproject.toml'
+      - '.github/workflows/rust-port.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'rust-compiler/**'
+      - 'aeon/**'
+      - 'uv.lock'
+      - 'pyproject.toml'
+      - '.github/workflows/rust-port.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-and-differential:
+    runs-on: ubuntu-24.04
+    # The expanded parity corpus and standalone smokes need headroom:
+    # checkpoint 58 completed every standalone check but the final
+    # aggregate step was cancelled under the 60-minute job envelope.
+    # This is an outer job cap only; keep every comparison and each
+    # individual request/transport timeout unchanged.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --frozen --extra tests --extra ml
+      - run: .venv/bin/python rust-compiler/tools/generate_core_tables.py --check
+      - run: .venv/bin/python rust-compiler/tools/generate_surface_tables.py --check
+      - run: .venv/bin/python rust-compiler/tools/generate_vc_unicode.py --check
+      - name: Install native LLVM 19 CPU JIT runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libllvm19
+      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy --component rustfmt
+      - working-directory: rust-compiler
+        run: cargo +1.101.0 fmt --all -- --check
+      - working-directory: rust-compiler
+        # z3-sys official-release API fetch; job permissions are contents: read.
+        env:
+          READ_ONLY_GITHUB_TOKEN: ${{ github.token }}
+        run: cargo +1.101.0 build --locked --all-targets --all-features
+      - working-directory: rust-compiler
+        # z3-sys official-release API fetch; job permissions are contents: read.
+        env:
+          READ_ONLY_GITHUB_TOKEN: ${{ github.token }}
+          AEON_REQUIRE_LLVM: "1"
+        # Keep the one-second real-wall fixture, but do not run it
+        # concurrently with unrelated solver-heavy unit tests.
+        run: cargo +1.101.0 test --locked --all-features -- --skip search_walk::tests::exhausted_refined_abduction_uses_actual_three_hole_fallback
+      - name: Original one-second fallback wall gate (isolated)
+        working-directory: rust-compiler
+        env:
+          READ_ONLY_GITHUB_TOKEN: ${{ github.token }}
+          AEON_REQUIRE_LLVM: "1"
+        run: cargo +1.101.0 test --locked --all-features search_walk::tests::exhausted_refined_abduction_uses_actual_three_hole_fallback -- --exact --test-threads=1
+      - working-directory: rust-compiler
+        # z3-sys official-release API fetch; job permissions are contents: read.
+        env:
+          READ_ONLY_GITHUB_TOKEN: ${{ github.token }}
+        run: cargo +1.101.0 clippy --locked --all-targets --all-features -- -D warnings
+      - name: Native linked Z3 smoke test (Python absent from PATH)
+        run: |
+          result=$(printf '%s\n' \
+            '{"op":"smt_prepare","request":{"action":{"kind":"solver_version"}}}' \
+            '{"op":"smt_prepare","request":{"action":{"kind":"verify","timeout_ms":1000,"vc":{"tag":"liquid","expr":{"node":{"tag":"literal","literal":{"tag":"bool","value":false}},"loc":{"Synthesized":{"reason":"default"}}},"loc":null}}}}' \
+            | env PATH=/nonexistent rust-compiler/target/debug/aeon-port-probe)
+          echo "$result"
+          grep -F '"value":"5.4.1.0' <<<"$result"
+          grep -F '"status":"invalid"' <<<"$result"
+          if ldd rust-compiler/target/debug/aeon-port-probe | grep -q 'libz3\.so'; then
+            echo "Expected the pinned statically linked Z3 library" >&2
+            exit 1
+          fi
+      - name: Native linked Horn and verification-prefix smoke (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/horn_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native execution and refinement folding smoke (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native Array runtime ABI (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/array_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native NDArray host storage, managed ownership and snapshots (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/ndarray_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native scalar expressions and runtime contracts (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/contract_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native real LLVM scalar CPU JIT (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/llvm_cpu_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native LLVM Array staging, managed write-back, allocation and real loop JIT (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/llvm_arrays_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native real LLVM NDArray descriptor ABI (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/llvm_ndarray_smoke.py --probe rust-compiler/target/debug/aeon-port-probe --jobs 2
+      - name: Native machine-safe LLVM refinements (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/llvm_refinements_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native whole checked-core smoke (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/verification_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native shared SMT model search and independent candidate validation (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/joint_smt_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native bounded CNF structural contract without Python PATH
+        run: .venv/bin/python rust-compiler/tests/bounded_cnf_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native deterministic property corpus and original member scope without Python PATH
+        run: .venv/bin/python rust-compiler/tests/property_sampling_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native seeded lazy typed walks without Python PATH
+        run: .venv/bin/python rust-compiler/tests/search_walk_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native synthesis assessment and full search without Python on native PATH
+        run: .venv/bin/python rust-compiler/tests/synthesis_assessment_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native typeclass evidence without Python on native PATH
+        run: .venv/bin/python rust-compiler/tests/synthesis_typeclasses_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native recursive folds and branch-first guard inference without Python PATH
+        run: .venv/bin/python rust-compiler/tests/search_abduction_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native scalar candidate runtime specifications without Python PATH
+        run: .venv/bin/python rust-compiler/tests/synthesis_runtime_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native theorem completion smoke (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/theorem_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native partial tactic-state smoke (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/tactic_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native typed literal model smoke (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/literal_model_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native recursive source-unit and linker smoke (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/compilation_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native Contata binding, denotation, scalar search, version space and joint gate (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/contata_refinement_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Constructive refinement examples independent source witness validation
+        run: .venv/bin/python rust-compiler/tests/refinement_examples_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Constructive refinement examples original two-second sampling budget
+        run: .venv/bin/python rust-compiler/tests/refinement_examples_smoke.py --probe rust-compiler/target/debug/aeon-port-probe --budget-ms 2000
+      - name: Actual owner-local PBE probe and whole-program candidate validation
+        run: .venv/bin/python rust-compiler/tests/pbe_candidate_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native typed unguided BUSTLE value-bank oracle (Python absent from target PATH)
+        run: .venv/bin/python rust-compiler/tests/bustle_bank_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Native core metadata and VC-display smoke (Python absent from PATH)
+        run: .venv/bin/python rust-compiler/tests/core_display_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
+      - name: Standalone installed native check-mode parity (outside checkout)
+        run: .venv/bin/python rust-compiler/tests/native_check_cli.py --binary rust-compiler/target/debug/aeon-native
+      - name: Standalone installed native normal CLI parity (outside checkout)
+        run: .venv/bin/python rust-compiler/tests/native_run_cli.py --binary rust-compiler/target/debug/aeon-native
+      - name: Standalone installed native ordinary and mutual synthesis CLI parity and rejection status (outside checkout)
+        run: .venv/bin/python rust-compiler/tests/native_synthesis_cli.py --binary rust-compiler/target/debug/aeon-native
+      - name: Standalone installed native runtime contract parity (outside checkout)
+        run: .venv/bin/python rust-compiler/tests/native_contract_cli.py --binary rust-compiler/target/debug/aeon-native
+      - name: Standalone installed native real LLVM scalar CLI parity (outside checkout)
+        run: .venv/bin/python rust-compiler/tests/native_llvm_cli.py --binary rust-compiler/target/debug/aeon-native
+      - name: Native authenticated artifact persistence across processes
+        run: .venv/bin/python rust-compiler/tests/native_artifact_cli.py --binary rust-compiler/target/debug/aeon-native
+      - run: .venv/bin/python rust-compiler/tests/differential.py --probe rust-compiler/target/debug/aeon-port-probe --llvm-jobs 2
+
+  finite-search-validation:
+    # Separate from the unchanged, complete differential aggregate above.
+    # Both jobs retain the original fixtures; neither masks a failure of
+    # the other. The explicit test probe mode is never a production option.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [semantic, wall]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --frozen --extra tests --extra ml
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libllvm19
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - working-directory: rust-compiler
+        env:
+          READ_ONLY_GITHUB_TOKEN: ${{ github.token }}
+        run: cargo +1.101.0 build --locked --features parity-probe --bin aeon-port-probe
+      - name: Validate finite search with independent source oracle
+        run: |
+          .venv/bin/python rust-compiler/tests/timed_search_parity.py \
+            --probe rust-compiler/target/debug/aeon-port-probe \
+            --mode ${{ matrix.mode }} --report timed-search-${{ matrix.mode }}.jsonl
+      - name: Validate actual owner search and independently check returned mappings
+        if: always()
+        run: |
+          .venv/bin/python rust-compiler/tests/timed_owner_parity.py \
+            --probe rust-compiler/target/debug/aeon-port-probe \
+            --mode ${{ matrix.mode }} --report timed-owner-${{ matrix.mode }}.jsonl
+      - name: Preserve per-case timing and outcome report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: timed-search-${{ matrix.mode }}
+          path: |
+            timed-search-${{ matrix.mode }}.jsonl
+            timed-owner-${{ matrix.mode }}.jsonl
+          if-no-files-found: warn

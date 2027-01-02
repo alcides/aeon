@@ -1,0 +1,4 @@
+[env]
+# Match the independent Python reference's solver version, not the wrapper's
+# moving release default. z3-sys downloads the official static native library.
+Z3_SYS_Z3_VERSION = "5.4.1"

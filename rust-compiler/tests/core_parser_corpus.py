@@ -1,0 +1,77 @@
+"""Core parser input corpus, distinct from the full surface-program grammar.
+
+Checkpoint 2 consumes the Python parser's output as AST characterization.
+The following checkpoint must feed these source strings independently to Rust.
+"""
+
+TERMS = [
+    "1",
+    "0",
+    "1234567890123456789012345678901234567890",
+    "-12",
+    "1.0",
+    "-0.0",
+    "1e-10",
+    "true",
+    "false",
+    '"Olá"',
+    '"\\n\\t\\u03b1"',
+    "?h",
+    "f",
+    "(+)",
+    "f x y",
+    "f[Int] x",
+    "f[Int][Bool] x",
+    "1 + 2 * 3",
+    "10 - 3 - 1",
+    "10 / 2 % 3",
+    "!true || false && true",
+    "1 < 2 == true",
+    "1 < 2 --> 3 > 2",
+    "(1 : Int)",
+    "(fun x => x) 1",
+    "fun x => fun y => x y",
+    "if true then 1 else 0",
+    "if false then 1 else if true then 2 else 3",
+    "let a = 1 in a",
+    "let a = 1; a",
+    "let f : (x:Int) -> Int = fun x => x in f 1",
+    "Λ a:B => fun x => x",
+    "Λ f:(B -> *) => fun x => x",
+    "1 # trailing comment\n+ 2",
+    "(fun x => (fun y => y)) 1 2",
+    'if true then "ola" else "adeus"',
+]
+TYPES = [
+    "Int",
+    "Bool",
+    "String",
+    "Unit",
+    "Float",
+    "Top",
+    "a",
+    "List Int",
+    "Pair Int Bool",
+    "List (List Int)",
+    "(x:Int) -> Int",
+    "(x:Int) -> (y:Bool) -> Bool",
+    "(x:((y:Int) -> Bool)) -> (y:Bool) -> Bool",
+    "{x:Int | true}",
+    "{x:Int | false}",
+    "{x:Bool | x}",
+    "{x:Bool | x == false}",
+    "{x:Int | x > 0}",
+    "(y:Int) -> {x:Int | x > y}",
+    "(y:Int) -> {z:Int | x > y}",
+    "(x:a) -> {z:a | x == z}",
+    "{x:Int where x >= 0}",
+    "forall a:B, (x:a) -> a",
+    "forall a:(B -> *), a Int",
+    "forall a:*, (x:a) -> a",
+    "(n:Int) -> (f:((x:{v:Int | v > n}) -> Int)) -> Int",
+    "(f:((x:Int) -> (y:Int) -> {v:Int | v > x + y})) -> Int",
+]
+# An independent native parser must reject malformed input, not turn it into a
+# successful probe. These are stored for the upcoming native parser checkpoint.
+INVALID_TERMS = ["", "let x = 1", "if true then 1", "fun => x", "f[", "(1 : )", "1 +", "?", '"unterminated']
+INVALID_TYPES = ["", "{x:Int | }", "(x:Int) ->", "forall a:, Int", "List (", "{x:Int | true"]
