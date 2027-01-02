@@ -74,6 +74,69 @@ def cases():
     yield "def g (x:Int) : Int := x+1; def f (x:{x:Int | x = 0}) : {r:Int | r = x+2} := ?h;", {}
 
 
+def extended_scalar_cases():
+    # The first three were explicit staged guards in checkpoint 102.
+    yield "def f (u:Unit) : {r:Int | r = 7} := ?h;", {}
+    yield 'def f (s:{s:String | s = "λ"}) : {r:String | r = s} := ?h;', {}
+    yield "def f (x:{x:Float | x = 1.5}) : {r:Float | r = x} := ?h;", {}
+    yield "def f (u:{u:Unit | u = unit}) : {r:Int | r = 7} := ?h;", {}
+    yield "def f (u:Unit) : {r:Unit | r = u} := ?h;", {}
+    yield "def f : {r:Unit | r = unit} := ?h;", {}
+    yield "def f (u:Unit) : {r:Int | r >= 0} := ?h;", {}
+    yield "def f (u:Unit) : {r:Int | r >= 0} := ?h;", {"alternate_delta": -10}
+    yield "def f (u:Unit) (x:{x:Int | 0 <= x && x <= 2}) : {r:Int | u = unit && r = x + 1} := ?h;", {}
+    yield "def f (u:{u:Unit | u != unit}) : {r:Int | r = 0} := ?h;", {}
+    yield "def f (u:Unit) : {r:Unit | r != u} := ?h;", {}
+    yield "def f (unit:{x:Int | 0 <= x && x <= 2}) : {r:Int | r = unit + 1} := ?h;", {}
+    yield 'def f (s:{s:String | s = "λ😀"}) : {r:String | r = s} := ?h;', {}
+    yield 'def f (s:{s:String | s = ""}) : {r:String | r = s} := ?h;', {}
+    yield r'def f (s:{s:String | s = "a\nβ"}) : {r:String | r=s} := ?h;', {}
+    yield r'def f (s:{s:String | s = "a\x00β"}) : {r:String | r=s} := ?h;', {}
+    yield r'def f (s:{s:String | s = "a\\β"}) : {r:String | r=s} := ?h;', {}
+    # Z3Py StringVal interprets the literal backslash-u escape when
+    # crossing the SMT boundary; the decoded executable value is "ab".
+    yield r'def f (s:{s:String | s = "a\\u{62}"}) : {r:String | r=s} := ?h;', {}
+    yield 'def f (s:{s:String | s = "a" || s = "β"}) : {r:String | r = s} := ?h;', {}
+    yield (
+        'def f (s:Unit) : {r:String | r = "a" || r = "β"} := ?h;',
+        {
+            "alternate_scalar_values": [encode_literal("a"), encode_literal("β")],
+            "expect_distinct_alternative": True,
+        },
+    )
+    yield 'def f (s:Unit) : {r:String | r = "' + "λ" * 256 + '"} := ?h;', {}
+    yield (
+        'def f (s:Unit) : {r:String | r = "' + "λ" * 257 + '"} := ?h;',
+        {"reason_contains": "256-character example limit"},
+    )
+    yield "def f (x:{x:Float | x = 0.1}) : {r:Float | r = x} := ?h;", {}
+    yield "def f (x:{x:Float | x = 0.1}) : {r:Float | r = x + 0.2} := ?h;", {}
+    yield "def f (x:{x:Float | x = 0.125 || x = (-0.5)}) : {r:Float | r=x * 2.0} := ?h;", {}
+    yield "def f (x:{x:Float | x = 0.0}) : {r:Float | r >= x} := ?h;", {}
+    yield "def f (x:{x:Float | x * 3.0 = 1.0}) : {r:Float | r=x} := ?h;", {}
+    yield (
+        "def f (x:{x:Float | x*x = 2.0 && x > 0.0}) : {r:Float | r=x} := ?h;",
+        {"reason_contains": "non-rational Float example"},
+    )
+    yield (
+        "def f (x:{x:Float | 0.1 < x && x < 0.10000000000000003}) : {r:Float | r=x} := ?h;",
+        {"max_examples": 5, "allow_rejected": True, "expect_reencoded": True},
+    )
+    yield (
+        "def f (x:{x:Float | x <= 0.0 && x * 2.0 >= (-5.0e-324)}) : {r:Float | r=x} := ?h;",
+        {"max_examples": 5, "allow_rejected": True},
+    )
+    yield "def f (x:{x:Float | x = 0.1}) (u:Unit) : {r:Float | r=x} := ?h;", {}
+    yield "def f (x:{x:Float | x = (-0.0)}) : {r:Float | r=x} := ?h;", {}
+    for literal in ("5.0e-324", "1.0e-323", "(-5.0e-324)", "1.0e308", "1.7976931348623157e308"):
+        yield (
+            f"def f (x:{{x:Float | x = {literal}}}) : {{r:Float | r=x}} := ?h;",
+            {"alternate_scalar_values": [encode_literal(0.0)]},
+        )
+    yield "def f (x:{x:Float | x = 0.25}) (y:{y:Float | y = x * 2.0}) : {r:Float | r=x+y} := ?h;", {}
+    yield "type Opaque\ndef f (x:Opaque) : {r:Opaque | r=x} := ?h;", {}
+
+
 def source_relation(ctx, core, owner):
     # Independently build the source relation from actual compiled Rec types.
     constructors = {}
@@ -121,7 +184,7 @@ def decode_ground(v):
     return decode_literal(v["value"])
 
 
-def verify_native(ctx, core, owner, result, matches):
+def verify_native(ctx, core, owner, result, matches, allow_rejected=False):
     prefix, constructors, params, declared, solver, variables, output = source_relation(ctx, core, owner)
     assert result["io_params"] == [{"text": n.name, "id": str(n.id)} for n, _ in params]
     native_unique = True
@@ -132,13 +195,20 @@ def verify_native(ctx, core, owner, result, matches):
     assert rows
     assert result["sample_end"] != "unknown"
     assert result["uniqueness_unknown"] == 0 and not result["coverage_unknown"]
-    assert result["rejected_rows"] == 0
+    assert allow_rejected or result["rejected_rows"] == 0
+    if allow_rejected:
+        print(
+            "rounded witnesses:",
+            result["reencoded_rows"],
+            "duplicate inputs:",
+            result["duplicate_inputs"],
+            "rejected models:",
+            result["rejected_rows"],
+            flush=True,
+        )
     for raw_inputs, raw_out in rows:
         inputs, out = list(map(decode_ground, raw_inputs)), decode_ground(raw_out)
         assert len(inputs) == len(params)
-        ident = json.dumps([encode_literal(v) for v in inputs], sort_keys=True)
-        assert ident not in seen
-        seen.add(ident)
         selected = []
         specialised = declared
         for (name, ty), value in zip(params, inputs):
@@ -152,6 +222,9 @@ def verify_native(ctx, core, owner, result, matches):
         targets.append(specialised)
         encoded = [_encode(v, t, constructors) for (_, t), v in zip(params, inputs)]
         encoded_out = _encode(out, declared, constructors)
+        ident = tuple(v.sexpr() for v in encoded)
+        assert ident not in seen
+        seen.add(ident)
         solver.push()
         solver.add(*(v == x for v, x in zip(variables, encoded)), output == encoded_out)
         assert solver.check() == z3.sat
@@ -169,11 +242,14 @@ def verify_native(ctx, core, owner, result, matches):
     assert coverage != z3.unknown
     if result["refinement_examples_complete"]:
         assert coverage == z3.unsat
-    assert matches["witness"] and not matches["empty"]
-    alternative = all(
-        check_type(prefix, _value_term(decode_ground(v), declared, constructors), t)
-        for v, t in zip(matches["alternative_outputs"], targets)
-    )
+    assert matches["witness"] and not matches["empty"] and not matches["wrong_types"]
+    try:
+        alternative = all(
+            check_type(prefix, _value_term(decode_ground(v), declared, constructors), t)
+            for v, t in zip(matches["alternative_outputs"], targets)
+        )
+    except (AssertionError, KeyError, TypeError, ValueError, z3.Z3Exception):
+        alternative = False
     assert matches["alternative"] == alternative
     return len(rows)
 
@@ -192,7 +268,20 @@ def run_case(probe, source, options, path, budget_ms=5000):
         requires_examples=True,
         semantic_validation=budget_ms == 5000,
     )
-    r.update({k: v for k, v in options.items() if k != "staged_guard"})
+    r.update(
+        {
+            k: v
+            for k, v in options.items()
+            if k
+            not in (
+                "staged_guard",
+                "allow_rejected",
+                "reason_contains",
+                "expect_distinct_alternative",
+                "expect_reencoded",
+            )
+        }
+    )
     native = json.loads(
         subprocess.run(
             [probe],
@@ -258,6 +347,12 @@ def run_case(probe, source, options, path, budget_ms=5000):
             )
             assert not unknown, (source, unknown, exc)
             assert native.get("status") == status, (source, exc, native)
+            if status == "no_checked_examples":
+                assert "sample_end=unknown" not in native.get("reason", ""), (source, native)
+            if options.get("reason_contains"):
+                assert options["reason_contains"] in str(exc) and options["reason_contains"] in native.get(
+                    "reason", ""
+                ), (source, exc, native)
             return 0
         print(
             f"adapter {r['budget_ms']}ms: source ok {(monotonic() - started) * 1000:.1f}ms; native {native.get('status')} {native.get('adapter_ms')}ms",
@@ -282,7 +377,14 @@ def run_case(probe, source, options, path, budget_ms=5000):
                 assert rows == source_result.get(key, []), (key, rows, source_result)
             return 0
         assert derived is not None
-        count = verify_native(ctx, core, owner, derived, native["matches"])
+        count = verify_native(ctx, core, owner, derived, native["matches"], options.get("allow_rejected", False))
+        if options.get("expect_distinct_alternative"):
+            assert native["matches"]["alternative"]
+            assert native["matches"]["alternative_outputs"] != [out for _, out in derived["refinement_examples"]]
+            assert not derived["refinement_examples_unique"]
+        if options.get("expect_reencoded"):
+            assert derived["reencoded_rows"] > 0 and derived["duplicate_inputs"] > 0, derived
+            assert not derived["refinement_examples_complete"]
         assert count == len(source_result["refinement_examples"])
         assert derived["refinement_examples_unique"] == source_result["refinement_examples_unique"]
         assert derived["refinement_examples_complete"] == source_result["refinement_examples_complete"]
@@ -295,6 +397,17 @@ def run_case(probe, source, options, path, budget_ms=5000):
                 json.dumps([encode_literal(decode_ground(v)) for v in ins], sort_keys=True)
                 for ins, _ in derived["refinement_examples"]
             }
+            if derived["refinement_examples_unique"]:
+                assert {
+                    json.dumps(([encode_literal(v) for v in ins], encode_literal(out)), sort_keys=True)
+                    for ins, out in source_result["refinement_examples"]
+                } == {
+                    json.dumps(
+                        ([encode_literal(decode_ground(v)) for v in ins], encode_literal(decode_ground(out))),
+                        sort_keys=True,
+                    )
+                    for ins, out in derived["refinement_examples"]
+                }
         for key in ("training_data", "io_examples", "constructor_io_examples"):
             assert (key in metadata) == (key in source_result), (key, source, metadata)
         if derived["refinement_examples_unique"]:
@@ -321,7 +434,7 @@ def main():
     n = rows = guards = 0
     with tempfile.TemporaryDirectory() as root:
         path = Path(root) / "Main.ae"
-        for source, options in cases():
+        for source, options in (*cases(), *extended_scalar_cases()):
             try:
                 rows += run_case(str(args.probe.resolve()), source, options, path, args.budget_ms)
                 n += 1
@@ -329,12 +442,7 @@ def main():
                 print("FAILED:", source, options, flush=True)
                 raise
             print(f"case {n} passed", flush=True)
-        for source in (
-            "def f (u:Unit) : {r:Int | r = 7} := ?h;",
-            'def f (s:{s:String | s = "λ"}) : {r:String | r = s} := ?h;',
-            "def f (x:{x:Float | x = 1.5}) : {r:Float | r = x} := ?h;",
-            "inductive Wrapped | wrap (u:Unit) : Wrapped def f (x:Wrapped) : {r:Wrapped | r=x} := ?h;",
-        ):
+        for source in ("inductive Wrapped | wrap (u:Unit) : Wrapped def f (x:Wrapped) : {r:Wrapped | r=x} := ?h;",):
             run_case(str(args.probe.resolve()), source, {"staged_guard": True}, path, args.budget_ms)
             guards += 1
     print(

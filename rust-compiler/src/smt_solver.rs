@@ -1311,6 +1311,8 @@ pub(crate) struct RelationWitnesses {
     pub uniqueness_unknown: usize,
     pub coverage_unknown: bool,
     pub rejected_rows: usize,
+    pub reencoded_rows: usize,
+    pub duplicate_inputs: usize,
 }
 
 pub(crate) struct RelationOptions {
@@ -1362,19 +1364,26 @@ pub(crate) fn checked_scalar_relation(
                     sample.assert(&formula);
                     unique_solver.assert(&formula);
                 }
-                let vars = bindings
+                let (vars, carriers): (Vec<_>, Vec<_>) = bindings
                     .iter()
                     .map(|(name, ty)| {
                         let c = t.sorts.variable_carrier(&ty.base())?;
-                        if !matches!(c, Carrier::Int | Carrier::Bool) {
-                            return unsupported(
-                                "only Int/Bool refinement examples are implemented",
-                            );
+                        if !matches!(
+                            c,
+                            Carrier::Int
+                                | Carrier::Bool
+                                | Carrier::Unit
+                                | Carrier::String
+                                | Carrier::Real
+                        ) {
+                            return unsupported("only scalar refinement examples are implemented");
                         }
                         Translator::check_symbol(&name.to_string())?;
-                        Ok(Dynamic::new_const(name.to_string(), &t.sorts.sort(&c)?))
+                        Ok((Dynamic::new_const(name.to_string(), &t.sorts.sort(&c)?), c))
                     })
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()?
+                    .into_iter()
+                    .unzip();
                 // Explicitly assert each parameter/output domain, as the source does,
                 // in the actual final lexical scope expanded from entailment.
                 let scope = clauses.last().ok_or("missing relation clause")?;
@@ -1406,6 +1415,8 @@ pub(crate) fn checked_scalar_relation(
                     uniqueness_unknown: 0,
                     coverage_unknown: false,
                     rejected_rows: 0,
+                    reencoded_rows: 0,
+                    duplicate_inputs: 0,
                 };
                 let mut seen = HashSet::new();
                 let mut input_blocks = Vec::new();
@@ -1454,7 +1465,18 @@ pub(crate) fn checked_scalar_relation(
                         .collect::<Result<Vec<_>>>()?;
                     let row = values
                         .iter()
-                        .map(|v| crate::smt_model_values::extract(&model, v))
+                        .zip(&carriers)
+                        .map(|(v, c)| match c {
+                            Carrier::Unit => Ok(Literal::Unit),
+                            Carrier::Real => crate::smt_model_values::extract_rational_float(v),
+                            Carrier::String => {
+                                crate::smt_model_values::extract_string(&model, v, 256)
+                            }
+                            Carrier::Int | Carrier::Bool => {
+                                crate::smt_model_values::extract(&model, v)
+                            }
+                            _ => unsupported("not a scalar refinement model"),
+                        })
                         .collect::<Result<Vec<_>>>()?;
                     let differences = vars
                         .iter()
@@ -1472,18 +1494,47 @@ pub(crate) fn checked_scalar_relation(
                         sample.assert(Bool::or(&differences.iter().collect::<Vec<_>>()));
                         continue;
                     }
-                    // Int and Bool decoding/encoding is exact; no rounded label
-                    // identity. The empty input tuple is blocked by false.
-                    let block = Bool::or(&differences[..arity].iter().collect::<Vec<_>>());
-                    sample.assert(&block);
-                    if !seen.insert(row[..arity].to_vec()) {
+                    // The sampler blocks RAW accepted inputs. Uniqueness and
+                    // coverage instead constrain the reconstructed executable
+                    // values, matching the source's _encode (notably Float's
+                    // Python shortest decimal after rounding). Encode once in
+                    // this same Z3 context, including its Unit singleton.
+                    let raw_block = Bool::or(&differences[..arity].iter().collect::<Vec<_>>());
+                    sample.assert(&raw_block);
+                    let encoded = row
+                        .iter()
+                        .zip(&carriers)
+                        .map(|(v, c)| t.literal(v)?.as_carrier(c))
+                        .collect::<Result<Vec<_>>>()?;
+                    // Z3's canonical numeral/constructor expression identity
+                    // matches the source sexpr key, including both signed
+                    // zeros encoding to the same mathematical real.
+                    let identity = encoded[..arity]
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>();
+                    if !seen.insert(identity) {
+                        report.duplicate_inputs += 1;
                         continue;
                     }
+                    if values
+                        .iter()
+                        .zip(&encoded)
+                        .any(|(raw, decoded)| raw.eq(decoded).simplify().as_bool() == Some(false))
+                    {
+                        report.reencoded_rows += 1;
+                    }
+                    let encoded_differences = vars
+                        .iter()
+                        .zip(&encoded)
+                        .map(|(v, x)| v.ne(x))
+                        .collect::<Vec<_>>();
+                    let block = Bool::or(&encoded_differences[..arity].iter().collect::<Vec<_>>());
                     unique_solver.push();
-                    for (v, x) in vars[..arity].iter().zip(&values[..arity]) {
+                    for (v, x) in vars[..arity].iter().zip(&encoded[..arity]) {
                         unique_solver.assert(v.eq(x));
                     }
-                    unique_solver.assert(&differences[arity]);
+                    unique_solver.assert(&encoded_differences[arity]);
                     let uniqueness = unique_solver.check();
                     report.uniqueness_unknown += usize::from(uniqueness == SatResult::Unknown);
                     report.unique &= uniqueness == SatResult::Unsat;

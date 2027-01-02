@@ -4721,3 +4721,50 @@ sample cannot establish unbounded uniqueness, and rounded real samples
 would require re-encoding before the independent uniqueness query. No
 public example-driven backend dispatch, archive completion, release or
 compiler cutover is implied.
+
+## Checked refinement-derived primitive values (checkpoint 103)
+
+The scalar sampler and owner-local adapter now include **Unit, String
+and rational Float**, as well as Int/Bool. Unit is the actual shared
+one-constructor enumeration in the native solver context. It is
+reconstructed as the core Unit literal, not another inhabitant or a
+Bool/Int alias; refinements involving the prelude unit or a shadowed
+binding retain lexical identity. Unit never creates numeric labels.
+
+String model extraction uses the live Z3 sequence length and character
+codes (Unicode scalar values, not bytes or printed-model parsing).
+The dedicated refinement path rejects more than 256 characters, while
+the general literal model extractor retains its previously implemented
+65,536-character limit. Encoding uses the existing native translation
+of Z3Py StringVal, including escaped controls, non-ASCII and the source's
+interpretation of backslash-u escapes. No silent truncation.
+
+Float refinement models are rational-only: the general literal-mutator
+extractor's algebraic approximation is not used. Convert exact arbitrary
+width rational numerator/denominator to IEEE binary64 with ties-to-even,
+including subnormal values and signed underflow; reject a rounded
+witness when the actual native core judgment rejects its reconstructed
+value. Source shortest-decimal RealVal encoding is used after decoding.
+The sampler still blocks the raw *input/output* tuple if a ground
+check rejects, and the raw input tuple after acceptance or duplication.
+The independent uniqueness/coverage solver instead constrains the
+re-encoded executable input/output values. Deduplication is by actual
+encoded solver expression (both signed zeros encode to the same
+mathematical rational), not by raw model identity or Float bits alone.
+Only UNSAT proves uniqueness or coverage. Numeric training requires
+every input/output to be Int or Float, and only after uniqueness. The
+existing typed relational matcher accepts another checked output even
+when it differs from the original witness, but cannot accept a wrong
+primitive type.
+
+The original 37 cases are unchanged and the former three primitive
+staged guards are now positive compiled-source comparisons. Added
+fixtures exercise Unit output/contradictions/dependencies, mixed types,
+nonunique String alternatives, empty/Unicode/non-BMP/escaped strings,
+the 256/257-character boundary, negative/positive/subnormal/max finite
+Float values, signed zero, non-rational model refusal, failed rounded
+ground judgments, duplicate decoded inputs and genuinely re-encoded
+accepted witnesses. An opaque nominal type still refuses sampling and
+constructor/ADT remains an explicit staged guard. The two independent
+semantic and original wall-budget gates and all previous ordinary
+aggregate cases remain in CI. No public backend dispatch or cutover.

@@ -79,6 +79,8 @@ pub struct RefinementExamples {
     pub uniqueness_unknown: usize,
     pub coverage_unknown: bool,
     pub rejected_rows: usize,
+    pub reencoded_rows: usize,
+    pub duplicate_inputs: usize,
     #[serde(skip)]
     targets: Vec<Type>,
     #[serde(skip)]
@@ -91,7 +93,7 @@ pub struct RefinementExamples {
 fn scalar_base(ty: &Type) -> Option<Type> {
     let base = ty.base();
     if matches!(&*base.node, TypeNode::Constructor { name, args, refinements }
-        if name.id() == &0.into() && matches!(name.pretty(), "Int" | "Bool")
+        if name.id() == &0.into() && matches!(name.pretty(), "Int" | "Bool" | "Unit" | "String" | "Float")
         && args.is_empty() && refinements.is_empty())
     {
         Some(base)
@@ -101,11 +103,18 @@ fn scalar_base(ty: &Type) -> Option<Type> {
 }
 fn literal_term(value: &Literal, ty: &Type) -> Option<Term> {
     let base = scalar_base(ty)?;
-    if !matches!((value, &*base.node),
-        (Literal::Int(_), TypeNode::Constructor { name, .. }) if name.pretty() == "Int")
-        && !matches!((value, &*base.node),
-        (Literal::Bool(_), TypeNode::Constructor { name, .. }) if name.pretty() == "Bool")
-    {
+    let TypeNode::Constructor { name, .. } = &*base.node else {
+        return None;
+    };
+    let expected = match value {
+        Literal::Int(_) => "Int",
+        Literal::Bool(_) => "Bool",
+        Literal::Unit => "Unit",
+        Literal::String(_) => "String",
+        Literal::Float(bits) if f64::from_bits(*bits).is_finite() => "Float",
+        Literal::Float(_) => return None,
+    };
+    if name.pretty() != expected {
         return None;
     }
     Some(Term::new(
@@ -169,7 +178,9 @@ impl RefinementExamples {
                     ins.iter()
                         .chain(std::iter::once(out))
                         .map(|v| match v {
-                            GroundValue::Scalar(v @ Literal::Int(_)) => Some(v.clone()),
+                            GroundValue::Scalar(v @ (Literal::Int(_) | Literal::Float(_))) => {
+                                Some(v.clone())
+                            }
                             _ => None,
                         })
                         .collect::<Option<Vec<_>>>()
@@ -263,7 +274,7 @@ pub fn derive_refinement_examples(
     }
     if params.iter().any(|(_, ty)| scalar_base(ty).is_none()) || scalar_base(&declared).is_none() {
         return Err(ExampleError::Unsupported(
-            "only Int/Bool refinement examples are implemented".into(),
+            "only scalar Int/Bool/Unit/String/Float refinement examples are implemented".into(),
         ));
     }
     let mut sample_ctx = prefix.snapshot();
@@ -332,8 +343,10 @@ pub fn derive_refinement_examples(
     .map_err(unsupported)?;
     if relation.rows.is_empty() {
         return Err(ExampleError::NoCheckedExamples(format!(
-            "No checked refinement examples for {} within the generation budget",
-            owner.pretty()
+            "No checked refinement examples for {} within the generation budget (sample_end={}, rejected_rows={})",
+            owner.pretty(),
+            relation.sample_end,
+            relation.rejected_rows,
         )));
     }
     let mut rows = Vec::new();
@@ -361,6 +374,8 @@ pub fn derive_refinement_examples(
         uniqueness_unknown: relation.uniqueness_unknown,
         coverage_unknown: relation.coverage_unknown,
         rejected_rows: relation.rejected_rows,
+        reencoded_rows: relation.reencoded_rows,
+        duplicate_inputs: relation.duplicate_inputs,
         targets,
         prefix,
         output: declared,

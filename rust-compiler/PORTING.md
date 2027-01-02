@@ -8046,3 +8046,114 @@ one-second cap is retained when the mode is not selected.
   their original source settings, without simultaneous compilation:
   both passed (7.29s combined test invocation). The initial failed
   run is retained; isolation is not proof of the exact prior cause.
+
+## Checkpoint 103: Unit, Unicode String, rational Float examples
+
+- Extend the actual source-shaped owner-local refinement adapter from
+  Int/Bool to Unit, String and Float. Keep the existing source metadata
+  precedence, exact lexical result-hole identity, independently checked
+  ground arguments and specialized output matcher. Scalar Unit is
+  the native shared singleton enum and literal; no numeric aliases.
+- Native typed model extraction now has an explicit refinement-only
+  rational Float path (refuse algebraic values, do not use the generic
+  model extractor's approximation), and a String code-point cap of
+  256 characters. The previous general String extractor retains its
+  65,536-character bound and typed Unicode decoding. Reuse the
+  existing exact rational-to-binary64 rounding and source shortest
+  decimal SMT Real translation. No source production files changed.
+- Distinguish raw model blockers from encoded executable-value
+  blockers. Reject a model if the ground checker fails, block only
+  that raw tuple; block raw accepted/duplicate inputs for enumeration.
+  Deduplicate on re-encoded solver expression identity; use that
+  exact re-encoded input and output in the independent
+  uniqueness/coverage queries. Signed zero has one real SMT
+  identity. No unknown or approximate model proves uniqueness.
+  Numeric training labels include Int and Float only, and only for
+  verified unique results; nonunique outputs retain their relational
+  checker.
+- Both actual source gates passed **76 compiled fixtures, 130
+  independently source-checked native witnesses, zero mismatches**
+  each, plus one explicit staged source-supported ADT refusal.
+  All 37 previous cases remain, the three prior primitive guards now
+  have real positive parity, and 39 added scalar/opaque cases cover
+  Unit singleton and contradictions, shadowing, dependent mixed
+  inputs, nonunique String alternative (a genuinely different
+  accepted output) and wrong-type output rejection, escaped controls,
+  embedded NUL, Unicode/non-BMP, 256/257-character boundary, rational
+  Float extremes including subnormals and max finite, decimal
+  rounding, signed zero and explicit algebraic failure. Opaque
+  nominal type refuses sampling on both sides. Each mode matches
+  61 successful source statuses, eight unsupported, seven
+  no-checked-examples, plus the single explicit ADT stage guard.
+- Two actual narrow rational-domain controls exercise reconstruction:
+  the domain `0.1 < x < 0.10000000000000003` and identity result
+  produced one independently validated re-encoded row, 19 duplicate
+  inputs and no rejected models in each final run; no completeness
+  claim. The tiny negative interval against zero produced one checked
+  row, six duplicate inputs and 13 rejected raw models in each mode;
+  no false second signed-zero label. The source 1/3 and 0.1+0.2
+  fixtures have no checked examples because their decoded ground
+  values do not survive the actual source/core check. Explicit
+  algebraic Float and oversized String unsupported outcomes match.
+  All successful cases independently check actual source SMT
+  satisfiability, alternative outputs, and coverage; finite complete
+  unique I/O sets (not arbitrary model order) match.
+- Finite-semantic gate unchanged: actual source deterministic resource
+  limit 1,000,000 and native opt-in same sampling/uniqueness rlimit,
+  5s envelope and 2s native per-check safety ceiling. Observed maximum
+  adapter time 557.2ms source / 1,158.4ms native. Independent ordinary
+  2s/200ms gate unchanged: maximum 164.6ms / 905.0ms. Both run the
+  actual native compiler with Python absent from native PATH; no
+  timing/unknown status treated as parity. These are measurements
+  of this run, not performance guarantees. Keep the existing entire
+  ordinary aggregate and every prior timing gate in CI.
+- Remaining: constructive bounded ADT relation domains from actual Rec
+  constructor signatures and independent unbounded uniqueness/coverage
+  checks (including constructor field contracts); general opaque and
+  other unsupported types; real runtime candidate relational validation
+  and archive/ranking integration before public example-driven
+  synthesis dispatch. No default change, merge, or release.
+- Native all-target/all-feature build, strict Clippy, no-default
+  check and formatting passed. Required LLVM Rust suite: 358 library
+  and one CLI test in the rest-of-suite gate, plus the isolated
+  original one-second fallback in 0.41s (360 tests total). Actual
+  unchanged Python focused refinement/example-adapter suite: 77
+  passed (54.81s). The earlier #102 source timing failures remain in
+  its historical record. The original shared literal solver family
+  passed the standalone native smoke (179 direct queries and eight
+  connected programs), and then the original aggregate comparator on
+  that exact family with actual wall telemetry: **187 requests,
+  zero mismatches**. This detects regressions of the generic extractor
+  while adding the refinement-specific decode boundary.
+- The first unchanged broader Contata smoke did not pass: at the
+  existing `enumerative` 6s mutual `@require(f 0=true)`,
+  `@example(g 0=false)`, property `f 0 != g 0` fixture, both actually
+  accepted complete mappings, but the native first gate accepted
+  (`[true]`, no refinements) while source observed `[false,true]`
+  and one refinement round with zero added obligations. The original
+  comparator still rejects that difference; the actual first run is
+  preserved (no retrospective claim of its exact cause). Neither
+  this owner-search path nor the source search algorithm was changed
+  by the primitive sampling slice. Separate approved semantic and
+  real-budget owner validations are reported below, not used to erase
+  the earlier observed intermediate-gate discrepancy.
+- Both separate independently checking owner gates then passed all
+  **16 actual requests each, zero comparator mismatches, zero
+  inconclusive, zero independent source gate disagreements, 16 complete
+  native mappings independently source-checked**. On the exact
+  earlier broader-smoke mismatch fixture, the semantic gate (30s
+  group, 5s/member) and the original wall gate (6s group, 1s/member)
+  both observed first-gate acceptance and no refinement in both
+  implementations. Source returned genuine members, with g elapsed
+  5.063s in semantic mode / 1.049s in wall mode (including overhead).
+  This is evidence from new actual instrumented runs, not proof of
+  the precise earlier source choice. The original smoke mismatch
+  remains recorded; no whole new Contata smoke pass or ordinary
+  full aggregate claim is made for #103.
+- Hosted #102 Rust migration run 53320806704: both dedicated
+  refinement-example tests and both finite-search jobs passed;
+  native-and-differential has passed all steps through the standalone
+  CLI checks and the exact aggregate is still running at this check.
+  Hosted Python run 53320806612 completed 28/30 jobs; the full-suite
+  and optional RL MCTS jobs failed (same two jobs as the previous
+  checkpoint). The source code and dependencies were not altered.

@@ -177,45 +177,69 @@ pub(crate) fn extract(model: &Model, a: &Dynamic) -> Result<Literal> {
     if let Some(r) = a.as_real() {
         return Ok(Literal::from_float(model_float(&r)?));
     }
-    if let Some(s) = a.as_string() {
-        let ctx = s.get_ctx();
-        let c = ctx.get_z3_context();
-        // SAFETY: s is a live Z3 String (a sequence); length and character
-        // code are typed integer ASTs, immediately wrapped in its context.
-        let len = unsafe {
-            Int::wrap(
-                ctx,
-                Z3_mk_seq_length(c, s.get_z3_ast()).ok_or("missing string length")?,
-            )
-        };
-        let len = model
-            .eval(&len, true)
-            .and_then(|v| v.as_u64())
-            .ok_or("non-concrete String length")?;
-        if len > 65_536 {
-            return Err("String witness resource limit".into());
-        }
-        let mut out = String::new();
-        for i in 0..len {
-            let ch = s.substr(i, 1);
-            let code = unsafe {
-                Int::wrap(
-                    ctx,
-                    Z3_mk_string_to_code(c, ch.get_z3_ast()).ok_or("missing string code")?,
-                )
-            };
-            let code = model
-                .eval(&code, true)
-                .and_then(|v| v.as_u64())
-                .and_then(|v| u32::try_from(v).ok())
-                .and_then(char::from_u32)
-                .ok_or("non-scalar String code")?;
-            out.push(code);
-        }
-        return Ok(Literal::String(out));
+    if a.as_string().is_some() {
+        return extract_string(model, a, 65_536);
     }
     Err("unsupported literal model sort".into())
 }
+/// Refinement samples refuse algebraic reals rather than approximating
+/// them (the general literal-mutator model extractor keeps its old behavior).
+pub(crate) fn extract_rational_float(a: &Dynamic) -> Result<Literal> {
+    let r = a.as_real().ok_or("expected Float model")?;
+    exact_ratio(&r).map(Literal::from_float).map_err(|reason| {
+        if reason == "not a rational numeral" {
+            "Cannot decode a non-rational Float example".into()
+        } else {
+            reason
+        }
+    })
+}
+
+/// Typed Unicode code-point extraction with the caller's original limit.
+pub(crate) fn extract_string(model: &Model, a: &Dynamic, limit: u64) -> Result<Literal> {
+    let s = a.as_string().ok_or("expected String model")?;
+    let ctx = s.get_ctx();
+    let c = ctx.get_z3_context();
+    // SAFETY: s is a live Z3 String (a sequence); length and character
+    // code are typed integer ASTs, immediately wrapped in its context.
+    let len = unsafe {
+        Int::wrap(
+            ctx,
+            Z3_mk_seq_length(c, s.get_z3_ast()).ok_or("missing string length")?,
+        )
+    };
+    let len = model
+        .eval(&len, true)
+        .and_then(|v| v.as_u64())
+        .ok_or("non-concrete String length")?;
+    if len > limit {
+        return Err(if limit == 256 {
+            "Generated string exceeds the 256-character example limit"
+        } else {
+            "String witness resource limit"
+        }
+        .into());
+    }
+    let mut out = String::new();
+    for i in 0..len {
+        let ch = s.substr(i, 1);
+        let code = unsafe {
+            Int::wrap(
+                ctx,
+                Z3_mk_string_to_code(c, ch.get_z3_ast()).ok_or("missing string code")?,
+            )
+        };
+        let code = model
+            .eval(&code, true)
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .and_then(char::from_u32)
+            .ok_or("non-scalar String code")?;
+        out.push(code);
+    }
+    Ok(Literal::String(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

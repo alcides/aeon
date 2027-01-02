@@ -26,6 +26,8 @@ pub struct Request {
     entry: Option<FunctionMetadata>,
     #[serde(default)]
     alternate_delta: Option<i64>,
+    #[serde(default)]
+    alternate_scalar_values: Vec<aeon_compiler::ast::Literal>,
 }
 pub fn run(r: Request) -> Value {
     if r.semantic_validation && !cfg!(feature = "parity-probe") {
@@ -111,21 +113,54 @@ pub fn run(r: Request) -> Value {
                     .collect::<Vec<_>>();
                 let alternative = outs
                     .iter()
-                    .map(|v| match v {
-                        GroundValue::Scalar(aeon_compiler::ast::Literal::Int(n)) => {
-                            GroundValue::Scalar(aeon_compiler::ast::Literal::Int(
-                                aeon_compiler::ast::DecimalInt(
-                                    &n.0 + r.alternate_delta.unwrap_or(1),
-                                ),
-                            ))
+                    .map(|v| {
+                        if let GroundValue::Scalar(observed) = v
+                            && let Some(other) = r
+                                .alternate_scalar_values
+                                .iter()
+                                .find(|other| *other != observed)
+                        {
+                            return GroundValue::Scalar(other.clone());
                         }
-                        GroundValue::Scalar(aeon_compiler::ast::Literal::Bool(b)) => {
-                            GroundValue::Scalar(aeon_compiler::ast::Literal::Bool(!b))
+                        match v {
+                            GroundValue::Scalar(aeon_compiler::ast::Literal::Int(n)) => {
+                                GroundValue::Scalar(aeon_compiler::ast::Literal::Int(
+                                    aeon_compiler::ast::DecimalInt(
+                                        &n.0 + r.alternate_delta.unwrap_or(1),
+                                    ),
+                                ))
+                            }
+                            GroundValue::Scalar(aeon_compiler::ast::Literal::Bool(b)) => {
+                                GroundValue::Scalar(aeon_compiler::ast::Literal::Bool(!b))
+                            }
+                            GroundValue::Scalar(aeon_compiler::ast::Literal::Float(bits)) => {
+                                GroundValue::Scalar(aeon_compiler::ast::Literal::from_float(
+                                    f64::from_bits(*bits) + r.alternate_delta.unwrap_or(1) as f64,
+                                ))
+                            }
+                            GroundValue::Scalar(aeon_compiler::ast::Literal::String(s)) => {
+                                GroundValue::Scalar(aeon_compiler::ast::Literal::String(format!(
+                                    "{s}_"
+                                )))
+                            }
+                            GroundValue::Scalar(aeon_compiler::ast::Literal::Unit) => {
+                                GroundValue::Scalar(aeon_compiler::ast::Literal::Bool(false))
+                            }
+                            v => v.clone(),
                         }
-                        v => v.clone(),
                     })
                     .collect::<Vec<_>>();
-                json!({"witness":d.matches(&outs,&mut fresh,&unit.registry),
+                let wrong_types = outs
+                    .iter()
+                    .map(|v| match v {
+                        GroundValue::Scalar(aeon_compiler::ast::Literal::Unit) => {
+                            GroundValue::Scalar(aeon_compiler::ast::Literal::Bool(false))
+                        }
+                        _ => GroundValue::Scalar(aeon_compiler::ast::Literal::Unit),
+                    })
+                    .collect::<Vec<_>>();
+                json!({"wrong_types":d.matches(&wrong_types,&mut fresh,&unit.registry),
+                      "witness":d.matches(&outs,&mut fresh,&unit.registry),
                       "alternative":d.matches(&alternative,&mut fresh,&unit.registry),
                       "alternative_outputs":alternative,
                       "empty":d.matches(&[],&mut fresh,&unit.registry)})
