@@ -134,6 +134,8 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/refinement_examples_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Constructive refinement examples original two-second sampling budget
         run: .venv/bin/python rust-compiler/tests/refinement_examples_smoke.py --probe rust-compiler/target/debug/aeon-port-probe --budget-ms 2000
+      - name: Actual owner-local PBE probe and whole-program candidate validation
+        run: .venv/bin/python rust-compiler/tests/pbe_candidate_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native core metadata and VC-display smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/core_display_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Standalone installed native check-mode parity (outside checkout)

@@ -8239,3 +8239,90 @@ one-second cap is retained when the mode is not selected.
   410.8ms/native 866.8ms; original wall source 450.4ms/native 806.5ms.
   The ordinary aggregate remains unchanged in hosted CI; no new
   local full-aggregate result is claimed.
+
+### Checkpoint 105: actual owner-local PBE execution and candidate gate
+
+- Source `_pbe_probe` lexical prefix is evaluated once, exact Name IDs,
+  with the real singleton Let/Rec binding and actual child environments.
+  Raw probing follows source zip; candidate gate requires full consistent
+  metadata rows. Typed scalar and registered constructor tuple conversion;
+  raw/partial callable application and reusable first-row callable handle
+  preserve actual lexical capture and reject cross-session use. Shared
+  absolute deadline, per-execution native fuel and explicit resource/
+  unsupported/error states. Legacy flattened Lists are explicitly
+  unsupported in this constructive path, not reinterpreted.
+- Metadata precedence, typed label equality versus real derived relational
+  output check, independent actual whole-program QTT/CNF and prepared
+  refinement proof, then owner-local mandatory runtime specs and actual
+  target-dependent property corpus reused from adaptation. Unknown proof
+  is not a passing or definitively rejected observation. Non-checkable
+  objective ranking is deferred; unported checkable shapes refuse.
+- Actual source entrypoint capture supplies independent real `pbe_probe`
+  and checked validator; actual BUSTLE accept closure is exercised on
+  finite supplied candidate vectors for the supported non-optimizing
+  fixtures. This is a gate, not a native BUSTLE compiler/search claim.
+  Tests distinguish example consistency from proof (explicit f(0)=0
+  with constant 0 on an identity refinement; bare uninstantiated
+  overloaded + despite correct operational outputs) and proof from
+  runtime (require and property false). Explicit labels override
+  refinement-derived rows; typed equality distinguishes False and 0.
+  Raw repeated probes never re-execute printing prefix; owner/suffix
+  and wrong lexical identity are absent. Bound operation reuse,
+  curried actual calls, nested polymorphic constructors, Unit and
+  Float probe seam, Unicode, length-four Chain beyond sampled nil and
+  true nine-NAND full-adder candidate with alternate depth all tested
+  against source. Unsupported malformed tag/arity, zero deadline,
+  multi-hole and runtime error never count as acceptance.
+- Prior #103 hosted Rust run 53327974336 completed successfully
+  including exact aggregate. Hosted #104 run 53334720565 both finite
+  search jobs passed; native full aggregate in progress at 18:45 check,
+  all earlier smoke/CLI/artifact steps passed. Python and Docs workflow
+  results unchanged in kind (Python failure, Docs success); no source
+  changes. Check the exact job outcomes next wake.
+- Next: real typed BUSTLE schema/constant/component extraction and
+  actual operation enumeration with correct accept-before-merge,
+  archive/fitness direction and seeded selection, before public backend
+  dispatch. The source BUSTLE guidance model and other example-driven
+  backends have distinct contracts. No default switch or merge.
+- Final PBE smoke: **16 actual compiled-source fixtures, 39 supplied
+  candidate terms, 81 actual candidate output observations, 33 selected
+  corpus rows, 13 raw probes, nine repeated bound calls**; source BUSTLE's
+  actual accept callback invoked for 12 supported fixtures. 18 accepted,
+  15 example-rejected, two type-rejected, two runtime-rejected, one
+  operational error and one explicitly unsupported output; zero
+  comparator mismatches. Four additional native guards checked (zero
+  wall deadline, multiple independent holes, wrong constructor arity
+  and unregistered tag). The first exploratory run treated an
+  uninstantiated overloaded + as typed; actual native correctly rejected
+  it despite matching outputs. The source compiled counterpart has
+  TypeApplication(Int); final suite tests both correctly instantiated
+  positive and uninstantiated negative against the actual source
+  validator, retaining the initial failure.
+- The previous exact constructive sample gates both still passed **92
+  conclusive fixtures / 165 independently checked witnesses / zero
+  comparator mismatches**, plus the separate three-witness recursive-
+  measure audit whose unbounded coverage query is unknown in both
+  implementations and is not included in parity. The original source
+  runtime smoke passed 104 actual scalar candidate checks, 247 sampled
+  property trials and 13 solver search queries/26 actual candidate
+  checks, zero mismatches; reports include genuine alternative solver
+  choices and explicit rejections/errors/unsupported.
+- All-target/all-feature build, strict Clippy, no-default check, generated
+  tables, fmt and pre-commit passed. Required-LLVM native tests: 359
+  library plus one CLI, plus the original isolated one-second
+  fallback (0.29s) passed, **361 tests**, including the new cross-session
+  callable/captured-row test. No production deadline or earlier
+  aggregate fixture changed; the full ordinary aggregate remains hosted
+  and was not repeated locally here.
+- Unchanged focused Python reference suite including the actual BUSTLE
+  backend (`refinement_examples_test.py`, `example_adapters_test.py`,
+  `bustle_test.py`): **121 passed** in 42.36s. Hosted #104 Python run
+  53334720501 confirmed 28/30 successes, failures full-suite and optional
+  RL MCTS (same two jobs as preceding revisions), Docs succeeded.
+- A separate instrumented evidence replay of the unchanged PBE test
+  also passed all 16 fixtures, 39 candidates and four guards; private
+  transcript retained 19 actual native requests/responses and 103
+  independently compared source observation pairs (81 candidate
+  outputs + 13 raw probes + nine bound calls). Largest actual native
+  request wall time including compilation and preparation was 2.664s,
+  not a latency or throughput guarantee.

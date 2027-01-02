@@ -235,6 +235,17 @@ fn checked(
     };
     entailment(ctx, goal, fresh, registry, timeout_ms).proved()
 }
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RelationMatch {
+    Matched,
+    Rejected,
+    Inconclusive { reason: String },
+    Timeout,
+    ResourceLimit,
+    Unsupported { reason: String },
+}
+
 impl RefinementExamples {
     pub fn matches(
         &self,
@@ -257,6 +268,81 @@ impl RefinementExamples {
                     },
                 )
             })
+    }
+    /// The same ground judgment as matches(), but retain solver uncertainty
+    /// and a caller's actual search deadline. Never count an unknown as a
+    /// match or a proven counterexample.
+    pub fn match_outputs_until(
+        &self,
+        outputs: &[GroundValue],
+        fresh: &mut FreshCounter,
+        registry: &ConstructorRegistry,
+        deadline: Instant,
+    ) -> RelationMatch {
+        use crate::{core_check::CheckError, core_typing::TypingError, smt_solver::Verdict};
+        if outputs.len() != self.targets.len() {
+            return RelationMatch::Rejected;
+        }
+        for (out, ty) in outputs.iter().zip(&self.targets) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return RelationMatch::Timeout;
+            };
+            let ms = remaining
+                .as_millis()
+                .clamp(1, self.solver_timeout_ms.max(1).into()) as u32;
+            let Some(term) = ground_term(out, &self.output, &self.constructors, fresh, registry, 0)
+            else {
+                // Source match refuses non-reconstructable ground values.
+                // Keep this separate from a disproved refinement obligation.
+                return RelationMatch::Unsupported {
+                    reason: "cannot reconstruct typed output".into(),
+                };
+            };
+            match wellformed(&self.prefix, ty, &Kind::Star, fresh) {
+                Ok(true) => {}
+                Ok(false) => return RelationMatch::Rejected,
+                Err(TypingError::ResourceLimit) => return RelationMatch::ResourceLimit,
+                Err(e) => {
+                    return RelationMatch::Unsupported {
+                        reason: format!("{e:?}"),
+                    };
+                }
+            }
+            let mut checker = Checker::new(fresh, registry).with_native_entailment(ms);
+            let goal = checker.check(&self.prefix, &term, ty);
+            if let Some(v) = checker
+                .auxiliary_results()
+                .iter()
+                .find(|v| matches!(v, Verdict::Unknown { .. } | Verdict::Unsupported { .. }))
+            {
+                return RelationMatch::Inconclusive {
+                    reason: format!("{v:?}"),
+                };
+            }
+            let goal = match goal {
+                Ok(goal) => goal,
+                Err(CheckError::Typing(TypingError::ResourceLimit)) => {
+                    return RelationMatch::ResourceLimit;
+                }
+                Err(CheckError::Deferred(reason)) => {
+                    return RelationMatch::Unsupported {
+                        reason: reason.into(),
+                    };
+                }
+                Err(_) => return RelationMatch::Rejected,
+            };
+            let verdict = entailment(&self.prefix, goal, fresh, registry, ms);
+            if Instant::now() >= deadline {
+                return RelationMatch::Timeout;
+            }
+            match verdict {
+                Verdict::Valid => {}
+                Verdict::Invalid { .. } => return RelationMatch::Rejected,
+                Verdict::Unknown { reason } => return RelationMatch::Inconclusive { reason },
+                Verdict::Unsupported { reason } => return RelationMatch::Unsupported { reason },
+            }
+        }
+        RelationMatch::Matched
     }
     pub fn apply_metadata(&self, entry: &mut FunctionMetadata) {
         entry.io_params = Some(self.io_params.clone());

@@ -4829,3 +4829,65 @@ retained. Only that specific source coverage query may be inconclusive
 in the separately counted audit; sampling, uniqueness and individual
 ground witness verification remain strict. No original sample budget,
 prior fixture or aggregate comparator is weakened.
+
+### Executable owner-local PBE probe and candidate validation (checkpoint 105)
+
+The native PBE session now follows the actual source
+`aeon/synthesis/entrypoint.py::_synthesize_one` probe seam. Evaluate each
+linked Let/Rec prefix binding once with its own variable as tail, preserving
+its exact lexical Name and real recursion closure. Stop before the target
+owner, never evaluate its unfinished body or suffix/objective calls during
+prefix setup. A concrete invocation binds the exact ordered io_params in a
+child environment, then evaluates the actual open core term. Raw calls
+retain the source's zip semantics; the acceptance gate requires every
+selected metadata row to have the full consistent arity.
+
+Runtime values are real scalar Unit/Bool/Int/Float/String and registered
+constructor tuples (exact tag and field arity), recursively converted to
+and from GroundValue. A legacy flattened List is not an executable
+constructor tuple. A callable can be probed and applied, or bound once
+on the first argument row as source BUSTLE operations do. Its actual
+closure and capturing environment are retained with an opaque
+session-specific handle: later rows cannot overwrite the captured value,
+and another probe cannot apply the handle. Native evaluation uses its
+existing per-execution safety fuel, aggregate binding-storage bound and
+caller-supplied absolute deadline. Errors, unsupported values, resource
+limits and expired deadlines are distinct from a concrete output.
+
+Example rows have source BUSTLE precedence: constructor_io_examples,
+io_examples, then refinement_examples. Explicit typed labels match
+type-sensitively (including Python signed-zero Float equality); a
+derived relation instead validates the actual observations against its
+specialized output types, not against an arbitrary stored witness. The
+existing refinement matcher remains available; this deadline-aware
+matcher preserves explicit unsupported and unknown judgments instead of
+mistaking them for definite invalid observations. No partial candidate,
+wrong row arity, unavailable constructor, unknown proof or runtime
+exception is accepted.
+
+Only after example consistency does the candidate gate substitute the
+complete actual site, check whole-program linearity/QTT and bounded CNF,
+prepare shared constructor arguments, and invoke the actual checked-core
+proof. The same property corpus prepared for adaptation is reused; no
+second sampling or replacement with an empty corpus. Check the actual
+owner's require/example/CSV goals and relevant sampled properties before
+acceptance, keeping arbitrary objective scoring for the future archive
+stage. Unported constraint goal handling is explicit unsupported.
+A correct observation vector is not a type proof; a type proof is not
+a passing runtime requirement. This gate is the single linked site
+(with every occurrence of its exact identity), not an implicit
+multi-hole backend. Core typing and the public Python default are unchanged.
+
+The independent conformance test captures the real PBE probe and checked
+validator created by the source entrypoint, and invokes BUSTLE's actual
+accept closure on supplied concrete vectors for the supported
+non-optimizing fixtures. No mock evaluator, fabricated candidate proof
+or substitute model search. Unit/Float and non-optimizing schema gaps
+are exercised only at the generic source PBE/validator seam. For the
+actual full-adder objective, the nine-NAND candidate and incorrect
+output are checked with the real source probe/validator rather than
+pretending optimization is a Boolean accept/stop bit. The native
+BUSTLE concrete schema collector, structural depth/node/int/string
+limits, constant extraction, operation enumeration, observational
+merging, trained guidance model and CandidateArchive ranking are not
+yet implemented in this new path. No public backend dispatch is enabled.

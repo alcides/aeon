@@ -129,6 +129,7 @@ pub mod runtime;
 
 pub mod bounded_cnf;
 pub mod joint_assessment;
+pub mod pbe_candidate;
 pub mod property_sampling;
 pub mod refinement_examples;
 pub mod refinement_exec;

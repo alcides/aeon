@@ -17,10 +17,14 @@ mod runtime_array;
 mod runtime_ndarray;
 pub(crate) use runtime_ndarray::shape_info as ndarray_shape_info;
 pub use runtime_ndarray::{BorrowedBuffer, ManagedArray, NDArray, ReadOnlyBuffer};
+#[path = "pbe_runtime.rs"]
+mod pbe_runtime;
 #[path = "runtime_contracts.rs"]
 mod runtime_contracts;
 #[path = "runtime_native_scalar.rs"]
 mod runtime_native_scalar;
+pub use pbe_runtime::{PbeCallable, PbeProbe, ProbeError, ProbeObservation};
+pub(crate) use pbe_runtime::{exact_value, validate_pbe_value};
 #[path = "synthesis_runtime.rs"]
 mod synthesis_runtime;
 pub use runtime_contracts::{Blame, ContractViolation};
