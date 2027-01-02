@@ -1,4 +1,4 @@
-"""Real source adapter/refinement sampler versus native compiled scalar goals.
+"""Real source adapter/refinement sampler versus native compiled constructive goals.
 
 Finite complete domains compare exact input sets and unique outputs. Arbitrary
 Z3 witness order is not a contract: independently recheck each actual native
@@ -10,8 +10,10 @@ import argparse
 from dataclasses import replace
 from pathlib import Path
 import json
+import linecache
 import os
 import subprocess
+import sys
 import tempfile
 from time import monotonic
 from unittest.mock import patch
@@ -180,11 +182,63 @@ def source_relation(ctx, core, owner):
 
 
 def decode_ground(v):
+    if v["kind"] == "constructor":
+        data = v["value"]
+        return (data["tag"], *(decode_ground(a) for a in data["arguments"]))
     assert v["kind"] == "scalar"
     return decode_literal(v["value"])
 
 
-def verify_native(ctx, core, owner, result, matches, allow_rejected=False):
+def encode_ground(v):
+    if isinstance(v, tuple):
+        return {"kind": "constructor", "value": {"tag": v[0], "arguments": [encode_ground(a) for a in v[1:]]}}
+    return {"kind": "scalar", "value": encode_literal(v)}
+
+
+def adt_cases():
+    # The former explicit staged guard now goes through both real oracles.
+    yield "inductive Wrapped | wrap (u:Unit) : Wrapped def f (x:Wrapped) : {r:Wrapped | r=x} := ?h;", {}
+    yield "inductive Choice | off : Choice | on : Choice def f (x:Choice) : {r:Choice | r=x} := ?h;", {}
+    yield "inductive Boxed | box (x:Bool) : Boxed def f (x:Boxed) : {r:Boxed | r=x} := ?h;", {}
+    yield "inductive Pair | pair (x:Bool) (y:{y:Bool | y=x}) : Pair def f (x:Pair) : {r:Pair | r=x} := ?h;", {}
+    yield "inductive Boxed a | box (x:a) : (Boxed a) def f (x:(Boxed Bool)) : {r:(Boxed Bool) | r=x} := ?h;", {}
+    yield "inductive Boxed | box (x:{x:Int | 0 <= x && x <= 2}) : Boxed def f (x:Boxed) : {r:Boxed | r=x} := ?h;", {}
+    yield "inductive Wrapped | wrap (u:Unit) : Wrapped def f (x:Wrapped) (b:Bool) : {r:Bool | r=b} := ?h;", {}
+    yield "inductive Boxed | box (x:Bool) : Boxed def f (b:Bool) : {r:Boxed | r=r && b=b} := ?h;", {}
+    # Even though the sample is depth-limited, the unbounded proof domain
+    # must keep longer lists possible.
+    list_decl = "inductive Chain a | nil : (Chain a) | cons (x:a) (xs:(Chain a)) : (Chain a) "
+    yield list_decl + "def f (x:(Chain Unit)) : {r:(Chain Unit) | r=x} := ?h;", {}
+    yield list_decl + "def f (x:Unit) : {r:(Chain Unit) | r=r && x=x} := ?h;", {}
+    yield 'inductive Text | text (s:{s:String | s="λ😀" || s=""}) : Text def f (x:Text) : {r:Text | r=x} := ?h;', {}
+    yield (
+        "inductive RealBox | box (x:{x:Float | x=0.1 || x=0.125}) : RealBox def f (x:RealBox) : {r:RealBox | r=x} := ?h;",
+        {},
+    )
+    measure_decl = (
+        "inductive Chain a | nil : {xs:(Chain a) | len xs=0} "
+        "| cons (x:a) (xs:(Chain a)) : {ys:(Chain a) | len ys=1+len xs} "
+        "+ len (xs:(Chain a)) : {v:Int | v>=0} "
+    )
+    # Only nil fits the bounded output domain. A length-four chain is
+    # outside that domain but genuinely satisfies the unbounded relation.
+    yield (
+        measure_decl + "def f (u:Unit) : {r:(Chain Unit) | Chain.len r=0 || Chain.len r=4} := ?h;",
+        {"expect_bounded_nonunique": True},
+    )
+    yield (
+        measure_decl + "def f (x:{x:(Chain Unit) | Chain.len x<=2}) : {r:(Chain Unit) | r=x} := ?h;",
+        {"coverage_audit": True},
+    )
+    yield measure_decl + "def f (x:{x:(Chain Unit) | Chain.len x=4}) : {r:(Chain Unit) | r=x} := ?h;", {}
+    yield "inductive Choice | off : Choice | on : Choice def f : {r:Choice | r=Choice.on} := ?h;", {}
+    yield (
+        (REPO / "examples/synthesis/puzzle/nand_full_adder.ae").read_text(),
+        {"owner": "full_adder", "alternate_bit_depth": 6, "expect_distinct_alternative": True},
+    )
+
+
+def verify_native(ctx, core, owner, result, matches, allow_rejected=False, coverage_audit=False):
     prefix, constructors, params, declared, solver, variables, output = source_relation(ctx, core, owner)
     assert result["io_params"] == [{"text": n.name, "id": str(n.id)} for n, _ in params]
     native_unique = True
@@ -194,7 +248,9 @@ def verify_native(ctx, core, owner, result, matches, allow_rejected=False):
     rows = result["refinement_examples"]
     assert rows
     assert result["sample_end"] != "unknown"
-    assert result["uniqueness_unknown"] == 0 and not result["coverage_unknown"]
+    assert result["uniqueness_unknown"] == 0
+    if result["coverage_unknown"]:
+        assert coverage_audit and not result["refinement_examples_complete"]
     assert allow_rejected or result["rejected_rows"] == 0
     if allow_rejected:
         print(
@@ -239,10 +295,23 @@ def verify_native(ctx, core, owner, result, matches, allow_rejected=False):
     assert result["refinement_examples_unique"] == native_unique
     solver.add(*blocks)
     coverage = solver.check()
-    assert coverage != z3.unknown
+    if coverage == z3.unknown:
+        assert coverage_audit and not result["refinement_examples_complete"]
+    if coverage_audit:
+        print(
+            "recursive-measure unbounded coverage audit: independent source",
+            coverage,
+            "native proof unknown",
+            result["coverage_unknown"],
+            flush=True,
+        )
     if result["refinement_examples_complete"]:
         assert coverage == z3.unsat
     assert matches["witness"] and not matches["empty"] and not matches["wrong_types"]
+    if any(v["kind"] == "constructor" for _, v in rows):
+        assert not matches["malformed_arity"]
+    if any(v["kind"] == "constructor" and v["value"]["arguments"] for _, v in rows):
+        assert not matches["malformed_fields"]
     try:
         alternative = all(
             check_type(prefix, _value_term(decode_ground(v), declared, constructors), t)
@@ -251,6 +320,14 @@ def verify_native(ctx, core, owner, result, matches, allow_rejected=False):
     except (AssertionError, KeyError, TypeError, ValueError, z3.Z3Exception):
         alternative = False
     assert matches["alternative"] == alternative
+    for key in ("invalid_depth", "invalid_logic"):
+        probe = matches.get(key)
+        if probe is not None:
+            assert not probe["accepted"]
+            assert not all(
+                check_type(prefix, _value_term(decode_ground(v), declared, constructors), t)
+                for v, t in zip(probe["outputs"], targets)
+            )
     return len(rows)
 
 
@@ -279,6 +356,8 @@ def run_case(probe, source, options, path, budget_ms=5000):
                 "reason_contains",
                 "expect_distinct_alternative",
                 "expect_reencoded",
+                "coverage_audit",
+                "expect_bounded_nonunique",
             )
         }
     )
@@ -317,7 +396,14 @@ def run_case(probe, source, options, path, budget_ms=5000):
     def record_check(solver, *args):
         verdict = original_check(solver, *args)
         if verdict == z3.unknown:
-            unknown.append(solver.reason_unknown())
+            caller = sys._getframe(1)
+            unknown.append(
+                (
+                    solver.reason_unknown(),
+                    caller.f_code.co_name,
+                    linecache.getline(caller.f_code.co_filename, caller.f_lineno).strip(),
+                )
+            )
         return verdict
 
     with d.session.activate(), patch.object(z3.Solver, "check", record_check):
@@ -358,11 +444,16 @@ def run_case(probe, source, options, path, budget_ms=5000):
             f"adapter {r['budget_ms']}ms: source ok {(monotonic() - started) * 1000:.1f}ms; native {native.get('status')} {native.get('adapter_ms')}ms",
             flush=True,
         )
-        assert not unknown, (source, unknown)
-        if options.get("staged_guard"):
-            assert source_result["refinement_examples"]
-            assert native.get("status") == "unsupported" and "Int/Bool" in native["reason"], native
-            return 0
+        if unknown:
+            assert options.get("coverage_audit") and not source_result["refinement_examples_complete"], (
+                source,
+                unknown,
+            )
+            assert all(
+                function == "derive_refinement_examples" and line == "complete = uniqueness_solver.check() == z3.unsat"
+                for _, function, line in unknown
+            ), (source, unknown)
+            print("source recursive-measure audit inconclusive:", unknown, flush=True)
         assert native.get("status") == "ok", (source, native)
         report = native["result"]
         derived = report["derived"]
@@ -377,11 +468,25 @@ def run_case(probe, source, options, path, budget_ms=5000):
                 assert rows == source_result.get(key, []), (key, rows, source_result)
             return 0
         assert derived is not None
-        count = verify_native(ctx, core, owner, derived, native["matches"], options.get("allow_rejected", False))
+        count = verify_native(
+            ctx,
+            core,
+            owner,
+            derived,
+            native["matches"],
+            options.get("allow_rejected", False),
+            options.get("coverage_audit", False),
+        )
         if options.get("expect_distinct_alternative"):
             assert native["matches"]["alternative"]
             assert native["matches"]["alternative_outputs"] != [out for _, out in derived["refinement_examples"]]
             assert not derived["refinement_examples_unique"]
+        if options.get("expect_bounded_nonunique"):
+            assert count == 1 and derived["sample_end"] == "unsat"
+            assert decode_ground(derived["refinement_examples"][0][1]) == ("Chain_nil",)
+            assert derived["refinement_examples_complete"] and not derived["refinement_examples_unique"]
+            assert "constructor_io_examples" not in metadata and "io_examples" not in metadata
+            print("only nil sampled; longer output independently disproves uniqueness", flush=True)
         if options.get("expect_reencoded"):
             assert derived["reencoded_rows"] > 0 and derived["duplicate_inputs"] > 0, derived
             assert not derived["refinement_examples_complete"]
@@ -390,20 +495,20 @@ def run_case(probe, source, options, path, budget_ms=5000):
         assert derived["refinement_examples_complete"] == source_result["refinement_examples_complete"]
         if derived["refinement_examples_complete"]:
             source_inputs = {
-                json.dumps([encode_literal(v) for v in ins], sort_keys=True)
+                json.dumps([encode_ground(v) for v in ins], sort_keys=True)
                 for ins, _ in source_result["refinement_examples"]
             }
             assert source_inputs == {
-                json.dumps([encode_literal(decode_ground(v)) for v in ins], sort_keys=True)
+                json.dumps([encode_ground(decode_ground(v)) for v in ins], sort_keys=True)
                 for ins, _ in derived["refinement_examples"]
             }
             if derived["refinement_examples_unique"]:
                 assert {
-                    json.dumps(([encode_literal(v) for v in ins], encode_literal(out)), sort_keys=True)
+                    json.dumps(([encode_ground(v) for v in ins], encode_ground(out)), sort_keys=True)
                     for ins, out in source_result["refinement_examples"]
                 } == {
                     json.dumps(
-                        ([encode_literal(decode_ground(v)) for v in ins], encode_literal(decode_ground(out))),
+                        ([encode_ground(decode_ground(v)) for v in ins], encode_ground(decode_ground(out))),
                         sort_keys=True,
                     )
                     for ins, out in derived["refinement_examples"]
@@ -427,6 +532,7 @@ def _spine(term):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--adt-only", action="store_true")
     parser.add_argument("--probe", required=True, type=Path)
     parser.add_argument("--budget-ms", type=int, default=5000, choices=(2000, 5000))
     args = parser.parse_args()
@@ -434,19 +540,26 @@ def main():
     n = rows = guards = 0
     with tempfile.TemporaryDirectory() as root:
         path = Path(root) / "Main.ae"
-        for source, options in (*cases(), *extended_scalar_cases()):
+        for source, options in (
+            tuple(adt_cases()) if args.adt_only else (*cases(), *extended_scalar_cases(), *adt_cases())
+        ):
             try:
-                rows += run_case(str(args.probe.resolve()), source, options, path, args.budget_ms)
+                count = run_case(str(args.probe.resolve()), source, options, path, args.budget_ms)
+                if options.get("coverage_audit"):
+                    guards += 1
+                    print(
+                        f"separate recursive-measure proof audit: {count} independently checked witnesses; not counted as parity",
+                        flush=True,
+                    )
+                    continue
+                rows += count
                 n += 1
             except Exception:
                 print("FAILED:", source, options, flush=True)
                 raise
             print(f"case {n} passed", flush=True)
-        for source in ("inductive Wrapped | wrap (u:Unit) : Wrapped def f (x:Wrapped) : {r:Wrapped | r=x} := ?h;",):
-            run_case(str(args.probe.resolve()), source, {"staged_guard": True}, path, args.budget_ms)
-            guards += 1
     print(
-        f"{n} real source fixtures, {rows} independently checked native witnesses, zero mismatches; {guards} staged guards"
+        f"{n} real source fixtures, {rows} independently checked native witnesses, zero mismatches; {guards} separate proof audits (not counted as parity)"
     )
 
 

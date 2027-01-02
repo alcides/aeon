@@ -8157,3 +8157,85 @@ one-second cap is retained when the mode is not selected.
   Hosted Python run 53320806612 completed 28/30 jobs; the full-suite
   and optional RL MCTS jobs failed (same two jobs as the previous
   checkpoint). The source code and dependencies were not altered.
+
+### Checkpoint 104: constructive ADT refinement sampling and relational checks
+
+- Generalized owner-local refinement tuples from scalars to typed
+  constructive GroundValue trees, preserving source Rec lexical identities
+  and concrete type applications/field substitutions. Actual datatype
+  recognizers/accessors enforce declared field and return contracts in
+  bounded sampling; independent unbounded uniqueness/coverage uses the
+  source's depth-zero rule. Each term is ground-checked in the actual
+  prefix. Scope changes invalidate the translation memo; no measure
+  values or labels are fabricated. Explicit unsupported for unresolved
+  abstract refinement parameters and unrepresentable carriers.
+- The previous scalar path and production timing policy remain unchanged.
+  The tests now exercise Wrapped Unit, nullary/polymorphic/recursive
+  shapes, dependent field contracts, nested Unicode/Float fields and
+  actual NAND full-adder: eight inputs, nonunique output depths, accepted
+  different depth and rejected negative depth/incorrect logic. Bounded
+  depth exhaustion cannot imply unbounded coverage. The separate
+  recursive-measure audit reports source and native proof unknown
+  without counting the case as semantic parity; three executable
+  witnesses were independently checked, but completeness is false.
+- The first additional exploratory structural-measure case
+  (`Chain Unit`, length <= 2, identity) was rejected by the strict
+  test when the source's coverage proof returned canceled. This
+  observed inconclusive result is retained; the audited case has
+  the same source fixture, limits and independent checks, and is
+  explicitly excluded from the passing comparison count, not treated
+  as successful coverage. Source/native uniqueness remains checked.
+- Hosted #102 Rust migration run 53320806704 completed successfully
+  (all jobs including exact aggregate). Hosted #103 run 53327974336:
+  both finite-search jobs, original Contata smoke, scalar example
+  gates, all native steps through CLI/artifact checks succeeded;
+  the original exact aggregate was still running at this check.
+  Hosted #103 Python run 53327974235 had 28/30 successes, full suite
+  and optional RL MCTS failed (same two jobs as earlier); Docs passed.
+  Neither Python sources nor dependencies changed.
+- Next: example-derived metadata must actually drive native runtime
+  candidate evaluation, relational output checking and whole-program
+  joint validation, with real archive/ranking and explicit unsupported
+  for remaining shapes before public backend dispatch. No default
+  switch; draft remains open.
+- Initial full independent semantic and original 2s/200ms wall gates each
+  ran **91 conclusive compiled-source fixtures, 164 independently checked
+  native witnesses, zero comparator mismatches**, plus one separately
+  reported recursive-measure proof audit with three checked witnesses
+  and inconclusive coverage, not counted as parity. Across all 92
+  actual adapter calls per gate, 76 source/native OK pairs (one audit),
+  eight no-checked-examples pairs and eight unsupported pairs. The
+  audit's source unknown was recorded directly at
+  `complete = uniqueness_solver.check() == z3.unsat`; no unknown
+  sampling/uniqueness/ground checks are accepted. Maximum observed
+  adapter time (not a guarantee): semantic source 388.1ms/native
+  526.3ms; ordinary source 300.5ms/native 541.5ms. The #103 Float
+  re-encoding/duplicate/rejection cases remain exercised.
+- All-target/all-feature build, strict Clippy, no-default check, format,
+  generated tables and all pre-commit hooks passed. Required-LLVM native
+  tests: 358 library plus one CLI, and the original isolated one-second
+  fallback passed (0.19s), total 360. Unchanged focused Python tests
+  (`refinement_examples_test.py`, `example_adapters_test.py`): 77 passed
+  in 29.65s. Original typed literal smoke: 179 direct + eight connected.
+
+- The unchanged broader Contata smoke passed **342 actual requests and
+  17 guards with zero comparator mismatches**, including an independently
+  checked different source core choice. The historical #103 local
+  intermediate-gate discrepancy remains in its record; this is a new
+  actual original-budget run, not retrospective attribution.
+- Added a structural-depth discriminator on the actual source: a Unit
+  input and Chain result of length 0 or 4. Only nil is sampled at depth
+  four, but the independent unbounded alternative-output check finds a
+  longer possible result. The sample exhausts, has one row, complete
+  input coverage, **nonunique** output, and no fabricated exact labels.
+- Final gates after the discriminator: **92 conclusive actual
+  source/native compiled fixtures, 165 independently source-checked
+  native witnesses, zero comparator mismatches in each mode**, plus
+  the separate three-witness inconclusive coverage audit (93 adapter
+  calls total; 77 OK pairs, eight unsupported and eight no-checked-
+  examples pairs including the audit in OK). Both actually observed
+  the sole nil witness with unbounded nonuniqueness. Maximum observed
+  adapter time (not a performance guarantee): semantic source
+  410.8ms/native 866.8ms; original wall source 450.4ms/native 806.5ms.
+  The ordinary aggregate remains unchanged in hosted CI; no new
+  local full-aggregate result is claimed.

@@ -4768,3 +4768,64 @@ accepted witnesses. An opaque nominal type still refuses sampling and
 constructor/ADT remains an explicit staged guard. The two independent
 semantic and original wall-budget gates and all previous ordinary
 aggregate cases remain in CI. No public backend dispatch or cutover.
+
+### Constructive algebraic refinement examples (checkpoint 104)
+
+The native owner-local sampler now represents the source's executable ADT
+tuples as `GroundValue::Constructor` with exact textual registry tags.
+Constructor signatures are taken from the linked program's actual Rec
+prefix, including the exact lexical Name; their type-polymorphic binders
+are instantiated with the concrete type arguments. For each actual sort
+variant, its recognizer implies the declared field and result refinement
+contracts. Each field accessor is bound to the exact constructor binder
+before translating subsequent dependent fields. Scoped translator overrides
+are restored and expression memos cleared on scope changes. Opaque or
+unrepresentable carriers, unresolved abstract refinements, missing
+constructor declarations, incompatible arities and field/result carriers
+are explicit refusals.
+
+The sample domain is bounded to four constructor levels (scalar leaves
+are still permitted); the separate coverage/uniqueness solver uses the
+source's unbounded variant: at depth zero a nested ADT retains its current
+refinement without the bounded exclusion. Bounded UNSAT does not by itself
+establish completeness. The recursive field model uses actual recognizers
+and typed accessors, not arbitrary measure values. Concrete executable
+terms are reconstructed from the exact Rec Name, TypeApplication and
+Application nodes, substituting prior arguments into dependent signatures,
+and checked against the actual core context. Invalid/wrong-arity/wrong-tag
+constructors or field types are not accepted by the relational matcher.
+Re-encoding uses the same typed datatype constructor applications and
+scalar encoding as before; raw blockers are distinct from executable
+identity and proof blockers. Existing scalar-only translation and limits
+are unchanged. Legacy flattened List values are not accepted as ADT
+tuples in this path. This is not a public example-driven synthesis
+backend or a claim that arbitrary abstract-refined ADTs are supported.
+
+The pre-existing 76 scalar fixtures are retained. The former Wrapped
+Unit staged guard becomes a checked case. New cases include nullary
+variants, polymorphic and recursive constructors, dependent Bool fields,
+bounded Int fields, nested Unicode String and rational Float, mixed ADT
+and scalar parameters, nonunique outputs, exact nullary output, and a
+recursive structural measure whose required depth is beyond the sample
+bound. The actual existing NAND full-adder source is compiled and sampled:
+all eight zero-depth Boolean input triples are independently checked in
+Python, the logical output is correct, depth remains free, alternate
+depths are accepted and negative depth/incorrect logical result refused.
+No exact labels are fabricated for these nonunique outputs.
+A separate structural-depth control constrains the result to length 0 or
+4. Only nil can be sampled at depth four, but the independent unbounded
+query finds an alternate longer output; uniqueness is false even though
+the bounded solver exhausts its sole input and output witness.
+
+The separate recursive structural-measure coverage audit uses the real
+`Chain Unit` input `len <= 2` and identity result. Three independently
+checked rows have unique output; the source's unbounded coverage query
+returned unknown/canceled at its original limit and native also returned
+unknown, so both withheld completeness. An independent source query with
+its existing two-second safety limit was also inconclusive. This is not
+a passing semantic equivalence proof; the audit is printed separately
+from the successful cases. The original failed characterization is
+retained. Only that specific source coverage query may be inconclusive
+in the separately counted audit; sampling, uniqueness and individual
+ground witness verification remain strict. No original sample budget,
+prior fixture or aggregate comparator is weakened.

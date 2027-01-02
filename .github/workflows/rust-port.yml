@@ -130,9 +130,9 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/compilation_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native Contata binding, denotation, scalar search, version space and joint gate (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/contata_refinement_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
-      - name: Scalar refinement examples independent source witness validation
+      - name: Constructive refinement examples independent source witness validation
         run: .venv/bin/python rust-compiler/tests/refinement_examples_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
-      - name: Scalar refinement examples original two-second sampling budget
+      - name: Constructive refinement examples original two-second sampling budget
         run: .venv/bin/python rust-compiler/tests/refinement_examples_smoke.py --probe rust-compiler/target/debug/aeon-port-probe --budget-ms 2000
       - name: Native core metadata and VC-display smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/core_display_smoke.py --probe rust-compiler/target/debug/aeon-port-probe

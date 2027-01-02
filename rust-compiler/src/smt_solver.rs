@@ -3,9 +3,11 @@
 //! Abstract sets use the source macro; guarded reflection uses actual
 //! solver decisions, and unsupported paths remain unproved.
 use crate::{
-    ast::{Liquid, LiquidNode, Literal, Type},
+    ast::{Liquid, LiquidNode, Literal, Type, TypeNode},
+    decorators::GroundValue,
     inductives::ConstructorRegistry,
     name::{FreshCounter, Name},
+    refinement_examples::{ExampleConstructors, example_constructor, scalar_base},
     smt_carriers::{Carrier, DatatypeInfo, SortTable, logical_name, strip_id},
     smt_numeric::{self, HostNumber},
     smt_prepare::{Clause, Scope, prepare_clause_with_specializer, walk_scoped},
@@ -1300,11 +1302,212 @@ pub(crate) fn model_witnesses(
         })
     })
 }
+/// The source domain is constructive: each actual constructor's tester
+/// guards its field contracts and result refinement. Bounded sampling
+/// excludes deeper values; the separate proof domain does NOT exclude them.
+fn refinement_domain(
+    t: &mut Translator<'_>,
+    value: &Dynamic,
+    ty: &Type,
+    carrier: &Carrier,
+    constructors: &ExampleConstructors,
+    depth: usize,
+    bounded: bool,
+) -> Result<Bool> {
+    let base = ty.base();
+    if t.sorts.variable_carrier(&base)? != *carrier || value.get_sort() != t.sorts.sort(carrier)? {
+        return unsupported("constructor field carrier mismatch");
+    }
+    let mut conditions = Vec::new();
+    if let TypeNode::Refined {
+        name, refinement, ..
+    } = &*ty.node
+    {
+        conditions.push(refinement_predicate(t, name, refinement, value, carrier)?);
+    }
+    if scalar_base(ty).is_some() {
+        return Ok(Bool::and(&conditions.iter().collect::<Vec<_>>()));
+    }
+    let TypeNode::Constructor {
+        name,
+        args,
+        refinements,
+    } = &*base.node
+    else {
+        return unsupported("non-constructor example domain");
+    };
+    if !refinements.is_empty() {
+        return unsupported("abstract refinement parameters in example domain");
+    }
+    let info = t
+        .sorts
+        .datatype(carrier)
+        .ok_or("Cannot sample opaque type")?;
+    if t.registry.constructor_order(name.pretty()) != Some(info.order.as_slice()) {
+        return unsupported("constructor order mismatch");
+    }
+    if depth == 0 {
+        return Ok(if bounded {
+            Bool::from_bool(false)
+        } else {
+            Bool::and(&conditions.iter().collect::<Vec<_>>())
+        });
+    }
+    for (i, tag) in info.order.iter().enumerate() {
+        let (_, mut current) = example_constructor(constructors, tag, args)?;
+        let variant = &info.dt.variants[i];
+        let saved = t.vars.clone();
+        let mut fields = Vec::new();
+        for (accessor, c) in variant.accessors.iter().zip(&info.domains[i]) {
+            let TypeNode::Abstraction {
+                var_name,
+                var_type,
+                result,
+                ..
+            } = &*current.node
+            else {
+                return unsupported("constructor model has the wrong arity");
+            };
+            let field = accessor.apply(&[value]);
+            fields.push(refinement_domain(
+                t,
+                &field,
+                var_type,
+                c,
+                constructors,
+                depth - 1,
+                bounded,
+            )?);
+            t.vars
+                .insert(var_name.to_string(), Value::new(&field, c.clone()));
+            t.memo.clear();
+            current = result.clone();
+        }
+        if t.sorts.variable_carrier(&current.base())? != *carrier {
+            return unsupported("constructor result carrier mismatch");
+        }
+        if let TypeNode::Refined {
+            name, refinement, ..
+        } = &*current.node
+        {
+            fields.push(refinement_predicate(t, name, refinement, value, carrier)?);
+        }
+        t.vars = saved;
+        t.memo.clear();
+        let tester = variant
+            .tester
+            .apply(&[value])
+            .as_bool()
+            .ok_or("constructor tester not Bool")?;
+        conditions.push(tester.implies(Bool::and(&fields.iter().collect::<Vec<_>>())));
+    }
+    Ok(Bool::and(&conditions.iter().collect::<Vec<_>>()))
+}
+
+fn refinement_predicate(
+    t: &mut Translator<'_>,
+    binder: &Name,
+    pred: &Liquid,
+    value: &Dynamic,
+    carrier: &Carrier,
+) -> Result<Bool> {
+    let key = binder.to_string();
+    let prior = t
+        .vars
+        .insert(key.clone(), Value::new(value, carrier.clone()));
+    t.memo.clear();
+    let r = t.term(pred, 0).and_then(|v| v.as_bool());
+    if let Some(v) = prior {
+        t.vars.insert(key, v);
+    } else {
+        t.vars.remove(&key);
+    }
+    t.memo.clear();
+    r
+}
+
+fn decode_refinement_value(
+    t: &Translator<'_>,
+    model: &z3::Model,
+    value: &Dynamic,
+    carrier: &Carrier,
+    depth: usize,
+) -> Result<GroundValue> {
+    let literal = match carrier {
+        Carrier::Unit => Literal::Unit,
+        Carrier::Real => crate::smt_model_values::extract_rational_float(value)?,
+        Carrier::String => crate::smt_model_values::extract_string(model, value, 256)?,
+        Carrier::Int | Carrier::Bool => crate::smt_model_values::extract(model, value)?,
+        Carrier::Datatype(_) if depth > 0 => {
+            let info = t
+                .sorts
+                .datatype(carrier)
+                .ok_or("missing datatype carrier")?;
+            for (i, variant) in info.dt.variants.iter().enumerate() {
+                let tester = variant
+                    .tester
+                    .apply(&[value])
+                    .as_bool()
+                    .ok_or("constructor tester not Bool")?;
+                if model.eval(&tester, true).and_then(|v| v.as_bool()) != Some(true) {
+                    continue;
+                }
+                let arguments = variant
+                    .accessors
+                    .iter()
+                    .zip(&info.domains[i])
+                    .map(|(accessor, c)| {
+                        let child = model
+                            .eval(&accessor.apply(&[value]), true)
+                            .ok_or("missing constructor field model")?;
+                        decode_refinement_value(t, model, &child, c, depth - 1)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                return Ok(GroundValue::Constructor {
+                    tag: info.order[i].clone(),
+                    arguments,
+                });
+            }
+            return unsupported("missing decoded constructor tag");
+        }
+        _ => return unsupported("Cannot decode a bounded refinement example"),
+    };
+    Ok(GroundValue::Scalar(literal))
+}
+
+fn encode_refinement_value(
+    t: &Translator<'_>,
+    value: &GroundValue,
+    carrier: &Carrier,
+) -> Result<Dynamic> {
+    match value {
+        GroundValue::Scalar(literal) => t.literal(literal)?.as_carrier(carrier),
+        GroundValue::Constructor { tag, arguments } => {
+            let (info, i) = t
+                .sorts
+                .ctor_at(tag, carrier)
+                .ok_or("invalid constructor example")?;
+            if arguments.len() != info.domains[i].len() {
+                return unsupported("constructor example arity mismatch");
+            }
+            let fields = arguments
+                .iter()
+                .zip(&info.domains[i])
+                .map(|(v, c)| encode_refinement_value(t, v, c))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(info.dt.variants[i]
+                .constructor
+                .apply(&fields.iter().map(|a| a as &dyn Ast).collect::<Vec<_>>()))
+        }
+        _ => unsupported("not a constructive refinement example"),
+    }
+}
+
 /// Checked sampling of the actual refinement relation. The callback
 /// performs the separate ground core judgment before a row may block its
 /// inputs. Uniqueness and coverage use another solver with no sample blocks.
 pub(crate) struct RelationWitnesses {
-    pub rows: Vec<Vec<Literal>>,
+    pub rows: Vec<Vec<GroundValue>>,
     pub unique: bool,
     pub complete: bool,
     pub sample_end: &'static str,
@@ -1324,12 +1527,13 @@ pub(crate) struct RelationOptions {
     pub rlimit: Option<u32>,
 }
 
-pub(crate) fn checked_scalar_relation(
+pub(crate) fn checked_refinement_relation(
     clauses: &[Clause],
     bindings: &[(Name, Type)],
+    constructors: &ExampleConstructors,
     registry: &ConstructorRegistry,
     options: RelationOptions,
-    mut check: impl FnMut(&[Literal]) -> Result<bool>,
+    mut check: impl FnMut(&[GroundValue]) -> Result<bool>,
 ) -> Result<RelationWitnesses> {
     if bindings.is_empty() || bindings.len() > 1024 || options.max_rows > 1024 {
         return unsupported("refinement example resource limit");
@@ -1340,10 +1544,10 @@ pub(crate) fn checked_scalar_relation(
         .collect::<Result<Vec<_>>>()?;
     // The Z3 crate requires Send on a fresh context closure. The lexical
     // core context contains Rc binders and must stay on the caller's thread.
-    // Exchange only copied scalar tuples and ground-check verdicts; no Z3
+    // Exchange only copied constructive tuples and ground-check verdicts; no Z3
     // ASTs, model handles, or compiler contexts cross the thread boundary.
     std::thread::scope(|scope| {
-        let (row_tx, row_rx) = std::sync::mpsc::sync_channel::<Vec<Literal>>(0);
+        let (row_tx, row_rx) = std::sync::mpsc::sync_channel::<Vec<GroundValue>>(0);
         let (check_tx, check_rx) = std::sync::mpsc::sync_channel::<Result<bool>>(0);
         let worker = scope.spawn(move || {
             let empty_scope = Scope::default();
@@ -1375,8 +1579,9 @@ pub(crate) fn checked_scalar_relation(
                                 | Carrier::Unit
                                 | Carrier::String
                                 | Carrier::Real
+                                | Carrier::Datatype(_)
                         ) {
-                            return unsupported("only scalar refinement examples are implemented");
+                            return unsupported("Cannot sample opaque or unsupported type");
                         }
                         Translator::check_symbol(&name.to_string())?;
                         Ok((Dynamic::new_const(name.to_string(), &t.sorts.sort(&c)?), c))
@@ -1392,19 +1597,51 @@ pub(crate) fn checked_scalar_relation(
                 t.functions.clear();
                 t.abstract_members.clear();
                 t.memo.clear();
-                for (name, ty) in bindings {
-                    if let crate::ast::TypeNode::Refined {
-                        name: binder,
-                        refinement,
-                        ..
-                    } = &*ty.node
+                if carriers.iter().any(|c| matches!(c, Carrier::Datatype(_))) {
+                    for ((name, _), (value, carrier)) in
+                        bindings.iter().zip(vars.iter().zip(&carriers))
                     {
-                        let pred = refinement
-                            .substitute(&Liquid::variable(name.clone()), binder)
-                            .map_err(|e| format!("{e:?}"))?;
-                        let domain = t.term(&pred, 0)?.as_bool()?;
-                        sample.assert(&domain);
-                        unique_solver.assert(domain);
+                        t.vars
+                            .insert(name.to_string(), Value::new(value, carrier.clone()));
+                    }
+                    for ((_, ty), (value, carrier)) in
+                        bindings.iter().zip(vars.iter().zip(&carriers))
+                    {
+                        sample.assert(refinement_domain(
+                            &mut t,
+                            value,
+                            ty,
+                            carrier,
+                            constructors,
+                            4,
+                            true,
+                        )?);
+                        unique_solver.assert(refinement_domain(
+                            &mut t,
+                            value,
+                            ty,
+                            carrier,
+                            constructors,
+                            4,
+                            false,
+                        )?);
+                    }
+                } else {
+                    // Keep the established scalar translation path exactly.
+                    for (name, ty) in bindings {
+                        if let crate::ast::TypeNode::Refined {
+                            name: binder,
+                            refinement,
+                            ..
+                        } = &*ty.node
+                        {
+                            let pred = refinement
+                                .substitute(&Liquid::variable(name.clone()), binder)
+                                .map_err(|e| format!("{e:?}"))?;
+                            let domain = t.term(&pred, 0)?.as_bool()?;
+                            sample.assert(&domain);
+                            unique_solver.assert(domain);
+                        }
                     }
                 }
                 let mut report = RelationWitnesses {
@@ -1466,17 +1703,7 @@ pub(crate) fn checked_scalar_relation(
                     let row = values
                         .iter()
                         .zip(&carriers)
-                        .map(|(v, c)| match c {
-                            Carrier::Unit => Ok(Literal::Unit),
-                            Carrier::Real => crate::smt_model_values::extract_rational_float(v),
-                            Carrier::String => {
-                                crate::smt_model_values::extract_string(&model, v, 256)
-                            }
-                            Carrier::Int | Carrier::Bool => {
-                                crate::smt_model_values::extract(&model, v)
-                            }
-                            _ => unsupported("not a scalar refinement model"),
-                        })
+                        .map(|(v, c)| decode_refinement_value(&t, &model, v, c, 4))
                         .collect::<Result<Vec<_>>>()?;
                     let differences = vars
                         .iter()
@@ -1504,7 +1731,7 @@ pub(crate) fn checked_scalar_relation(
                     let encoded = row
                         .iter()
                         .zip(&carriers)
-                        .map(|(v, c)| t.literal(v)?.as_carrier(c))
+                        .map(|(v, c)| encode_refinement_value(&t, v, c))
                         .collect::<Result<Vec<_>>>()?;
                     // Z3's canonical numeral/constructor expression identity
                     // matches the source sexpr key, including both signed

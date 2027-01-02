@@ -28,6 +28,57 @@ pub struct Request {
     alternate_delta: Option<i64>,
     #[serde(default)]
     alternate_scalar_values: Vec<aeon_compiler::ast::Literal>,
+    #[serde(default)]
+    alternate_bit_depth: Option<i64>,
+}
+// A probe-only transformation of concrete fields: not a candidate label.
+// Exercise both a different valid output and malformed constructor values.
+fn change_bit_depth(value: &GroundValue, level: i64) -> GroundValue {
+    if let GroundValue::Constructor { tag, arguments } = value {
+        let arguments = if matches!(tag.as_str(), "Bit_low" | "Bit_high") && arguments.len() == 1 {
+            vec![GroundValue::Scalar(aeon_compiler::ast::Literal::Int(
+                aeon_compiler::ast::DecimalInt(level.into()),
+            ))]
+        } else {
+            arguments
+                .iter()
+                .map(|arg| change_bit_depth(arg, level))
+                .collect()
+        };
+        GroundValue::Constructor {
+            tag: tag.clone(),
+            arguments,
+        }
+    } else {
+        value.clone()
+    }
+}
+fn flip_adder_sum(value: &GroundValue) -> GroundValue {
+    if let GroundValue::Constructor { tag, arguments } = value
+        && tag == "AdderOutput_mk"
+        && arguments.len() == 2
+        && let GroundValue::Constructor {
+            tag: bit,
+            arguments: fields,
+        } = &arguments[0]
+        && matches!(bit.as_str(), "Bit_low" | "Bit_high")
+    {
+        let mut arguments = arguments.clone();
+        arguments[0] = GroundValue::Constructor {
+            tag: if bit == "Bit_low" {
+                "Bit_high"
+            } else {
+                "Bit_low"
+            }
+            .into(),
+            arguments: fields.clone(),
+        };
+        return GroundValue::Constructor {
+            tag: tag.clone(),
+            arguments,
+        };
+    }
+    value.clone()
 }
 pub fn run(r: Request) -> Value {
     if r.semantic_validation && !cfg!(feature = "parity-probe") {
@@ -146,7 +197,9 @@ pub fn run(r: Request) -> Value {
                             GroundValue::Scalar(aeon_compiler::ast::Literal::Unit) => {
                                 GroundValue::Scalar(aeon_compiler::ast::Literal::Bool(false))
                             }
-                            v => v.clone(),
+                            v => r
+                                .alternate_bit_depth
+                                .map_or_else(|| v.clone(), |level| change_bit_depth(v, level)),
                         }
                     })
                     .collect::<Vec<_>>();
@@ -159,7 +212,53 @@ pub fn run(r: Request) -> Value {
                         _ => GroundValue::Scalar(aeon_compiler::ast::Literal::Unit),
                     })
                     .collect::<Vec<_>>();
+                let malformed = outs
+                    .iter()
+                    .map(|v| {
+                        if let GroundValue::Constructor { tag, arguments } = v {
+                            let mut arguments = arguments.clone();
+                            arguments.push(GroundValue::Scalar(aeon_compiler::ast::Literal::Unit));
+                            GroundValue::Constructor {
+                                tag: tag.clone(),
+                                arguments,
+                            }
+                        } else {
+                            v.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let malformed_fields = outs
+                    .iter()
+                    .map(|v| {
+                        if let GroundValue::Constructor { tag, arguments } = v
+                            && !arguments.is_empty()
+                        {
+                            let mut arguments = arguments.clone();
+                            arguments[0] = GroundValue::Constructor {
+                                tag: "invalid_tag".into(),
+                                arguments: vec![],
+                            };
+                            GroundValue::Constructor {
+                                tag: tag.clone(),
+                                arguments,
+                            }
+                        } else {
+                            v.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let invalid_depth = r.alternate_bit_depth.map(|_| {
+                    let values = outs.iter().map(|v| change_bit_depth(v, -1)).collect::<Vec<_>>();
+                    json!({"accepted": d.matches(&values, &mut fresh, &unit.registry), "outputs": values})
+                });
+                let invalid_logic = r.alternate_bit_depth.map(|_| {
+                    let values = outs.iter().map(flip_adder_sum).collect::<Vec<_>>();
+                    json!({"accepted": d.matches(&values, &mut fresh, &unit.registry), "outputs": values})
+                });
                 json!({"wrong_types":d.matches(&wrong_types,&mut fresh,&unit.registry),
+                      "invalid_depth":invalid_depth,"invalid_logic":invalid_logic,
+                      "malformed_arity":d.matches(&malformed,&mut fresh,&unit.registry),
+                      "malformed_fields":d.matches(&malformed_fields,&mut fresh,&unit.registry),
                       "witness":d.matches(&outs,&mut fresh,&unit.registry),
                       "alternative":d.matches(&alternative,&mut fresh,&unit.registry),
                       "alternative_outputs":alternative,

@@ -46,7 +46,7 @@ pub struct Example {
     pub function: Name,
     pub text: String,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum GroundValue {
     Scalar(Literal),

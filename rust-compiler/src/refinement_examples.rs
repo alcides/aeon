@@ -1,4 +1,4 @@
-//! Synthesis-local checked scalar refinement examples. A sampled witness
+//! Synthesis-local checked constructive refinement examples. A sampled witness
 //! is not a label unless the separate relation solver proves uniqueness.
 use crate::{
     ast::{Liquid, LiquidNode, Literal, Term, TermNode, Type, TypeNode, default_location},
@@ -11,13 +11,16 @@ use crate::{
     kind::Kind,
     name::{FreshCounter, Name},
     property_sampling::PropertyCorpus,
-    smt_solver::{RelationOptions, checked_scalar_relation, prepare_model_clauses},
+    smt_solver::{RelationOptions, checked_refinement_relation, prepare_model_clauses},
     synthesis_examples::{AdaptedExamples, adapt_examples},
     vcs::Constraint,
     well_formed::wellformed,
 };
 use serde::Serialize;
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", content = "reason", rename_all = "snake_case")]
@@ -88,9 +91,11 @@ pub struct RefinementExamples {
     #[serde(skip)]
     output: Type,
     #[serde(skip)]
+    constructors: ExampleConstructors,
+    #[serde(skip)]
     solver_timeout_ms: u32,
 }
-fn scalar_base(ty: &Type) -> Option<Type> {
+pub(crate) fn scalar_base(ty: &Type) -> Option<Type> {
     let base = ty.base();
     if matches!(&*base.node, TypeNode::Constructor { name, args, refinements }
         if name.id() == &0.into() && matches!(name.pretty(), "Int" | "Bool" | "Unit" | "String" | "Float")
@@ -125,6 +130,94 @@ fn literal_term(value: &Literal, ty: &Type) -> Option<Term> {
         default_location(),
     ))
 }
+/// Exact linked Rec declarations visible at the owner (source resolves
+/// constructor tags by their textual name, but executable terms keep IDs).
+pub(crate) type ExampleConstructors = HashMap<String, (Name, Type)>;
+
+pub(crate) fn example_constructor(
+    constructors: &ExampleConstructors,
+    tag: &str,
+    args: &[Type],
+) -> std::result::Result<(Name, Type), String> {
+    let (name, signature) = constructors
+        .get(tag)
+        .ok_or("missing constructor declaration")?;
+    let mut current = signature.clone();
+    for arg in args {
+        let TypeNode::Polymorphism { name, body, .. } = &*current.node else {
+            return Err("constructor type parameter mismatch".into());
+        };
+        current = crate::core_liquid::substitute_vartype(body, arg, name)
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    Ok((name.clone(), current))
+}
+
+fn ground_term(
+    value: &GroundValue,
+    ty: &Type,
+    constructors: &ExampleConstructors,
+    fresh: &mut FreshCounter,
+    registry: &ConstructorRegistry,
+    depth: usize,
+) -> Option<Term> {
+    if depth > 128 {
+        return None;
+    }
+    if let GroundValue::Scalar(value) = value {
+        return literal_term(value, ty);
+    }
+    let GroundValue::Constructor { tag, arguments } = value else {
+        return None;
+    };
+    let base = ty.base();
+    let TypeNode::Constructor {
+        name,
+        args,
+        refinements,
+    } = &*base.node
+    else {
+        return None;
+    };
+    if !refinements.is_empty() || !registry.constructor_order(name.pretty())?.contains(tag) {
+        return None;
+    }
+    let (name, mut current) = example_constructor(constructors, tag, args).ok()?;
+    let mut term = Term::new(TermNode::Var { name }, default_location());
+    for arg in args {
+        term = Term::new(
+            TermNode::TypeApplication {
+                body: term,
+                ty: arg.clone(),
+            },
+            default_location(),
+        );
+    }
+    for field in arguments {
+        let TypeNode::Abstraction {
+            var_name,
+            var_type,
+            result,
+            ..
+        } = &*current.node
+        else {
+            return None;
+        };
+        let arg = ground_term(field, var_type, constructors, fresh, registry, depth + 1)?;
+        current = substitution_in_type(result, &arg, var_name, fresh, registry).ok()?;
+        term = Term::new(TermNode::Application { fun: term, arg }, default_location());
+    }
+    // The full core type judgment checks the actual result and contracts.
+    if matches!(
+        *current.node,
+        TypeNode::Abstraction { .. }
+            | TypeNode::Polymorphism { .. }
+            | TypeNode::RefinementPolymorphism { .. }
+    ) {
+        return None;
+    }
+    Some(term)
+}
 fn checked(
     ctx: &TypingContext,
     term: &Term,
@@ -151,19 +244,18 @@ impl RefinementExamples {
     ) -> bool {
         outputs.len() == self.targets.len()
             && outputs.iter().zip(&self.targets).all(|(out, ty)| {
-                let GroundValue::Scalar(out) = out else {
-                    return false;
-                };
-                literal_term(out, &self.output).is_some_and(|term| {
-                    checked(
-                        &self.prefix,
-                        &term,
-                        ty,
-                        fresh,
-                        registry,
-                        self.solver_timeout_ms,
-                    )
-                })
+                ground_term(out, &self.output, &self.constructors, fresh, registry, 0).is_some_and(
+                    |term| {
+                        checked(
+                            &self.prefix,
+                            &term,
+                            ty,
+                            fresh,
+                            registry,
+                            self.solver_timeout_ms,
+                        )
+                    },
+                )
             })
     }
     pub fn apply_metadata(&self, entry: &mut FunctionMetadata) {
@@ -204,6 +296,7 @@ pub fn derive_refinement_examples(
 ) -> Result<RefinementExamples> {
     let started = Instant::now();
     let mut prefix = ctx.snapshot();
+    let mut constructors = ExampleConstructors::new();
     let mut target = program;
     let (mut declared, mut body) = loop {
         match &*target.node {
@@ -214,6 +307,10 @@ pub fn derive_refinement_examples(
                 body,
                 ..
             } => {
+                constructors.insert(
+                    var_name.pretty().to_owned(),
+                    (var_name.clone(), var_type.clone()),
+                );
                 if var_name == owner {
                     break (var_type.clone(), var_value);
                 }
@@ -272,10 +369,19 @@ pub fn derive_refinement_examples(
             owner.pretty()
         )));
     }
-    if params.iter().any(|(_, ty)| scalar_base(ty).is_none()) || scalar_base(&declared).is_none() {
-        return Err(ExampleError::Unsupported(
-            "only scalar Int/Bool/Unit/String/Float refinement examples are implemented".into(),
-        ));
+    for ty in params
+        .iter()
+        .map(|(_, ty)| ty)
+        .chain(std::iter::once(&declared))
+    {
+        if scalar_base(ty).is_none()
+            && !matches!(&*ty.base().node, TypeNode::Constructor { name, refinements, .. }
+            if refinements.is_empty() && registry.constructor_order(name.pretty()).is_some())
+        {
+            return Err(ExampleError::Unsupported(format!(
+                "Cannot sample opaque or unsupported type {ty}"
+            )));
+        }
     }
     let mut sample_ctx = prefix.snapshot();
     for (name, ty) in &params {
@@ -292,9 +398,10 @@ pub fn derive_refinement_examples(
     bindings.push((result_name, declared.clone()));
     let mut targets = Vec::new();
     let mut checked_targets = std::collections::HashMap::new();
-    let relation = checked_scalar_relation(
+    let relation = checked_refinement_relation(
         &clauses,
         &bindings,
+        &constructors,
         registry,
         RelationOptions {
             max_rows: options.max_examples,
@@ -313,7 +420,7 @@ pub fn derive_refinement_examples(
                     ty = substitution_in_type(&ty, arg, previous, fresh, registry)
                         .map_err(|e| format!("{e:?}"))?;
                 }
-                let Some(arg) = literal_term(value, &ty) else {
+                let Some(arg) = ground_term(value, &ty, &constructors, fresh, registry, 0) else {
                     return Ok(false);
                 };
                 if !checked(&prefix, &arg, &ty, fresh, registry, solver_timeout_ms) {
@@ -323,7 +430,14 @@ pub fn derive_refinement_examples(
                     .map_err(|e| format!("{e:?}"))?;
                 selected.push((name.clone(), arg));
             }
-            let Some(arg) = literal_term(&row[params.len()], &declared) else {
+            let Some(arg) = ground_term(
+                &row[params.len()],
+                &declared,
+                &constructors,
+                fresh,
+                registry,
+                0,
+            ) else {
                 return Ok(false);
             };
             if !checked(
@@ -356,14 +470,7 @@ pub fn derive_refinement_examples(
                 .remove(&row)
                 .ok_or_else(|| unsupported("missing independently checked target"))?,
         );
-        rows.push((
-            row[..params.len()]
-                .iter()
-                .cloned()
-                .map(GroundValue::Scalar)
-                .collect(),
-            GroundValue::Scalar(row[params.len()].clone()),
-        ));
+        rows.push((row[..params.len()].to_vec(), row[params.len()].clone()));
     }
     Ok(RefinementExamples {
         io_params: params.into_iter().map(|(name, _)| name).collect(),
@@ -379,6 +486,7 @@ pub fn derive_refinement_examples(
         targets,
         prefix,
         output: declared,
+        constructors,
         solver_timeout_ms,
     })
 }
