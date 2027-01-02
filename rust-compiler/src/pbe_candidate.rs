@@ -198,6 +198,41 @@ impl<'a> PbeCandidateSession<'a> {
     pub fn output(&self) -> &str {
         self.probe.output()
     }
+    pub(crate) fn rows(&self) -> &[IoExample] {
+        self.rows
+    }
+    pub(crate) fn params(&self) -> &[Name] {
+        self.owner_examples
+            .adapted
+            .metadata
+            .io_params
+            .as_deref()
+            .unwrap_or(&[])
+    }
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+    // Only the native bottom-up bank supplies cached observations. The
+    // public assessment still evaluates each actual term on every row.
+    pub(crate) fn assess_generated(
+        &mut self,
+        term: &Term,
+        outputs: &[GroundValue],
+        fresh: &mut FreshCounter,
+    ) -> PbeCandidateReport {
+        let mut report = PbeCandidateReport {
+            end: PbeEnd::Accepted,
+            outputs: outputs.to_vec(),
+            examples_matched: false,
+            whole_program_checked: false,
+            runtime_checked: false,
+        };
+        let result = self
+            .check_closed(term)
+            .and_then(|()| self.validate_observations(term, fresh, &mut report));
+        report.end = result.map_or_else(|e| e, |()| PbeEnd::Accepted);
+        report
+    }
     pub fn assess(&mut self, term: &Term, fresh: &mut FreshCounter) -> PbeCandidateReport {
         let mut report = PbeCandidateReport {
             end: PbeEnd::Accepted,
@@ -210,12 +245,7 @@ impl<'a> PbeCandidateSession<'a> {
         report.end = result.map_or_else(|e| e, |()| PbeEnd::Accepted);
         report
     }
-    fn assess_inner(
-        &mut self,
-        term: &Term,
-        fresh: &mut FreshCounter,
-        report: &mut PbeCandidateReport,
-    ) -> Result<()> {
+    fn check_closed(&self, term: &Term) -> Result<()> {
         self.probe.remaining_ms()?;
         if !crate::theorem_completion::get_holes(term)
             .map_err(|_| PbeEnd::ResourceLimit)?
@@ -223,12 +253,33 @@ impl<'a> PbeCandidateSession<'a> {
         {
             return Err(unsupported("open PBE candidate"));
         }
+        Ok(())
+    }
+    fn assess_inner(
+        &mut self,
+        term: &Term,
+        fresh: &mut FreshCounter,
+        report: &mut PbeCandidateReport,
+    ) -> Result<()> {
+        self.check_closed(term)?;
         for (inputs, _) in self.rows {
             let observed = self.probe.observe(term, inputs, &[])?;
             let ProbeObservation::Ground { value } = observed else {
                 return Err(unsupported("callable candidate output"));
             };
             report.outputs.push(value);
+        }
+        self.validate_observations(term, fresh, report)
+    }
+    fn validate_observations(
+        &mut self,
+        term: &Term,
+        fresh: &mut FreshCounter,
+        report: &mut PbeCandidateReport,
+    ) -> Result<()> {
+        self.probe.remaining_ms()?;
+        if report.outputs.len() != self.rows.len() {
+            return Err(unsupported("inconsistent PBE output arity"));
         }
         if let Some(derived) = &self.owner_examples.derived {
             match derived.match_outputs_until(&report.outputs, fresh, self.registry, self.deadline)

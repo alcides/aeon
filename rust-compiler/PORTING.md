@@ -8326,3 +8326,71 @@ one-second cap is retained when the mode is not selected.
   outputs + 13 raw probes + nine bound calls). Largest actual native
   request wall time including compilation and preparation was 2.664s,
   not a latency or throughput guarantee.
+
+### Checkpoint 106 — executable typed unguided BUSTLE value bank
+
+- Ported exact typed scalar/structural validation and source ordered literal
+  extraction (Unicode code points, one vote per example, ordered top 32
+  substrings); source helper oracle: **51 structural/scalar values** including
+  exact depth/node and Int/String boundaries, wrong fields/sorts, separate
+  concrete parametric shapes, exact ordered constants.
+- Native parameter atoms, independent constants, real nullary heads and
+  cached owner-local `PbeCallable` per operation. Real child vector application,
+  ternary conditional, positive ordered partitions/Cartesian products,
+  pending batch flush, unique/duplicate/invalid counts, budget/value limit
+  and exhausted/solution. Cached observations enter the actual checked
+  whole-program candidate gate internally; the direct probe still observes
+  its term. Acceptance precedes dedup. Unknown/unsupported/resource/time
+  are explicit, not successful rejections. Printed-identity mode is a
+  bank-only enumeration, not a claimed objective-ranking implementation.
+- Actual independent source BUSTLE finite component-stream oracle: **19
+  actual compiled-source fixtures, 487 generated expressions, 281 stored
+  bank values, 21 real accepted candidates** (including seven accepted
+  visits in printed-term mode), exact banks, typed vectors, weights,
+  child positions, core terms, counters and stop reasons; zero mismatches.
+  Real divide-by-zero and out-of-range values are counted as invalid;
+  actual refinement and required-runtime rejections sharing a vector with
+  the later correct term show acceptance-before-merge. The derived
+  nonunique case accepts 99 although it differs from the solver's sampled
+  output. Monomorphic Chain/Tree, polymorphic constructor and nullary
+  Chain Int, structural observer, unary/binary nested, ternary/conditional,
+  Unicode constant and explicit value-cap/exhaustion fixtures. Core terms
+  compared structurally apart from generated locations. Source collector
+  drives the selected component stream in the oracle; no fake labels,
+  no native claim of full component collection or guided search.
+- Prior #104 hosted Rust workflow 53334720565 succeeded including the
+  original exact aggregate. #105 hosted Rust workflow 53342202176 both
+  finite-search jobs succeeded; native full aggregate still in progress at
+  the 19:35 check. Preserve original aggregate and existing finite-search
+  gates; Python default and unrelated source dependency drift unchanged.
+- Next: actual native BUSTLE/FTA typed component collection, ordered
+  concrete schemas and typeclass alias expansion; online actual
+  CandidateArchive via native bundled fitness and seeded Pareto selection.
+  Then learned signature/model and public backend end-to-end/other
+  backend coverage. No public dispatch, merge or default switch yet.
+- Final source/native bank evidence replay: 20 JSONL records (19 compiled
+  fixture request/response plus independent schema/constants), 283 unique
+  candidates, 173 duplicates, 17 invalid; 281 actually stored values
+  (two are still pending at early solution), 535 checked stored-row
+  observations and 34 accepted-row observations. Four exhausted, one
+  value-limit, 14 solution stops. Schema valid 34/rejected 17; exact
+  ordered 5 Int, 2 Bool, 39 String constants. Max observed source
+  enumeration 329.314ms and max native request including compilation/
+  example preparation 398.699ms under the separately measured 15s
+  envelopes; not a speedup or latency claim. Earlier exploratory source
+  process emitted a multiprocessing QueueFeederThread bad-file-descriptor
+  diagnostic after completing its checks; final evidence run had no such
+  diagnostic. Preserve the exploratory log.
+- Final required-LLVM 359 library + 1 CLI + original isolated one-second
+  fallback (0.19s) = **361 tests**, no failures. Previous exact actual
+  PBE oracle repeated: 16 compiled source fixtures, 39 supplied core
+  candidates, 81 observations, 13 raw probes, nine bound calls, four
+  guards, zero mismatches; unchanged Python focused BUSTLE/refinement
+  suite **121 passed** in 41.99s (7 source multiprocessing warnings).
+  No local full ordinary aggregate rerun; hosted workflow retains it.
+- Final all-target/all-feature build, strict Clippy, no-default/all-target
+  check, rustfmt, generated tables and full pre-commit all passed.
+  The initial dependency build could not resolve the pinned Z3 release via
+  the GitHub API; subsequent builds used the independently checksum-verified
+  official Z3 5.4.1 release archive, not a different solver or dynamic
+  substitute. No compiler/reference dependency changes.

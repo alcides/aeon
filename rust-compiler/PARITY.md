@@ -4891,3 +4891,60 @@ BUSTLE concrete schema collector, structural depth/node/int/string
 limits, constant extraction, operation enumeration, observational
 merging, trained guidance model and CandidateArchive ranking are not
 yet implemented in this new path. No public backend dispatch is enabled.
+
+## Unguided BUSTLE concrete bank (checkpoint 106)
+
+The independent boundary is the **ordered typed component stream** into
+source `bustle.search.enumerate_values`. Source BUSTLE's real compiled
+entrypoint, collector, schemas and probe supply the selected component
+heads/signatures to both sides. The target reconstructs its actual
+parameter atoms from adapted owner rows and constant atoms independently,
+evaluates supplied nullary heads over real rows, and binds each supplied
+operation once on the first input row using the session-bound native
+runtime closure. No observed output vectors or accepting labels are provided
+to the target. Each generated operation applies its closure to the cached
+child values per row; the conditional selects the actual Boolean branch.
+Primitive execution errors and invalid schema values are counted, separately
+from timeout/resource/unsupported/inconclusive native judgments. The latter
+are explicit failures to conclude, not proof of invalidity.
+
+The scalar/structural value validator checks exact Int/Bool/String identity
+(Int magnitude at most 10^9, String at most 256 Unicode scalar values).
+Constructor observations require the exact tag/arity and concrete field
+sorts recursively, with at most 16 constructor levels and 128 constructor
+nodes. Typed ADT instantiations and Bool/Int field identity are distinct.
+The constant extractor returns source-ordered Int/Bool literals, empty
+String and ordered observed punctuation, then the 32 highest-ranked
+repeated Unicode substrings (length 2–16, one vote per example string;
+count/length descending, lexical ascending). No guessed labels.
+
+The bank visits weight-one atoms, then positive ordered weight partitions,
+operation order and Cartesian child products, with nonnegative zero
+unguided penalties, exact pending batch/weight-end/value-cap flushing and
+separate solution, exhausted, value-limit and budget stops. Full row/schema
+validity precedes the real candidate gate, which consumes the generated
+vector without re-evaluating the whole candidate on every row; the original
+public direct assessment still evaluates each term. Acceptance (including
+derived relational matches, whole-program QTT/CNF/refinement and required
+runtime/property checks) happens **before** observational or printed-term
+merging. Consistency alone does not accept a term. The staging
+printed-term mode keeps accepted visits for comparison and does not claim
+numerical objective selection. Source default weight/value limits fit
+the staged guard; exceeding the declared native resource envelope is an
+explicit resource-limit result, not a purported exhausted search.
+
+`bustle_bank_smoke.py` invokes source BUSTLE's actual unguided search and
+accept closure on a finite, explicitly selected subset of the genuine
+compiler-derived components; it compares ordered bank slots, typed output
+vectors, structural core terms and child indices, weights, exact counters,
+accepted visits, selected term and stop reason. Synthesized term location
+metadata is not part of this generated-expression seam; input source
+location tests remain unchanged. The separate schema/constant oracle
+calls the actual source helper functions. Both search budgets are 15s;
+source enumeration and full native request/compile wall times are reported
+separately, not compared as throughput. No production deadline, previous
+source fixtures or ordinary aggregate comparison is changed. The complete
+native component collector (including source typeclass aliases, ordering,
+polymorphic nullaries), learned model and online CandidateArchive objective
+ranking/selection remain unported; no public BUSTLE dispatch or hidden
+Python fallback is enabled.

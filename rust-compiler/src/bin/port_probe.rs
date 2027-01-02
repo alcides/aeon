@@ -99,6 +99,12 @@ impl From<KindInput> for Kind {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    BustleValues {
+        schemas: aeon_compiler::bustle_bank::Schemas,
+        checks: Vec<(aeon_compiler::decorators::GroundValue, String)>,
+        columns: Vec<Vec<aeon_compiler::decorators::GroundValue>>,
+        expected: Vec<aeon_compiler::decorators::GroundValue>,
+    },
     PbeCandidate {
         request: Box<pbe_probe::Request>,
     },
@@ -305,6 +311,15 @@ fn map_state(m: &PersistentMap<String, i64>, queries: &[String]) -> Value {
 }
 fn execute(request: Request) -> Result<Value, String> {
     Ok(match request {
+        Request::BustleValues {
+            schemas,
+            checks,
+            columns,
+            expected,
+        } => json!({
+            "valid": checks.iter().map(|(v,k)|aeon_compiler::bustle_bank::valid_value(v,k,&schemas)).collect::<Vec<_>>(),
+            "constants": aeon_compiler::bustle_bank::extract_constants(&columns,&expected),
+        }),
         Request::PbeCandidate { request } => pbe_probe::run(*request),
         Request::RefinementExamples { request } => refinement_examples_probe::run(*request),
         Request::ContataRefinement { request } => contata_probe::run(request),

@@ -43,6 +43,8 @@ pub struct Request {
     raw: Vec<Raw>,
     #[serde(default)]
     bound: Vec<Bound>,
+    #[serde(default)]
+    bustle: Option<aeon_compiler::bustle_bank::SearchRequest>,
 }
 pub fn run(r: Request) -> Value {
     let mut s = CompilationSession::new(SourceSession::new(
@@ -154,5 +156,11 @@ pub fn run(r: Request) -> Value {
         .iter()
         .map(|t| p.assess(t, &mut fresh))
         .collect::<Vec<_>>();
-    json!({"status":"ok","examples":examples,"raw":raw,"bound":bound,"candidates":candidates,"bindings":p.evaluated_bindings(),"output":p.output()})
+    let bustle = r.bustle.as_ref().map(|request| {
+        match aeon_compiler::bustle_bank::search(&mut p, request, &mut fresh) {
+            Ok(report) => json!(report),
+            Err(end) => json!({"setup_error":end}),
+        }
+    });
+    json!({"bustle":bustle,"status":"ok","examples":examples,"raw":raw,"bound":bound,"candidates":candidates,"bindings":p.evaluated_bindings(),"output":p.output()})
 }
