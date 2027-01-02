@@ -7573,3 +7573,377 @@ synthesis and public LSP/CLI.
   `14268b0d99074ecd012585ddd575df8e027124b04f5e1d408c1bb4ea66a6fc62`;
   CLI
   `c888358ae94bcdece7c77ae7cd4cd72a304ea5f44a57a8844dda0619684fdc0b`.
+
+### Checkpoint 101 — real Contata core-name binding and scalar group adapter
+
+- Port `_param_type`, scalar and List-shape classification from
+  `_dsl_type`, `_operator_names` and `_to_core` in
+  `contata_binding.rs`. Exact parameter identity; last-wins by textual
+  name in `ctx.vars()`; source List aliases and precedence; type
+  application at Int and explicit true refinement lambdas; original
+  origin tags/default literals; curried applications, member-before-
+  operator and parameter-before-member binding. Missing names produce
+  no candidate. Native fresh predicate binder allocation follows
+  deterministic operator ordering; source set ordering may differ.
+- Port the group-candidate adapter from `cosynthesize_group`:
+  real compiled hole context, owner/parameter identity, explicit unary
+  I/O rows, argument and result DSL tags, all member ground facts,
+  actual CATA member stream selection; bind the entire selected group
+  with the first member's operator context. A missing selected head
+  makes the group unavailable, not a retry or a guessed term. No
+  claim of success based on existential per-member SMT consistency.
+  Native limits and List/non-scalar/invalid-identity guards are explicit.
+- The exact lexical fixture oracle calls actual source adapter helpers
+  over version-space streams, comparing full core AST, Name IDs and
+  locations; independent compiled programs use real source group
+  selection and joint gate, comparing textual shape and accepted
+  outcome. Both compilers substitute their original bound identities
+  into the original program and check actual types, examples and
+  properties. No synthetic expected group solutions.
+- Next: required refinement-derived example adaptation (exact
+  uniqueness/coverage, not guessed outputs), candidate validation and
+  archive integration for single holes, guarded public group/single
+  Contata dispatch; List denotation/pins and the remaining native
+  compiler work still staged. Python remains the authoritative
+  default; no merge or cutover.
+- Focused oracle: 16 exact binding streams, 1,560 generated
+  terms (1,493 bound, 67 unbound), and 10 independently compiled
+  group searches (7 complete candidate groups, 5 jointly accepted,
+  2 rejected, 3 no-result cases). Exact fixture comparisons preserve
+  binder identities and origin tags. Native two new unit tests pass.
+- Hosted checkpoint 100: Rust aggregate/workflow and Docs succeeded;
+  Python application 28/30 jobs successful. The two failed jobs are
+  the known source dependency drift: full suite 32 failures
+  (31 cvc5 construction API failures and one removed sklearn
+  PassiveAggressiveClassifier), 7,551 passed, 302 skipped, 30 subtests;
+  optional RL MCTS 42 passed, one same cvc5 failure. No production
+  Python or dependency changes in the migration slice.
+- Quiet dedicated Contata smoke: **342 actual requests +17 native
+  guards**, zero mismatches; all 1,560 new exact binding terms and
+  10 compiled group cases confirmed. Initial smoke while concurrent
+  precommit/validation work was running differed on an old
+  six-second TDSyn mutual @require/@example case: native accepted
+  in round one, source accepted in round two after a rejected gate
+  and zero new obligations. Both returned genuine full accepted
+  fills. Three exact isolated request replays matched round-one
+  acceptance, as did the full quiet smoke. Evidence of timing
+  sensitivity, not a change to the owner-round implementation,
+  deadlines, comparator or retained fixtures.
+- Locked all-target/all-feature build, strict Clippy/fmt/table
+  checks, final precommit and **355 library +1 CLI required-LLVM
+  Rust tests** passed; original Python Contata tests **8 passed**.
+  Native installed normal CLI **49 exact +1 error class +5 guards
+  +2 cache**, synthesis CLI **99 exact +4 rejected mapping status
+  contracts +9 guards**, zero discrepancies. Validated executable
+  SHA256: probe
+  `aacc537859abf0997f1f954b15fde25dc39ec6577ee24783e26744f0629c8de4`;
+  CLI
+  `24b847b06bbda33b6dbf18b4effa935109daf4dbe7d358522ba802e56cf74038`.
+- First full serial aggregate: **69,813 requests, 2 mismatches**
+  on existing max(x,y) abduction cases, not the new Contata
+  binding/group comparisons. Request 67609 eager lazy walk has
+  same RNG witness and number of options, but different conditional
+  candidate ordering/IDs; request 68686 source had one abduced
+  branch while native had none. These cases share the pre-existing
+  one-second wall-time subdeadline. Identical isolated replays
+  matched 2/3 and 3/3 respectively. This is not a successful full
+  validation, and no comparator/fixture/deadline adjustment or old
+  abduction implementation change was made. Repeat the same
+  complete serial regression before publishing this slice.
+- Second identical, quiet serial debug aggregate: **69,813 requests,
+  4 mismatches**, again existing max(x,y) cases only (67609, 68684,
+  68685, 68686), not new Contata comparisons. For 68684–68686 the
+  source generated one branch and native generated none. The runner
+  reports tuples in expected(source), result(native) order. Ordinary
+  batches drain prior LLVM work before comparison; direct LLVM
+  worker overlap was not established.
+- Counterbalanced, diagnostic-only isolated runs of those four
+  requests instrumented actual arm attempts (both source-first and
+  native-first), keeping the one-second cap. Native returned
+  UNKNOWN with zero guards/conditions in six of eight attempts:
+  arm durations 0.783–1.044s against 0.765–0.988s remaining after
+  branch setup; two took 0.839/0.899s and returned valid guards.
+  Source returned valid guards in seven of eight attempts
+  (0.333–0.754s); its one UNKNOWN at 0.824s had only 0.808s
+  remaining. Per-process wall and CPU totals tracked closely.
+  This directly demonstrates deadline sensitivity on both sides,
+  more frequent on the native unoptimized build in these runs.
+  Original source and validated debug binary restored exactly.
+  Investigate standard optimized release build as additional real
+  executable validation; retain original debug CI and both failed
+  runs. No changed source oracle, limits, cases or comparator.
+- Standard optimized pre-performance-fix release build succeeded,
+  but exact repeated old four cases only matched 9/12 (debug
+  remained unvalidated). Native/source timing still matters.
+  Phase diagnostics showed actual weakest-assignments search
+  dominates (e.g. 570–976ms, ~241–271 solver queries, up to 128
+  recovered UNSAT cores including repeated queries). The attempted
+  generic incremental validity solver was not retained: the Unit
+  prelude carrier forced fallback, and fresh repeated Unit
+  declarations in a single Z3 context are invalid. No disabled
+  guard or unsafe cross-thread Z3 object was retained.
+- Coherent native solver performance follow-up: source
+  `semantic_minima` already reuses one solver/cache for a whole
+  comparison pass. Native scalar-only minimization now uses one
+  isolated Z3 context, one actual selector-independent assumption
+  solver and bounded exact assignment/Name formula cache; Unit's
+  real single-constructor sort is created once in that context.
+  Predicate nonemptiness formulas are translated with the same
+  genuine scoped counterexample machinery; only proven implication
+  removes a valuation. Nominal/abstract/reflected constraints keep
+  the original isolated comparison path. Shared context caches
+  neither lexical expression lookup nor proof across declarations.
+- MARCO strengthening caches the tracked core beside the exact
+  positive assumption set it proved. A conclusive core proves any
+  assumption superset containing it, and a conclusive SAT superset
+  supplies an existential witness for every subset. Reuse these
+  only without explicit deterministic max-check budget; preserve
+  bounded-check source requery order. UNKNOWN is never evidence
+  for monotonic inference; consistency still requires a genuine
+  premise solver check and discovered MUS/MSS classes are still
+  blocked exactly. This is native efficiency, not a change to the
+  actual one-second cap, fixture, comparator, or proof obligation.
+- New focused source weakest case compares a Unit-scoped
+  semantically stronger strict-positive alternative, weaker
+  nonnegative alternative and incomparable strict-negative
+  alternative. New tests verify cached tracked cores remain bound
+  to the original assumptions, reuse a real core for a superset,
+  and scalar formula reuse across distinct valuation comparisons.
+  Existing weakest smoke (now 24 comparisons) matched source
+  assignments and statuses. Repeated exact max-goal replays still
+  occasionally differ under wall-clock limits (both source and
+  native); final complete validation of the combined patch is
+  pending, not an asserted successful checkpoint.
+- Combined optimized build with the performance follow-up: locked
+  build, debug strict Clippy/fmt and **357 library +1 CLI required
+  LLVM tests** passed. The entire optimized native recursion/guard/
+  weakest/abduction smoke **158 requests, zero mismatches**
+  (57 recursive, 36 guard, 24 weakest including the new case,
+  41 abduction), including old branch-first max and actual source
+  compiled walks. The same source oracle remains unchanged in
+  the smoke. Debug focused branch smoke still had timing-sensitive
+  failure in the excluded-x max case once; this is not reported as
+  a successful debug aggregate. Exact combined debug executable
+  SHA256: probe
+  `047d93c11403d607405bdcc78d1c2ec75e4909ba98faf51280023cbabd628c39`;
+  CLI
+  `21299bf32206d4aebd6c33a933dcbe285269cdc7d683f318466a34fb4b06444d`.
+  Optimized release executable SHA256: probe
+  `af2fcd72c4a9a987575b1e26686f59a6b0a879847567527ca593207582a5af1e`;
+  CLI
+  `040b7c135eed9494e2492ca75846ccf366cf945282ab552b6dc54c052550e5d7`.
+- Combined optimized Contata smoke **342 actual +17 native guards**
+  zero mismatches; installed normal CLI **49 exact +1 error class
+  +5 guards +2 cache** and installed synthesis CLI **99 exact
+  +4 rejected mapping status contracts +9 guards**, zero
+  discrepancies on complete retry. The first synthesis CLI attempt
+  encountered source-only QueueFeederThread cleanup traceback text
+  on the zero-budget TDSyn independent case; both processes exited 2
+  with the same no-valid-candidate result. The unchanged complete
+  retry passed exact stderr comparison. Final precommit passed.
+- First full serial optimized combined aggregate **69,814
+  requests, 1 mismatch** (old 67609 eager lazy max walk only).
+  In this run the source offered the ordinary conditional with
+  three holes while native actually produced the abduced conditional
+  guarded by x>=y and an else hole. Both had 31 options and
+  identical RNG witness. This is the reverse missing-guard side
+  from the earlier repeated native deadline failures. Three exact
+  isolated unchanged-comparator replays passed in both compilers.
+  No new Contata or weakest-semantic cases differed, nor any of
+  old 68684–68686 branch-only cases. Repeat the full optimized
+  aggregate once without changing code, tests, budgets or
+  comparison contract; the first result is not described as pass.
+- Final repeated optimized full serial aggregate **69,814 requests,
+  2 mismatches**, not a pass. Existing row 67004
+  `property_samples` (seed 0, count 1) source unsupported versus
+  native timeout; row 67609 eager lazy max walk again differed.
+  Isolated exact retained-comparator replays: first case 3/3
+  matched, second 2/3 matched. No new Contata or new weakest
+  cases failed. Previous full aggregates and focused successes are
+  separately reported above. The implementation and validation
+  evidence are preserved; no publication is claimed or authorized
+  by these failed full runs.
+
+### Checkpoint 101 follow-up: independently measured finite semantics and wall behavior
+
+After the recorded complete optimized aggregate failures, the finite-work
+oracle and original-budget measurement are intentionally **separate**. The
+complete ordinary aggregate is retained with its original strict comparator
+and every previous fixture. The explicit test feature and probe modes
+only extend safety ceilings in the finite-work oracle, not the installed
+compiler, original probe mode, or the real-budget measurement. The scoped
+override resets after every probe request; paired tests ensure the ordinary
+one-second cap is retained when the mode is not selected.
+
+- Two complete debug finite-work runs through the actual existing scalar
+  sampling, lazy and eager walk, source-compilation and IFAB fixtures:
+  **378 requests each, zero mismatches, zero implicit deadline/UNKNOWN
+  outcomes**. The final gate independently rechecked **2,231 actual native
+  scalar input terms and four actual emitted native then arms and Boolean
+  guards** using the source checker. Both explicit max-check-limited
+  abduction UNKNOWN cases remain explicit matching refusals, not proofs.
+  Source-typed uninhabited-domain check confirms the actual false-refinement
+  fixture is empty: source and native samplers both actually exhaust 64
+  attempts and return unsupported; no empty sample set is accepted as
+  a property check. The original source has no outer cap for this probe;
+  in the final finite-work run the source takes 15.072 seconds, native
+  0.714 seconds including transport, and both return unsupported.
+- Two separately reported **original-budget measurements each ran all 378
+  requests and had two mismatches**. First run: row 327 eager-option max
+  walk, source attempt UNKNOWN after 949.097 ms on 937.227 ms remaining,
+  native valid in 724.858 ms; row 356 excluded-variable branch, source
+  UNKNOWN after 991.861 ms on 981.979 ms remaining, native valid in
+  367.335 ms. Both are old max cases. Second run (with the final separate
+  source-oracle vs comparator timing and native actual assigned budgets):
+  row 355 lazy branch, source valid in 502.597 ms with 966.105 ms
+  remaining; native UNKNOWN in 942.452 ms with actual 928 ms limit.
+  Row 356 eager excluded-variable branch, source UNKNOWN in 968.311 ms
+  with 962.441 ms remaining; native valid in 658.884 ms with 945 ms.
+  Each losing side actually exceeded the same original one-second
+  branch subdeadline; both sides had conclusive matching results for
+  these fixtures in the finite-work gate. No production cap was changed
+  or mismatch hidden. Original wall gate fails as recorded; it is **not**
+  reported as passing. For the previously differing empty-domain sample,
+  both source and native refused under the original limits in the final
+  wall run (source 13.358 seconds, native 0.609 seconds, native cap 1s).
+  This is evidence for bounded exhaustion vs wall timeout, not a claim
+  that all earlier actual wall runs passed or that every prior timeout
+  cause was proven.
+- The explicit wall and semantic CI matrix jobs use original fixture
+  functions and produce separate per-case JSONL evidence, including
+  raw refusal reason, source-oracle and comparator elapsed times,
+  native transport elapsed time, attempted branches, actual assigned
+  milliseconds and UNKNOWN/expiry. A matching explicit bounded refusal
+  is not a successful proof. The full ordinary aggregate remains a
+  strict independent check; its real-budget failures, when present,
+  remain visible.
+- Final optimized all-target/all-feature build (including original-budget
+  per-request telemetry): **378 finite-work requests, zero mismatches,
+  zero implicit deadline/UNKNOWN outcomes**, again with 2,231 independently
+  checked scalar terms and four then-arm/guard judgments. The corresponding
+  original-budget run had **378 requests, one mismatch**: max eager-option
+  row 327, source UNKNOWN after 954.304 ms against 951.746 ms remaining,
+  native valid after 675.577 ms with 976 ms assigned. Both exact outputs
+  still differ; the real wall gate is intentionally red. No retry
+  until clean. Exact optimized probe SHA256
+  `348fbe8963eb0d5d07ab17006edf886d2e095510f3fd15ea49bfb6b042350730`,
+  native CLI
+  `b4214fa416ea6a5677f57fa7f7af812a5f250ba83bf00b34710d446967217011`.
+  Focused source-oracle and native wall records include assigned budget
+  and duration; semantic and wall JSONL SHA256 respectively
+  `9495c1b8a6da919b481fbfad449d61f1606576b80c30ef1c8f07d0bca4a7534e`
+  and `ab57dfb907e36f946ddade617488af42dbc2d6b022b5915c429153dd1e0098de`.
+- **358 library + 1 CLI Rust tests** passed including the explicit
+  scoped probe-cap reset test; strict Clippy/fmt, generated table checks,
+  Contata binding smoke (342 actual +17 native guards) and installed normal
+  CLI (49 exact, 1 error class, 5 guards, 2 cache) passed. Pre-commit
+  passed after formatting only the two new/extended test drivers.
+- Optional full original-budget telemetry via `differential.py
+  --wall-report <path> --llvm-jobs 1` preserves the old default runner,
+  strict comparator, complete request stream, index order and original
+  limits. Verified 64 identical actual original vs telemetry comparisons,
+  exact serial index order, and distinct timeout/UNKNOWN/unsupported/
+  rejected outcome labels; complete run remains separate.
+
+- Full original-budget serial optimized audit completed with **69,814
+  actual comparisons, 4 mismatches**, including **825 LLVM requests**
+  with no mismatches. JSONL records are contiguous from 0 to 69,813.
+  The original strict exit status is 1, not a pass. Row 67004
+  (empty-domain sample) was source unsupported/native timeout; the
+  actual native request elapsed 1,033.376 ms on the original 1,000 ms
+  cap, versus source+comparator 15,811.735 ms. Exactly this input has
+  an independently proven empty domain and matching 64-attempt
+  refusal in the semantic gate. Rows 68685 and 68686 (existing max
+  abduced branches) were source no branch/native valid branch,
+  with actual native arms 315.447 and 320.495 ms against remaining
+  budgets 990 and 989 ms, source+comparator durations 1,040.016
+  and 1,060.576 ms. The focused real-budget logs directly captured
+  analogous source UNKNOWN after the one-second deadline in this
+  max family and matching conclusive semantic results; the full
+  audit itself does not instrument the source's nested branch
+  deadline for those rows.
+- Row 69305 was an old owner-search fixture, newly observed as a
+  mismatch: enumerative backend, two mutually grouped Boolean members
+  with fixed examples, source returned no genuine fills and no joint
+  gate (three zero-refinement rounds), native filled both and passed
+  its joint gate. Actual native 2,062.308 ms, source+comparator
+  7,191.140 ms, original group budget 6,000 ms and per-member 1s.
+  Diagnose this separately with actual source member-search exception
+  telemetry and independently source-checked native raw candidates.
+  Do not assume that a longer source elapsed time alone establishes a
+  correct native candidate or that all mismatches share a cause.
+  The complete JSONL SHA256 is
+  `40b210420ea8d17ec7e83e8c49551144970a67b3cb47986827ffa652bc0fd209`,
+  aggregate log SHA256
+  `04546a462fa0b931a4e9eb7509f9f86b8e0a9c765ad24bedfb1ce188fe4afc9b`.
+
+- Added a separate verification of **all 16 actual owner-search fixtures**
+  (eight diagnostic, eight public) including their actual native returned
+  core terms. Original wall mode keeps 6,000 ms total, 1s per member;
+  finite-round semantic mode explicitly grants a 30,000 ms test-only
+  group safety allowance (5s per member), retaining the actual three
+  rounds, source backends, seed and gate comparator. The earlier full
+  audit's 69305 owner-search difference did not recur in the separately
+  instrumented original-budget runs: both members actually returned
+  and passed joint acceptance. Source's swallowed per-member exception
+  in that aggregate is not retroactively observable; its exact cause
+  remains unestablished. Do not equate elapsed time alone with proof of
+  a timeout.
+- The first additional independent gate test exposed a **test allocator
+  artifact**, not a proven native acceptance defect. In the repeated
+  separately compiled source gate, the preceding source search had
+  advanced its name counter: source holes hf9/hg11, respective local
+  parameters b8/b10; the native actual mapping for the g owner used
+  b6. Freshly compiled source and native lexical problem manifests,
+  with the existing source oracle's allocator reset, instead both
+  have hf5/hg7 and b4/b6. Direct diagnosis rejected raw b6 under
+  the inherited counter at typecheck, before any property check. Reset
+  and restore only the independent test compilation allocator.
+  Both original actual native mappings (real wall row 6 and semantic
+  public row 14) then pass the actual unmodified source typecheck,
+  examples and all three source properties at two trials each; the
+  actual sibling f's b4 substituted for g's b6 is rejected in both
+  negative controls. The final gate requires exact decoded source and
+  native hole identities and never rewrites candidate variables.
+- After that test correction, both complete owner gates passed
+  **16 requests, 0 comparator mismatches, 0 inconclusive, 0 source
+  gate disagreements, 16 independently source-checked actual native
+  mappings each**. Original-budget owner report SHA256
+  `a7becccfd0b047e642d0908fa6a14ec67bd7f342d05255dbf0dc3635dfd8ebec`;
+  finite-round semantic owner report
+  `163225dab817ff8e2b17d1fcfe2300db5101f4412fd63d61bd725c7c28d1f9dc`.
+  Optimized detail-capable test probe
+  `12939c79534d07ac94a4397ddabd154001d257179deca7892083e3a37881c383`.
+  This additional opt-in test response field does not change ordinary
+  owner-search output or the production compiler. The previous full
+  audit's four actual differences remain reported; the original wall
+  gate is not declared globally green on the basis of a later focused
+  pass. Finite-search semantic validation covers 378 + 16 distinct
+  corpus requests, 2,231 independently checked scalar values, 4
+  actual branch then-arm judgments, and 16 actual owner mappings
+  with independently checked joint outcomes. Whole compiler
+  migration remains incomplete.
+
+- An existing Rust one-second unit fixture
+  `exhausted_refined_abduction_uses_actual_three_hole_fallback`
+  timed out in two later parallel suite runs (the first after the optional
+  owner detail field; the second after adding the separate semantic unit).
+  Initial earlier required-LLVM 358-library+1-CLI runs had passed. Explicit
+  diagnostic isolation of the unchanged original fixture passed in
+  0.33s with the actual three-hole fallback; the additional finite-work
+  semantic unit independently passed in 0.35s with no implicit
+  UNKNOWN/timeout. These are distinct results, not a relabeling of a
+  parallel timeout as success. CI keeps the original one-second test
+  and runs it separately from solver-heavy unit tests; the rest of the
+  suite includes the semantic unit with the original input and exact
+  assertions. Production defaults, all prior fixtures and the wall
+  gate's failure behavior remain unchanged.
+  The final split was run, not merely configured: **358 library tests
+  and one CLI test passed** in the semantic/rest-of-suite command
+  (one exact original wall fixture filtered from that command only);
+  the isolated original wall fixture passed as above, for **360
+  executed Rust tests** across the two gates. Final strict Clippy,
+  fmt and pre-commit passed. The ordinary opt-out owner probe
+  diagnostic and public response schemas were checked unchanged
+  on actual successful whole-group mappings; the extra detail
+  is only explicitly requested by the new test harness.

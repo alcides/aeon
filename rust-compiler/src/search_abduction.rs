@@ -24,6 +24,77 @@ use serde::Serialize;
 use std::time::{Duration, Instant};
 type Result<T> = std::result::Result<T, WalkError>;
 
+// The test executable can compare finite branch-attempt semantics with a
+// separate safety ceiling, without extending real compiler/search budgets.
+// The override is thread-local and opt-in per probe request; the ordinary
+// entry points (including all-features builds) retain the one-second cap.
+#[cfg(feature = "parity-probe")]
+pub mod parity_probe {
+    use std::{cell::RefCell, time::Duration};
+
+    #[derive(Default)]
+    struct State {
+        semantic: bool,
+        report: bool,
+        events: Vec<serde_json::Value>,
+    }
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    pub fn begin(semantic: bool) {
+        STATE.with(|s| {
+            *s.borrow_mut() = State {
+                semantic,
+                report: true,
+                events: Vec::new(),
+            };
+        });
+    }
+
+    pub fn finish() -> Vec<serde_json::Value> {
+        STATE.with(|s| std::mem::take(&mut *s.borrow_mut()).events)
+    }
+
+    pub(super) fn reporting() -> bool {
+        STATE.with(|s| s.borrow().report)
+    }
+
+    pub fn cap() -> Duration {
+        STATE.with(|s| Duration::from_secs(if s.borrow().semantic { 20 } else { 1 }))
+    }
+
+    pub(super) fn record(event: &str, status: &str, elapsed: Duration, budget_ms: Option<u32>) {
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            if s.report {
+                s.events.push(serde_json::json!({
+                    "event": event, "status": status, "elapsed_ms": elapsed.as_secs_f64()*1000.0, "budget_ms": budget_ms
+                }));
+            }
+        });
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn scoped_probe_does_not_change_default_cap() {
+            assert_eq!(cap(), Duration::from_secs(1));
+            assert!(!reporting());
+            begin(true);
+            assert_eq!(cap(), Duration::from_secs(20));
+            record("fixture", "valid", Duration::from_millis(5), Some(1000));
+            assert_eq!(finish().len(), 1);
+            assert_eq!(cap(), Duration::from_secs(1));
+            assert!(!reporting());
+            begin(false);
+            assert_eq!(cap(), Duration::from_secs(1));
+            assert!(finish().is_empty());
+        }
+    }
+}
+
 fn remaining(deadline: Instant) -> Result<u32> {
     if Instant::now() >= deadline {
         return Err(WalkError::Timeout);
@@ -461,11 +532,36 @@ pub fn abduced_if_candidates(
     let Some(first) = arms.next(fresh)? else {
         return Ok(vec![]);
     };
-    let subdeadline = deadline.min(Instant::now() + Duration::from_secs(1));
+    #[cfg(feature = "parity-probe")]
+    let branch_cap = parity_probe::cap();
+    #[cfg(not(feature = "parity-probe"))]
+    let branch_cap = Duration::from_secs(1);
+    let subdeadline = deadline.min(Instant::now() + branch_cap);
     let Ok(branch_budget) = remaining(subdeadline) else {
+        #[cfg(feature = "parity-probe")]
+        parity_probe::record("branch_deadline", "timeout", Duration::ZERO, None);
         return Ok(vec![]);
     };
-    match branch_environment_status(ctx, &hole.hole.expected, fresh, registry, branch_budget) {
+    #[cfg(feature = "parity-probe")]
+    let setup_started = Instant::now();
+    let setup = branch_environment_status(ctx, &hole.hole.expected, fresh, registry, branch_budget);
+    #[cfg(feature = "parity-probe")]
+    if parity_probe::reporting() {
+        let status = match &setup {
+            Ok(s) => format!("{s:?}").to_lowercase(),
+            Err(e) => format!("{e:?}").to_lowercase(),
+        };
+        parity_probe::record(
+            "branch_environment",
+            &status,
+            setup_started.elapsed(),
+            Some(branch_budget),
+        );
+        if Instant::now() >= subdeadline {
+            parity_probe::record("branch_deadline", "timeout", setup_started.elapsed(), None);
+        }
+    }
+    match setup {
         Ok(Status::Valid) => return Ok(vec![]),
         Err(WalkError::ResourceLimit) => return Err(WalkError::ResourceLimit),
         Err(_) => return Ok(vec![]),
@@ -476,14 +572,22 @@ pub fn abduced_if_candidates(
     let mut next = Some(first);
     while let Some(arm) = next {
         if attempts >= 8 || Instant::now() >= subdeadline {
+            #[cfg(feature = "parity-probe")]
+            if Instant::now() >= subdeadline {
+                parity_probe::record("branch_deadline", "timeout", Duration::ZERO, None);
+            }
             break;
         }
         if seen.insert(arm.to_string()) {
             attempts += 1;
             let Ok(ms) = remaining(subdeadline) else {
+                #[cfg(feature = "parity-probe")]
+                parity_probe::record("branch_deadline", "timeout", Duration::ZERO, None);
                 break;
             };
-            match abduce(
+            #[cfg(feature = "parity-probe")]
+            let attempt_started = Instant::now();
+            let result = abduce(
                 ctx,
                 &arm,
                 &hole.hole.expected,
@@ -492,7 +596,20 @@ pub fn abduced_if_candidates(
                 registry,
                 ms,
                 None,
-            ) {
+            );
+            #[cfg(feature = "parity-probe")]
+            if parity_probe::reporting() {
+                let elapsed = attempt_started.elapsed();
+                let status = match &result {
+                    Ok(r) => format!("{:?}", r.status).to_lowercase(),
+                    Err(e) => format!("{e:?}").to_lowercase(),
+                };
+                parity_probe::record("abduction_attempt", &status, elapsed, Some(ms));
+                if Instant::now() >= subdeadline {
+                    parity_probe::record("branch_deadline", "timeout", elapsed, None);
+                }
+            }
+            match result {
                 Ok(result) => {
                     let mut guard = result.guards.first().map(|(_, t)| t.clone());
                     if guard.is_none() {

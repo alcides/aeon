@@ -13,7 +13,10 @@ use crate::{
     qualifiers::{Key, candidate_key},
     search_walk::WalkError,
     smt_prepare::Scope,
-    smt_solver::{Verdict, prepare_model_clauses, search_counterexample_disjunctions, verify},
+    smt_solver::{
+        ScalarSearchFormulas, Verdict, prepare_model_clauses, scalar_search_constraint,
+        search_counterexample_disjunctions, verify,
+    },
     vcs::{Constraint, ConstraintNode},
 };
 use serde::{Deserialize, Serialize};
@@ -433,21 +436,74 @@ impl StrengtheningOracle {
         }
     }
 }
+/// The tracked UNSAT core belongs to the exact assumption set whose
+/// definitive answer was cached, not to the solver's most recent check.
+/// Returning that previously obtained core avoids repeating a valid query
+/// merely to recover its core (the source rechecks when it does not retain
+/// the core alongside the answer).
+struct CachedStrengthening {
+    status: Status,
+    core: Option<Vec<usize>>,
+}
 fn cached_call(
     oracle: &mut StrengtheningOracle,
     indices: &[usize],
     query: &mut Query<'_>,
-    cache: &mut HashMap<Vec<usize>, Status>,
+    cache: &mut HashMap<Vec<usize>, CachedStrengthening>,
     max: Option<usize>,
 ) -> Status {
-    if let Some(s) = cache.get(indices) {
-        return *s;
+    if let Some(entry) = cache.get(indices) {
+        return entry.status;
     }
     if max.is_some_and(|n| cache.len() >= n) || cache.len() >= 100_000 {
         return Status::Unknown;
     }
+    // Every selector is a positive assumption. SAT of a superset is a
+    // real witness for every subset; an actual tracked UNSAT core proves
+    // every superset containing it. Reuse these conclusive facts only in
+    // unconstrained-check-count mode, keeping source bounded-check order.
+    // The MARCO map still visits and blocks the exact same classes of seeds.
+    if max.is_none() {
+        let subset =
+            |small: &[usize], large: &[usize]| small.iter().all(|i| large.binary_search(i).is_ok());
+        let core = cache
+            .values()
+            .filter_map(|entry| entry.core.as_ref())
+            .filter(|core| subset(core, indices))
+            .min_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
+            .cloned();
+        if let Some(core) = core {
+            cache.insert(
+                indices.to_vec(),
+                CachedStrengthening {
+                    status: Status::Valid,
+                    core: Some(core),
+                },
+            );
+            return Status::Valid;
+        }
+        if cache
+            .iter()
+            .any(|(known, entry)| entry.status == Status::Invalid && subset(indices, known))
+        {
+            cache.insert(
+                indices.to_vec(),
+                CachedStrengthening {
+                    status: Status::Invalid,
+                    core: None,
+                },
+            );
+            return Status::Invalid;
+        }
+    }
     let s = oracle.call(indices, query);
-    cache.insert(indices.to_vec(), s);
+    cache.insert(
+        indices.to_vec(),
+        CachedStrengthening {
+            status: s,
+            core: (s == Status::Valid).then(|| oracle.last_core.clone()),
+        },
+    );
     s
 }
 fn minimal_subsets(
@@ -482,8 +538,12 @@ fn minimal_subsets(
             .collect();
         match cached_call(oracle, &seed, query, &mut cache, max) {
             Status::Valid => {
-                if oracle.call(&seed, query) == Status::Valid {
-                    seed = oracle.last_core.clone();
+                if max.is_some() {
+                    if oracle.call(&seed, query) == Status::Valid {
+                        seed = oracle.last_core.clone();
+                    }
+                } else if let Some(core) = cache.get(&seed).and_then(|entry| entry.core.as_ref()) {
+                    seed = core.clone();
                 }
                 for i in seed.clone() {
                     let trial: Vec<_> = seed.iter().copied().filter(|j| j != &i).collect();
@@ -562,6 +622,84 @@ fn implies(
     }
     Ok(true)
 }
+/// Source minimization uses one solver and one formula cache for each pass.
+/// Restrict the reuse to plain scalar constraints; nominal and reflected
+/// declarations retain the independent pair translation path.
+fn scalar_semantic_minima(
+    assignments: &[Assignment],
+    predicates: &[Predicate],
+    query: &mut Query<'_>,
+) -> Result<Vec<Assignment>> {
+    z3::with_z3_config(&z3::Config::new(), || {
+        let solver = Solver::new();
+        let translator = ScalarSearchFormulas::new();
+        let mut formulas: HashMap<(Name, Assignment), Bool> = HashMap::new();
+        let mut compare = |left: &Assignment, right: &Assignment| -> Result<bool> {
+            for predicate in predicates {
+                let name = predicate.name()?;
+                if same_values(values(left, name), values(right, name)) {
+                    continue;
+                }
+                let mut terms = vec![];
+                for assignment in [left, right] {
+                    let k = (name.clone(), assignment.clone());
+                    let value = if let Some(value) = formulas.get(&k) {
+                        value.clone()
+                    } else {
+                        let Some(ms) = query.timeout() else {
+                            return Ok(false);
+                        };
+                        let vc = applied(assignment, &predicate.nonempty)?;
+                        let clauses = prepare_model_clauses(&vc, query.fresh, query.registry, ms)?;
+                        let value = translator.formula(&clauses, query.registry)?;
+                        if formulas.len() < 4096 {
+                            formulas.insert(k, value.clone());
+                        }
+                        value
+                    };
+                    terms.push(value);
+                }
+                if query.configure(&solver).is_err() {
+                    return Ok(false);
+                }
+                query.stats.solver_queries += 1;
+                if solver.check_assumptions(&[terms[0].clone(), terms[1].not()]) != SatResult::Unsat
+                {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        minimize_with(assignments, &mut compare)
+    })
+}
+fn minimize_with(
+    assignments: &[Assignment],
+    comparison: &mut impl FnMut(&Assignment, &Assignment) -> Result<bool>,
+) -> Result<Vec<Assignment>> {
+    let mut minimal: Vec<Assignment> = vec![];
+    for a in assignments {
+        let mut dominant = false;
+        for b in &minimal {
+            if comparison(a, b)? {
+                dominant = true;
+                break;
+            }
+        }
+        if dominant {
+            continue;
+        }
+        let mut remaining = vec![];
+        for b in minimal {
+            if !comparison(&b, a)? {
+                remaining.push(b);
+            }
+        }
+        remaining.push(a.clone());
+        minimal = remaining;
+    }
+    Ok(minimal)
+}
 fn semantic_minima(
     assignments: Vec<Assignment>,
     predicates: &[Predicate],
@@ -570,30 +708,14 @@ fn semantic_minima(
     if assignments.len() < 2 {
         return assignments;
     }
-    let solve = (|| -> Result<Vec<Assignment>> {
-        let mut minimal: Vec<Assignment> = vec![];
-        for a in &assignments {
-            let mut dominant = false;
-            for b in &minimal {
-                if implies(a, b, predicates, query)? {
-                    dominant = true;
-                    break;
-                }
-            }
-            if dominant {
-                continue;
-            }
-            let mut remaining = vec![];
-            for b in minimal {
-                if !implies(&b, a, predicates, query)? {
-                    remaining.push(b);
-                }
-            }
-            remaining.push(a.clone());
-            minimal = remaining;
-        }
-        Ok(minimal)
-    })();
+    let solve = if predicates
+        .iter()
+        .all(|p| scalar_search_constraint(&p.nonempty, 0))
+    {
+        scalar_semantic_minima(&assignments, predicates, query)
+    } else {
+        minimize_with(&assignments, &mut |a, b| implies(a, b, predicates, query))
+    };
     solve.unwrap_or(assignments)
 }
 
@@ -806,6 +928,123 @@ mod tests {
             loc: None,
         })
     }
+    #[test]
+    fn cached_cores_stay_attached_to_the_assumptions_that_proved_them() {
+        let x = Name::new("x", 910);
+        let n = Name::new("k", 911);
+        let arg = Liquid::variable(Name::new("arg_0", 0));
+        let occurrence = Liquid::new(
+            LiquidNode::Horn {
+                name: n.clone(),
+                argtypes: vec![(Liquid::variable(x.clone()), Type::builtin("Int"))],
+            },
+            Some(default_location()),
+        );
+        let positive = cmp(">", arg.clone(), int(0));
+        let negative = cmp("<", arg, int(0));
+        let constraint = forall(
+            x.clone(),
+            occurrence,
+            cmp("!=", Liquid::variable(x), int(0)),
+        );
+        let choices = vec![(n.clone(), positive), (n.clone(), negative)];
+        let assignment = vec![(n, vec![])];
+        let registry = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut query = Query {
+            registry: &registry,
+            fresh: &mut fresh,
+            deadline: Instant::now() + Duration::from_secs(5),
+            liquid: logical_context(None).unwrap(),
+            cache: HashMap::new(),
+            stats: SearchStats::default(),
+        };
+        z3::with_z3_config(&z3::Config::new(), || {
+            let mut oracle =
+                StrengtheningOracle::new(&constraint, &assignment, &choices, &mut query).unwrap();
+            let mut cache = HashMap::new();
+            assert_eq!(
+                cached_call(&mut oracle, &[0], &mut query, &mut cache, None),
+                Status::Valid
+            );
+            assert_eq!(
+                cached_call(&mut oracle, &[1], &mut query, &mut cache, None),
+                Status::Valid
+            );
+            assert_eq!(oracle.last_core, vec![1]);
+            assert_eq!(cache[&vec![0]].core, Some(vec![0]));
+            assert_eq!(cache[&vec![1]].core, Some(vec![1]));
+            let old_queries = query.stats.solver_queries;
+            assert_eq!(
+                cached_call(&mut oracle, &[0], &mut query, &mut cache, None),
+                Status::Valid
+            );
+            assert_eq!(query.stats.solver_queries, old_queries);
+            assert_eq!(oracle.last_core, vec![1]);
+            assert_eq!(cache[&vec![0]].core, Some(vec![0]));
+            // Both cores prove the superset; deterministic smallest
+            // tracked core is reused and does not check the solver again.
+            assert_eq!(
+                cached_call(&mut oracle, &[0, 1], &mut query, &mut cache, None),
+                Status::Valid
+            );
+            assert_eq!(query.stats.solver_queries, old_queries);
+            assert_eq!(cache[&vec![0, 1]].core, Some(vec![0]));
+        });
+    }
+
+    #[test]
+    fn scalar_semantic_comparisons_reuse_unit_without_assumption_leaks() {
+        let x = Name::new("x", 910);
+        let n = Name::new("k", 911);
+        let arg = Liquid::variable(Name::new("arg_0", 0));
+        let occurrence = Liquid::new(
+            LiquidNode::Horn {
+                name: n.clone(),
+                argtypes: vec![(Liquid::variable(x.clone()), Type::builtin("Int"))],
+            },
+            Some(default_location()),
+        );
+        let positive = cmp(">", arg.clone(), int(0));
+        let nonnegative = cmp(">=", arg.clone(), int(0));
+        let negative = cmp("<", arg, int(0));
+        let nonempty = Constraint::new(ConstraintNode::Implication {
+            name: Name::new("unit", 0),
+            base: Type::builtin("Unit"),
+            pred: truth(),
+            seq: forall(x, truth(), app(Name::new("!", 0), vec![occurrence.clone()])),
+            loc: None,
+        });
+        let p = Predicate {
+            occurrence,
+            qualifiers: vec![positive.clone(), nonnegative.clone(), negative.clone()],
+            nonempty,
+        };
+        let vals = vec![
+            vec![(n.clone(), vec![positive])],
+            vec![(n.clone(), vec![negative.clone()])],
+            vec![(n.clone(), vec![nonnegative.clone()])],
+        ];
+        let registry = ConstructorRegistry::default();
+        let mut fresh = FreshCounter::default();
+        let mut query = Query {
+            registry: &registry,
+            fresh: &mut fresh,
+            deadline: Instant::now() + Duration::from_secs(5),
+            liquid: logical_context(None).unwrap(),
+            cache: HashMap::new(),
+            stats: SearchStats::default(),
+        };
+        let result = scalar_semantic_minima(&vals, &[p], &mut query).unwrap();
+        assert_eq!(
+            result,
+            vec![
+                vec![(n.clone(), vec![negative])],
+                vec![(n, vec![nonnegative])]
+            ]
+        );
+    }
+
     #[test]
     fn actual_mus_independent_alternatives_and_budget_status() {
         let x = Name::new("x", 910);

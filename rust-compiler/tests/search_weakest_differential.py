@@ -76,6 +76,21 @@ def corpus():
     weak = app(">=", app("+", a, b), lit(0))
     h, p = pred(P, [(x, I), (y, I)], [app(">=", a, lit(0)), app(">=", b, lit(0)), weak])
     yield req([bind(LiquidConstraint(app(">=", app("+", x, y), lit(0))), premise=h)], [p])
+    # Real scalar semantic-minimum comparisons over a common Unit scope:
+    # strict and nonnegative sufficient sets imply the same coarse head,
+    # but the negative alternative is incomparable. The same names recur
+    # across comparisons, so prior SMT assumptions must not leak.
+    from aeon.core.types import t_unit
+
+    uv = n("unit", 0)
+    quals = [app(">=", a, lit(0)), app(">", a, lit(0)), app("<", a, lit(0))]
+    h, p = pred(P, [(x, I)], quals)
+    p["nonempty"] = enc_c(bind(LiquidConstraint(app("!", h)), ((uv, t_unit), (X, I))))
+    vc = bind(LiquidConstraint(app("||", app(">=", x, lit(0)), app("<", x, lit(-1)))), ((uv, t_unit), (X, I)), h)
+    # Use distinct strict-negative qualifier to make the negative alternative
+    # genuinely sufficient for this head.
+    p["qualifiers"][-1] = encode("liquid", app("<", a, lit(-1)))
+    yield req([vc], [p])
     # Distinct predicates, same variable; contradictory strengthening
     # must not count as a proof of an arbitrary head.
     h, p = pred(P, [(x, I)], [app(">", a, lit(0))])

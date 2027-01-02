@@ -57,7 +57,15 @@ jobs:
         env:
           READ_ONLY_GITHUB_TOKEN: ${{ github.token }}
           AEON_REQUIRE_LLVM: "1"
-        run: cargo +1.101.0 test --locked --all-features
+        # Keep the one-second real-wall fixture, but do not run it
+        # concurrently with unrelated solver-heavy unit tests.
+        run: cargo +1.101.0 test --locked --all-features -- --skip search_walk::tests::exhausted_refined_abduction_uses_actual_three_hole_fallback
+      - name: Original one-second fallback wall gate (isolated)
+        working-directory: rust-compiler
+        env:
+          READ_ONLY_GITHUB_TOKEN: ${{ github.token }}
+          AEON_REQUIRE_LLVM: "1"
+        run: cargo +1.101.0 test --locked --all-features search_walk::tests::exhausted_refined_abduction_uses_actual_three_hole_fallback -- --exact --test-threads=1
       - working-directory: rust-compiler
         # z3-sys official-release API fetch; job permissions are contents: read.
         env:
@@ -120,7 +128,7 @@ jobs:
         run: .venv/bin/python rust-compiler/tests/literal_model_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native recursive source-unit and linker smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/compilation_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
-      - name: Native Contata denotation, scalar search, version space and joint gate (Python absent from PATH)
+      - name: Native Contata binding, denotation, scalar search, version space and joint gate (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/contata_refinement_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
       - name: Native core metadata and VC-display smoke (Python absent from PATH)
         run: .venv/bin/python rust-compiler/tests/core_display_smoke.py --probe rust-compiler/target/debug/aeon-port-probe
@@ -137,3 +145,49 @@ jobs:
       - name: Native authenticated artifact persistence across processes
         run: .venv/bin/python rust-compiler/tests/native_artifact_cli.py --binary rust-compiler/target/debug/aeon-native
       - run: .venv/bin/python rust-compiler/tests/differential.py --probe rust-compiler/target/debug/aeon-port-probe --llvm-jobs 2
+
+  finite-search-validation:
+    # Separate from the unchanged, complete differential aggregate above.
+    # Both jobs retain the original fixtures; neither masks a failure of
+    # the other. The explicit test probe mode is never a production option.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [semantic, wall]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --frozen --extra tests --extra ml
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libllvm19
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - working-directory: rust-compiler
+        env:
+          READ_ONLY_GITHUB_TOKEN: ${{ github.token }}
+        run: cargo +1.101.0 build --locked --features parity-probe --bin aeon-port-probe
+      - name: Validate finite search with independent source oracle
+        run: |
+          .venv/bin/python rust-compiler/tests/timed_search_parity.py \
+            --probe rust-compiler/target/debug/aeon-port-probe \
+            --mode ${{ matrix.mode }} --report timed-search-${{ matrix.mode }}.jsonl
+      - name: Validate actual owner search and independently check returned mappings
+        if: always()
+        run: |
+          .venv/bin/python rust-compiler/tests/timed_owner_parity.py \
+            --probe rust-compiler/target/debug/aeon-port-probe \
+            --mode ${{ matrix.mode }} --report timed-owner-${{ matrix.mode }}.jsonl
+      - name: Preserve per-case timing and outcome report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: timed-search-${{ matrix.mode }}
+          path: |
+            timed-search-${{ matrix.mode }}.jsonl
+            timed-owner-${{ matrix.mode }}.jsonl
+          if-no-files-found: warn

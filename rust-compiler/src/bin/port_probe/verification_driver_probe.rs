@@ -391,6 +391,24 @@ fn joint_error(e: aeon_compiler::synthesis_problem::ProblemError) -> Value {
         }
     }
 }
+// Selected only by the explicit test probe CLI. It changes no installed
+// driver options and does not change the finite attempts/depth/seed.
+#[cfg(feature = "parity-probe")]
+thread_local! {
+    static SEMANTIC_PROBE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(feature = "parity-probe")]
+pub fn set_semantic_probe(semantic: bool) {
+    SEMANTIC_PROBE.with(|v| v.set(semantic));
+}
+fn probe_safety_ceiling(original: u32) -> u32 {
+    #[cfg(feature = "parity-probe")]
+    if SEMANTIC_PROBE.with(|v| v.get()) {
+        return 60_000;
+    }
+    original
+}
+
 pub fn run(req: Request) -> Value {
     use aeon_compiler::theorem_completion::{
         TacticSketch, collect_tactic_judgments, rewrite_focal, tactic_feasible, tactic_step,
@@ -753,7 +771,7 @@ pub fn run(req: Request) -> Value {
                 let options = WalkOptions {
                     max_depth,
                     eager,
-                    timeout_ms: 5000,
+                    timeout_ms: probe_safety_ceiling(5000),
                     ..Default::default()
                 };
                 let initial = initial_type
@@ -1315,7 +1333,7 @@ pub fn run(req: Request) -> Value {
                     &registry,
                 )?;
                 Ok(
-                    json!({"branches":abduced_if_candidates(&ctx,&lib,&hole,&policy,&mut fresh,&registry,eager,5000)?}),
+                    json!({"branches":abduced_if_candidates(&ctx,&lib,&hole,&policy,&mut fresh,&registry,eager,probe_safety_ceiling(5000))?}),
                 )
             })();
             result.unwrap_or_else(|e| json!({"error":e}))
@@ -1410,7 +1428,7 @@ pub fn run(req: Request) -> Value {
                 WalkOptions {
                     max_depth,
                     eager,
-                    timeout_ms: 5000,
+                    timeout_ms: probe_safety_ceiling(5000),
                     ..Default::default()
                 },
                 prefer_closed,
@@ -1720,7 +1738,7 @@ pub fn run(req: Request) -> Value {
                 count,
                 &ConstructorRegistry::default(),
                 &mut FreshCounter::default(),
-                1000,
+                probe_safety_ceiling(1000),
             ) {
                 Ok(samples) => json!({"status":"ready","samples":samples}),
                 Err(e) => serde_json::to_value(e).expect("serializable property preparation error"),

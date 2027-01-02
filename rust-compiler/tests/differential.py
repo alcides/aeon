@@ -277,9 +277,31 @@ def corpus():
     }
 
 
-def compare_batch(probe, batch):
+def outcome_counts(value):
+    """Report concrete observable statuses without changing comparison."""
+    from collections import Counter
+
+    statuses = Counter()
+
+    pending = [value]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            for key, child in node.items():
+                if key in ("status", "verdict", "accepted", "error") and isinstance(child, (str, bool)):
+                    statuses[f"{key}:{child}"] += 1
+                elif isinstance(child, (dict, list)):
+                    pending.append(child)
+        elif isinstance(node, list):
+            pending.extend(child for child in node if isinstance(child, (dict, list)))
+    return dict(statuses)
+
+
+def compare_batch(probe, batch, wall_report=None, base_index=0):
+    from time import monotonic
+
     proc = subprocess.run(
-        [str(probe)],
+        [str(probe)] + (["--parity-wall"] if wall_report is not None else []),
         input="".join(json.dumps(r) + "\n" for r in batch),
         capture_output=True,
         encoding="utf-8",
@@ -293,6 +315,11 @@ def compare_batch(probe, batch):
     details = []
     for offset, (request, line) in enumerate(zip(batch, lines, strict=True)):
         result = json.loads(line)
+        if wall_report is not None:
+            wall_envelope = result
+            result = wall_envelope["result"]
+            raw_outcomes = outcome_counts(result)
+            source_started = monotonic()
         if request["op"] == "contata_refinement":
             result, expected = contata_refinement_differential.compare(request, result)
         elif request.get("runtime_search"):
@@ -372,14 +399,37 @@ def compare_batch(probe, batch):
         ):
             result = synthesis_problem_differential.normalized(result)
             expected = synthesis_problem_differential.normalized(expected)
+        if wall_report is not None:
+            source_comparison_ms = (monotonic() - source_started) * 1000
+            req = request.get("request", {})
+            wall_report.write(
+                json.dumps(
+                    {
+                        "index": base_index + offset,
+                        "op": request["op"],
+                        "kind": req.get("kind") if isinstance(req, dict) else None,
+                        "native_request_ms": wall_envelope["elapsed_ms"],
+                        "source_and_comparison_ms": source_comparison_ms,
+                        "native_outcomes": outcome_counts(result),
+                        "source_outcomes": outcome_counts(expected),
+                        "raw_native_outcomes": raw_outcomes,
+                        "native_budget_events": wall_envelope["budget_events"],
+                        "mismatch": result != expected,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
         if result != expected:
             mismatches += 1
             if len(details) < 10:
                 details.append((offset, request, expected, result))
+    if wall_report is not None:
+        wall_report.flush()
     return len(batch), mismatches, details
 
 
-def compare_batches(probe, requests, llvm_jobs, llvm_batch_size=64):
+def compare_batches(probe, requests, llvm_jobs, llvm_batch_size=64, wall_report=None):
     """Bounded parallelism only for isolated LLVM checked-file batches.
 
     Other corpus families keep their original process/order. The LLVM
@@ -423,7 +473,7 @@ def compare_batches(probe, requests, llvm_jobs, llvm_batch_size=64):
 
     if llvm_jobs == 1:
         for batch in transport_batches():
-            report(compare_batch(probe, batch))
+            report(compare_batch(probe, batch, wall_report, count))
     else:
         with ProcessPoolExecutor(max_workers=llvm_jobs, mp_context=get_context("spawn")) as workers:
             for batch in transport_batches():
@@ -464,7 +514,14 @@ def main():
         default=64,
         help="Transport size for isolated LLVM batches only; no per-case deadline changes.",
     )
+    parser.add_argument(
+        "--wall-report",
+        type=Path,
+        help="Optional per-request telemetry from the original-budget parity probe; requires serial execution.",
+    )
     args = parser.parse_args()
+    if args.wall_report and args.llvm_jobs != 1:
+        parser.error("--wall-report requires --llvm-jobs 1 so request indices stay serial")
     # Bound transport and retained oracle data as the corpus grows. Each
     # request remains independently characterized; adjacent requests still
     # exercise a shared native probe process within each batch. No per-case
@@ -583,6 +640,9 @@ def main():
     )
     # As before, 64 requests per transport with an unchanged 180-second
     # per-batch guard. No per-program time limit or corpus membership change.
+    if args.wall_report:
+        with args.wall_report.open("w", encoding="utf-8") as report:
+            return compare_batches(args.probe.resolve(), requests, args.llvm_jobs, args.llvm_batch_size, report)
     return compare_batches(args.probe.resolve(), requests, args.llvm_jobs, args.llvm_batch_size)
 
 

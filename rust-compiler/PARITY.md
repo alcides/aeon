@@ -4479,9 +4479,10 @@ emission callback happens only after acceptance. No example means no
 accepted candidate. Contradictory sibling facts prevent any candidate
 from being accepted. This existential per-member feasibility is not
 proof that the resulting definitions jointly satisfy their examples,
-termination or types. Native public Contata dispatch, binding on
-actual core names, mandatory example adaptation and final verification
-remain staged; Python remains the reference/default.
+termination or types. Native public Contata dispatch and mandatory
+refinement-example adaptation remain staged; Python remains the
+reference/default. The checked lexical adapter described below binds
+the resulting scalar group candidates and tests the actual joint gate.
 
 Comparisons invoke the actual independent source CATA generator,
 `_denote` and `synthesize_group`, including exact Z3 sorts and printed
@@ -4490,3 +4491,178 @@ failure classes, chosen terms and the SAT/accepted callback sequences.
 The actual mutually recursive even/odd solution, both member orders,
 predicate and arithmetic examples, mixed signatures, large integers,
 contradictory sibling pins and rejected callbacks are included.
+
+## Contata core-name binding and scalar group candidates
+
+`contata_binding` ports the source Contata adapter over the actual
+native version-space `Body` stream. Parameter lookup uses the exact
+`Name` in the hole context; source operator lookup over `ctx.vars()`
+uses the last textual binding, with the original ordered List aliases.
+Leading type quantifiers instantiate at Int, and abstract refinements
+use the explicit unary true lambda as in the source LTA monomorphizer,
+not a new unproved hole. The source's unordered operator set may
+allocate independent fresh predicate binder IDs in a different order;
+native enumeration is deterministic. Existing declaration and parameter
+identities are never replaced with new textual names. The DSL parameter
+placeholder precedes the member map, which precedes the operator map.
+Literals have their original default location, monomorphic variables
+their default location, instantiated heads their LTA origin and
+curried applications and conditionals their Contata origin. An unbound
+operator makes the complete candidate unavailable, never an invented
+binding.
+
+The group adapter reads the real checked hole judgments and exact
+metadata I/O parameter/row entries, requires nonempty unary examples,
+and uses the first member's operator context. It invokes the actual
+scalar CATA selector before binding the resulting complete mapping,
+as the source group adapter does, and does not retry if a selected
+body cannot bind. List signatures, non-scalar example values, invalid
+member identities and resource/solver failure remain explicit. No
+examples, malformed arity, unavailable parameter types and out-of-DSL
+goals cannot produce a fabricated candidate. This returns candidates,
+not a verified program: final acceptance requires the real whole-core
+and runtime gate (including examples and properties).
+
+Differential cases invoke the original Python `_operator_names`,
+`_param_type`, `_dsl_type` and `_to_core` over actual generated bodies.
+Explicit shared lexical fixtures compare exact serialized IDs, types
+and locations, including last-wins shadowing, alias priority, nested
+polymorphism, true refinement lambda, member/parameter precedence and
+missing operator failure. Independently compiled Aeon programs compare
+the source `_contata_version_space_group` candidates and actual
+`_joint_accepts`: textual serialized shape omits independent compiler
+ID allocations only; real lexical identities are retained in each
+compiler's checked/evaluated program. Positive even/odd, predicate and
+arithmetic assignments and negative property/refinement assignments
+distinguish SMT selection from program validity. The native public
+single-hole archive/validator loop, automatic refinement-derived exact
+example adapter, public dispatch, List denotation and structural
+examples are not yet part of this slice.
+
+## Scalar weakest-valuation search performance
+
+The source minimizes actual weakest assignments in a shared SMT
+query. For plain scalar constraints (no nominal, abstract sort or
+reflected declarations), native `semantic_minima` now similarly
+reuses an isolated solver and bounded exact assignment-keyed
+counterexample formula cache. Unit's single-constructor enumeration
+sort is created once in that solver context. Individual formulas
+use real scoped translation; assumptions for one implication are
+not asserted for another. Invalid/unknown implication results do not
+remove an alternative, and complex contexts retain the prior independent
+pair verifier. No general nominal datatype cache or cross-context
+Z3 object is introduced.
+
+In the MARCO search a cached tracked UNSAT core is stored alongside
+the exact queried selector set that proved it, rather than using
+whatever core happened to be returned by the solver's latest call.
+A real positive-assumption UNSAT core entails UNSAT of supersets;
+a real SAT result entails SAT of subsets. In unbounded-check-count
+mode only, use those actual monotonic facts without redundant queries.
+The explicit max-check mode retains source requery/seed order;
+inconsistent premises and unknown solver results are not accepted.
+The actual fixed wall-clock limits remain unchanged and no stopwatch
+variation is normalized away in the differential comparison.
+
+### Finite-search semantics and original wall-budget behavior
+
+Branch-first abduction is optional in the ordinary TDSyn search: the
+reference retains **eight distinct then-arm attempts** and a **one-second
+wall subdeadline**, and the existing native probe additionally has five
+seconds for an entire walk. Scalar property sampling retains the source's
+64 attempts and the existing native probe's one-second outer cap. A slow
+valid branch can therefore disappear from the actual search stream under
+load. This does not establish semantic equivalence, and cannot be fixed by
+discarding a failed row or normalizing an ordinary conditional into an
+abduced conditional.
+
+Run the original complete differential corpus without changes to its
+cases, production deadlines or comparator, and run these two independent
+test jobs on the *same* original scalar-sample, lazy/eager-walk and
+abduction corpora. The original source compilation, RNG seeds, exact typed
+production enumeration, depth, resource limits and finite attempt bounds
+remain unchanged:
+
+- **Finite-work semantic oracle:** use the explicitly enabled
+  `parity-probe` feature and the test executable's
+  `--parity-semantic` mode (via `timed_search_parity.py --mode semantic`).
+  Give the finite branch attempts a 20-second test safety ceiling and the
+  affected native outer probe calls a 60-second ceiling. The identical
+  source eight-arm algorithm uses a test-only scoped patch of
+  `_ABDUCTION_SECONDS`; no production source function is replaced.
+  Explicit direct-abduction `max_checks` and timeout fixtures retain their
+  original limits and status. Exact existing comparators still compare the
+  source and native proposals, including RNG continuation. Recheck actual
+  native emitted branch guards and then-arms in the independent source
+  type checker, actual native scalar values against their source type,
+  and the actual unsatisfiable scalar fixture's empty domain. A proposal
+  with an open else arm is not a completed solution; expected bounded
+  refusals are not proofs. Any observed implicit UNKNOWN, expired safety
+  ceiling or mismatch makes this gate fail, even if a fallback happened
+  to give equal-looking output. The larger safety ceilings are not a
+  performance claim or an unbounded walk.
+- **Original wall-budget measurement:** the same probe feature's
+  `--parity-wall` mode records actual elapsed times and branch outcomes
+  using the unmodified original one-/five-second limits and source
+  defaults (there was no source outer cap on standalone scalar sampling).
+  Preserve both source and native statuses, including timeout,
+  unsupported, no-branch and UNKNOWN. Record the original mismatches, and
+  make the wall gate fail on unequal results rather than silently granting
+  parity. This explicit telemetry supplements the unchanged ordinary
+  aggregate; report the original-budget results separately.
+
+The instrumentation is thread-local and explicitly enabled only at the
+test executable's request boundary. No installed CLI flag, runtime budget
+or default is changed, including an ordinary all-features build. Both CI
+matrix jobs publish individual per-case JSONL timing/outcome reports even
+on failure. A passing finite-work test and a failing wall test mean
+semantic evidence with **unresolved wall-budget parity**, not complete
+compiler parity.
+
+For a comprehensive **original-budget** timing audit of every corpus
+family (not just the focused 378), the ordinary aggregate also accepts
+`--wall-report <path> --llvm-jobs 1` with the explicit `parity-probe`
+feature built. It emits one JSONL record per original request: actual native
+request milliseconds (excluding process startup), source oracle plus
+comparator milliseconds, raw native and after-comparison outcome counts,
+and any observed abduction timing events. The source aggregate timing
+includes comparator-side independent source validation; the focused
+report separately measures source-oracle and comparison time. Timing is
+only additional evidence: the exact same comparator, request order,
+transport limits and failure exit status are retained. The original
+default aggregate invocation requires no feature or report option.
+
+The owner-round search corpus has an additional separate
+`timed_owner_parity.py` gate (all eight diagnostic plus eight public
+variants). Its original-budget mode keeps the exact 6-second group
+budget, one-second allocation per member, three rounds and seeded actual
+backends. Finite-round semantic mode explicitly grants a 30-second test-only
+safety allowance (five seconds per member); actual group rounds and
+production defaults are unchanged. The source's actual caught member
+exceptions and elapsed times are recorded, not reconstructed from a missing
+fill. Both modes use the ordinary owner-search comparator, and independently
+check each actual native returned complete mapping using the source's
+whole-program type/example/property gate. A rejected mapping is not a
+successful proof. The optional native probe detail exposes actual terms,
+not invented terms from status flags.
+
+Compile the second, independent source gate from a fresh test-local Name
+allocator reset, restoring the prior counter afterward, exactly as the
+existing source solver-problem oracle does. Require exact native/source
+hole IDs and retain all actual candidate variable IDs. This is not a
+textual-name mapping or alpha-renaming of an incorrect binding: the raw
+native g-owner parameter b6 matches the independently freshly compiled
+source's exact local b6, whereas the f-owner's identically spelled b4 is
+not in that scope. See the owner-mapping identity controls in the
+checkpoint record. Do not equate missing members, resource exhaustion or
+inconclusive safety limits with completed solutions.
+
+The Rust unit suite likewise runs the existing
+`exhausted_refined_abduction_uses_actual_three_hole_fallback` wall
+fixture unchanged and isolated from other solver-heavy unit tests. The
+corresponding semantic unit uses the same false refinement, RNG seed
+and expected three-hole conditional, with the explicit test safety
+ceiling and no implicit UNKNOWN/timeout accepted. CI executes **both**
+as separate gates; the original wall fixture is not deleted or allowed
+to pass by returning a timeout, and the original ordinary aggregate
+still covers all requests.

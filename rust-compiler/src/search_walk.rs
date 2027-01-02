@@ -4341,6 +4341,51 @@ mod tests {
         assert_eq!(selected.partial.holes.len(), 3);
     }
 
+    // Keep the original one-second real-wall fixture above unchanged.
+    // In the explicit test-only semantic mode, verify the very same
+    // impossible refinement selects the real three-hole fallback without
+    // conflating a scheduler timeout with an exhausted logical search.
+    #[cfg(feature = "parity-probe")]
+    #[test]
+    fn exhausted_refined_abduction_finite_work_fallback() {
+        let ctx = TypingContext::new(vec![]);
+        let mut walker = LazyWalker::new(&0.into()).unwrap();
+        let ty = Type::new(
+            TypeNode::Refined {
+                name: Name::new("v", 133),
+                base: Type::builtin("Int"),
+                refinement: Liquid::literal(Literal::Bool(false)),
+            },
+            crate::ast::default_location(),
+        );
+        crate::search_abduction::parity_probe::begin(true);
+        let res = walker.first_expansion(
+            &ctx,
+            &root(ty),
+            0,
+            &policy(),
+            &mut FreshCounter::default(),
+            &ConstructorRegistry::default(),
+            WalkOptions {
+                eager: false,
+                timeout_ms: 60_000,
+                ..Default::default()
+            },
+        );
+        let events = crate::search_abduction::parity_probe::finish();
+        assert!(
+            events
+                .iter()
+                .all(|e| !matches!(e["status"].as_str(), Some("timeout" | "unknown"))),
+            "{events:?}"
+        );
+        let selected = res
+            .unwrap()
+            .expect("ordinary conditional after exhausted guard inference");
+        assert!(matches!(selected.family, Family::Conditional));
+        assert_eq!(selected.partial.holes.len(), 3);
+    }
+
     #[test]
     fn budget_exhaustion_is_neither_stuck_nor_complete() {
         let ctx = TypingContext::new(vec![]);

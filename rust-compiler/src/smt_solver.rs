@@ -213,6 +213,14 @@ impl<'a> Translator<'a> {
             &[Symbol::String("unit".into())],
         );
         let unit = ctors[0].apply(&[]);
+        Self::with_unit(scope, registry, unit_sort, unit)
+    }
+    fn with_unit(
+        scope: &'a Scope,
+        registry: &'a ConstructorRegistry,
+        unit_sort: Sort,
+        unit: Dynamic,
+    ) -> Self {
         Self {
             scope,
             registry,
@@ -1292,6 +1300,115 @@ pub(crate) fn model_witnesses(
         })
     })
 }
+/// Scalar-only formula translation for one semantic-minimization session.
+/// The Unit sort is deliberately created once per Z3 context, even when
+/// unused: Z3 cannot redeclare the same enumeration sort in that context.
+pub(crate) struct ScalarSearchFormulas {
+    unit_sort: Sort,
+    unit: Dynamic,
+}
+
+fn scalar_search_type(ty: &Type, depth: usize, functions: bool) -> bool {
+    if depth > 128 {
+        return false;
+    }
+    use crate::ast::TypeNode;
+    match &*ty.node {
+        TypeNode::Constructor {
+            name,
+            args,
+            refinements,
+        } => {
+            args.is_empty()
+                && refinements.is_empty()
+                && name.id() == &0.into()
+                && matches!(name.pretty(), "Int" | "Bool" | "Float" | "String" | "Unit")
+        }
+        TypeNode::Refined { base, .. } => scalar_search_type(base, depth + 1, functions),
+        TypeNode::Abstraction {
+            var_type, result, ..
+        } if functions => {
+            scalar_search_type(var_type, depth + 1, false)
+                && scalar_search_type(result, depth + 1, true)
+        }
+        _ => false,
+    }
+}
+pub(crate) fn scalar_search_constraint(vc: &Constraint, depth: usize) -> bool {
+    if depth > 512 {
+        return false;
+    }
+    use crate::vcs::ConstraintNode;
+    match &*vc.0 {
+        ConstraintNode::Liquid { .. } => true,
+        ConstraintNode::Conjunction { left, right, .. } => {
+            scalar_search_constraint(left, depth + 1) && scalar_search_constraint(right, depth + 1)
+        }
+        ConstraintNode::Implication { base, seq, .. } => {
+            scalar_search_type(base, 0, false) && scalar_search_constraint(seq, depth + 1)
+        }
+        ConstraintNode::Uninterpreted { ty, seq, .. } => {
+            scalar_search_type(ty, 0, true) && scalar_search_constraint(seq, depth + 1)
+        }
+        ConstraintNode::TypeVariable { .. } | ConstraintNode::Reflected { .. } => false,
+    }
+}
+fn scalar_search_scope(scope: &Scope) -> bool {
+    scope.reflected.is_empty()
+        && scope.sorts.iter().all(|s| s == "Top")
+        && scope.variables.keys().all(|k| {
+            scope
+                .variables
+                .get(k)
+                .is_some_and(|t| scalar_search_type(t, 0, false))
+        })
+        && scope.functions.keys().all(|k| {
+            scope
+                .functions
+                .get(k)
+                .is_some_and(|t| scalar_search_type(t, 0, true))
+        })
+}
+
+impl ScalarSearchFormulas {
+    pub(crate) fn new() -> Self {
+        let (unit_sort, ctors, _) = Sort::enumeration(
+            Symbol::String("Unit".into()),
+            &[Symbol::String("unit".into())],
+        );
+        Self {
+            unit_sort,
+            unit: ctors[0].apply(&[]),
+        }
+    }
+    /// Reuse genuine builtin carriers, but not lexical variable lookup,
+    /// memoized expressions, or declaration tables across prepared leaves.
+    pub(crate) fn formula(
+        &self,
+        clauses: &[Clause],
+        registry: &ConstructorRegistry,
+    ) -> Result<Bool> {
+        if clauses.len() > 4096 {
+            return unsupported("search formula resource limit");
+        }
+        let expanded = clauses
+            .iter()
+            .map(expand_clause)
+            .collect::<Result<Vec<_>>>()?;
+        if expanded.iter().any(|c| !scalar_search_scope(&c.scope)) {
+            return unsupported("non-scalar search formula");
+        }
+        let empty = Scope::default();
+        let mut translator =
+            Translator::with_unit(&empty, registry, self.unit_sort.clone(), self.unit.clone());
+        let forms = expanded
+            .iter()
+            .map(|c| counterexample_formula(&mut translator, c))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Bool::or(&forms.iter().collect::<Vec<_>>()))
+    }
+}
+
 /// Translate source Synquid counterexample groups as ORs, sharing one
 /// actual nominal carrier/symbol table within the current Z3 context.
 /// Keep this distinct from joint literal model groups (which use AND).

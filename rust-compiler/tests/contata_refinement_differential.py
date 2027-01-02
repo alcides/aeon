@@ -1055,6 +1055,7 @@ def comp(n:{x:Int|0<=x && x<6}):Bool:=even n = !(odd n);
         yield case
     yield from version_space_corpus()
     yield from cata_scalar_corpus()
+    yield from cata_binding_corpus()
 
 
 def space_case(
@@ -1248,6 +1249,231 @@ def cata_scalar_corpus():
     yield cata_search_case(scalar[3], [("f", 0, True)], depth=0)
 
 
+def cata_binding_corpus():
+    from ast_differential import encode
+    from aeon.core.types import (
+        AbstractionType,
+        Kind,
+        TypeConstructor,
+        TypePolymorphism,
+        TypeVar,
+        RefinementPolymorphism,
+        t_int,
+        t_bool,
+    )
+
+    a, b = Name("a", 900), Name("b", 901)
+    alpha, beta = TypeVar(a), TypeVar(b)
+
+    def arrow(x, y):
+        return AbstractionType(Name("v", 902), x, y)
+
+    int_bin = arrow(t_int, arrow(t_int, t_int))
+    poly = TypePolymorphism(a, Kind.BASE, arrow(alpha, arrow(alpha, alpha)))
+    eq = TypePolymorphism(a, Kind.BASE, arrow(alpha, arrow(alpha, t_bool)))
+    two_forall = TypePolymorphism(a, Kind.BASE, TypePolymorphism(b, Kind.BASE, arrow(alpha, arrow(beta, t_bool))))
+    ref_poly = RefinementPolymorphism(Name("p", 903), arrow(t_int, t_bool), int_bin)
+    list_int = TypeConstructor(Name("List", 0), [t_int])
+    bindings = [
+        (Name("n", 11), t_int),
+        (Name("n", 12), t_bool),
+        (Name("+", 21), int_bin),
+        (Name("+", 22), poly),
+        (Name("-", 23), poly),
+        (Name("==", 24), eq),
+        (Name("<", 25), two_forall),
+        (Name(">", 26), eq),
+        (Name("List_nil", 30), list_int),
+        (Name("List_empty", 31), arrow(list_int, t_bool)),
+        (Name("List_cons", 32), arrow(t_int, arrow(list_int, list_int))),
+        (Name("List_append", 33), arrow(list_int, arrow(list_int, list_int))),
+        (Name("head", 34), arrow(list_int, t_int)),
+        (Name("tail", 35), arrow(list_int, list_int)),
+    ]
+    groups = [("even", "Int", "Bool"), ("odd", "Int", "Bool")]
+    for case in range(8):
+        actual = bindings[:]
+        if case == 1:  # alias precedence (the older exact alias still beats prefixed alias)
+            actual += [
+                (Name("nil", 36), list_int),
+                (Name("empty", 37), arrow(list_int, t_bool)),
+                (Name("isEmpty", 38), arrow(list_int, t_bool)),
+            ]
+        if case == 2:
+            actual = actual[:2]  # missing operators must yield None, not invented names
+        if case == 3:
+            actual += [(Name("+", 39), int_bin)]  # final monomorphic shadow
+        if case == 4:
+            actual += [(Name("-", 40), ref_poly)]
+        if case == 5:
+            actual += [(Name("n", 13), list_int)]
+        if case == 6:
+            actual += [(Name("n", 13), TypeConstructor(Name("List", 0), [t_bool]))]
+        if case == 7:
+            actual += [(Name("n", 13), TypeConstructor(Name("List", 0), [TypeConstructor(Name("Intish", 0), [])]))]
+        for goal in ("Int", "Bool"):
+            r = space_case(
+                groups if case < 6 else [("f", "Int", "Int")],
+                goal,
+                [0, 1, 2],
+                depth=3,
+                bank=5,
+                conditions=3,
+                recursive=4,
+                keep=4,
+                merge=False,
+                limit=256,
+            )
+            p = r["request"]
+            p["kind"] = "cata_bind"
+            del p["closure"]
+            p["bindings"] = [(name(n), encode("type", t)) for n, t in actual]
+            p["parameter"] = name(Name("n", 13 if case >= 5 else 11))
+            p["actual_members"] = {
+                "even": name(Name("even", 42)),
+                "odd": name(Name("odd", 43)),
+                "f": name(Name("f", 46)),
+            }
+            # Member name lookup must beat operator lookup; x still binds the
+            # parameter even when supplied as a member mapping in this seam.
+            if case == 3:
+                p["actual_members"]["+"] = name(Name("custom_plus", 44))
+                p["actual_members"]["x"] = name(Name("wrong_param", 45))
+            yield r
+
+    def group(src, members, size=3):
+        r = source_case(src, members)
+        r["request"].update(kind="cata_bound_group", max_size=size)
+        return r
+
+    eo = """mutual
+  @example(even 0 = true)
+  @example(even 1 = false)
+  @example(even 2 = true)
+  @example(even 3 = false)
+  @example(even 4 = true)
+  def even (v: {x:Int | x >= 0}) : Bool decreasing_by [v] := ?he;
+  @example(odd 0 = false)
+  @example(odd 1 = true)
+  @example(odd 2 = false)
+  @example(odd 3 = true)
+  @example(odd 4 = false)
+  def odd (w: {x:Int | x >= 0}) : Bool decreasing_by [w] := ?ho;
+end
+"""
+    yield group(eo, ["even", "odd"])
+    yield group(eo, ["odd", "even"])
+    yield group(eo + "@property(3)\ndef agree(n:{v:Int|0<=v && v<5}):Bool:=even n = !(odd n);\n", ["even", "odd"])
+    yield group(eo + "@property(3)\ndef disagree(n:{v:Int|0<=v && v<5}):Bool:=even n = odd n;\n", ["even", "odd"])
+    yield group(
+        """@example(isZero 0 = true)
+@example(isZero 1 = false)
+@example(isZero 2 = false)
+def isZero (x: {v:Int | v >= 0}) : Bool := ?hole;
+""",
+        ["isZero"],
+    )
+    yield group(
+        """@example(inc 0 = 1)
+@example(inc 1 = 2)
+@example(inc 3 = 4)
+def inc (u:Int):Int := ?h;
+""",
+        ["inc"],
+    )
+    yield group("def missing(n:Int):Int := ?h;\n", ["missing"])
+    yield group(
+        """@example(f 0 1 = 1)
+def f(x:Int)(y:Int):Int := ?h;
+""",
+        ["f"],
+    )
+    yield group(
+        """@example(f 0 = 0)
+@example(f 0 = 1)
+def f(x:Int):Int := ?h;
+""",
+        ["f"],
+        size=1,
+    )
+    yield group(
+        """@example(f 0 = 1)
+@example(f 1 = 1)
+def f(x:Int):{r:Int | r=0} := ?h;
+""",
+        ["f"],
+    )
+
+
+def oracle_cata_bind(r):
+    from aeon.synthesis.modules.contata import cata, synthesizer as adapter
+    from aeon.typechecking.context import TypingContext
+    from aeon.utils.name import fresh_counter
+    from ast_differential import encode, decode
+    from itertools import islice
+
+    ctx = TypingContext()
+    for n, t in r["bindings"]:
+        ctx = ctx.with_var(decode_name(n), decode("type", t))
+    saved = fresh_counter.counter
+    try:
+        # Exact identity of fixture declarations and fresh predicate lambda.
+        # Only one refinement-polymorphic operator is present in any case.
+        fresh_counter.counter = 0
+        ops = adapter._operator_names(ctx)
+    finally:
+        fresh_counter.counter = saved
+    param = decode_name(r["parameter"])
+    member_map = {k: decode_name(v) for k, v in r["actual_members"].items()}
+    members = [cata.MemberSig(**m) for m in r["members"]]
+    inputs = [decode_literal(v) for v in r["inputs"]]
+    bodies = []
+    for body in islice(cata._enumerate_bodies(members, r["goal"], inputs=inputs, **r["options"]), r["limit"]):
+        term = adapter._to_core(body, param, member_map, ops)
+        bodies.append([str(body), None if term is None else encode("term", term)])
+    ty = adapter._param_type(ctx, param)
+    return {
+        "operators": {k: encode("term", v) for k, v in ops.items()},
+        "param_type": None if ty is None else encode("type", ty),
+        "param_dsl": adapter._dsl_type(ty),
+        "bodies": bodies,
+    }
+
+
+def oracle_cata_bound_group(r):
+    from aeon.synthesis.modules.contata.synthesizer import ContataSynthesizer
+    from aeon.synthesis.identification import incomplete_functions_and_holes, get_holes_info
+    from aeon.synthesis.fitness_eval import without_main_placeholder
+    from ast_differential import encode
+
+    d = AeonDriver(
+        AeonConfig(no_main=True, synthesizer="contata", synthesis_budget=10, synthesis_ui=SilentSynthesisUI())
+    )
+    assert not d.parse(aeon_code=Path(r["path"]).read_text(), filename=r["path"])
+    prog = without_main_placeholder(d.core)
+    targets = incomplete_functions_and_holes(d.typing_ctx, prog)
+    ordered = [next((n, hs[0]) for n, hs in targets if n.name == m) for m in r["members"]]
+    holes = get_holes_info(d.typing_ctx, prog, Top(), targets, refined_types=True)
+    fills = source._contata_version_space_group(ordered, holes, d.metadata, ContataSynthesizer(max_size=r["max_size"]))
+    if fills is None:
+        return {"bodies": None}
+
+    def strip_ids(value):
+        if isinstance(value, dict):
+            if "text" in value and "id" in value:
+                del value["id"]
+            for v in value.values():
+                strip_ids(v)
+        elif isinstance(value, list):
+            for v in value:
+                strip_ids(v)
+        return value
+
+    with d.session.activate(), contextlib.redirect_stdout(io.StringIO()):
+        accepted = source._joint_accepts(d.typing_ctx, d.evaluation_ctx, prog, fills, d.metadata, d.constructor_names)
+    return {"bodies": strip_ids([[h.name, encode("term", fills[h])] for _, h in ordered]), "accepted": accepted}
+
+
 def oracle_cata_denote(r):
     from aeon.synthesis.modules.contata import cata
     from itertools import islice
@@ -1307,6 +1533,10 @@ def oracle_cata_search(r):
 
 def oracle(req):
     r = req["request"]
+    if r["kind"] == "cata_bind":
+        return oracle_cata_bind(r)
+    if r["kind"] == "cata_bound_group":
+        return oracle_cata_bound_group(r)
     if r["kind"] == "cata_denote":
         return oracle_cata_denote(r)
     if r["kind"] == "cata_search":

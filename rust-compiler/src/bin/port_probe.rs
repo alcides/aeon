@@ -569,13 +569,38 @@ fn main() -> io::Result<()> {
         .map_err(|_| io::Error::other("probe thread panicked"))?
 }
 fn run_probe() -> io::Result<()> {
+    #[cfg(feature = "parity-probe")]
+    let budget_mode = std::env::args().nth(1).map(|arg| match arg.as_str() {
+        "--parity-semantic" => true,
+        "--parity-wall" => false,
+        _ => panic!("unknown parity probe option: {arg}"),
+    });
     let stdin = io::stdin();
     let mut output = io::stdout().lock();
     for line in stdin.lock().lines() {
         let line = line?;
+        #[cfg(feature = "parity-probe")]
+        if let Some(semantic) = budget_mode {
+            aeon_compiler::search_abduction::parity_probe::begin(semantic);
+            verification_driver_probe::set_semantic_probe(semantic);
+        }
+        #[cfg(feature = "parity-probe")]
+        let started = budget_mode.map(|_| std::time::Instant::now());
         let response = match serde_json::from_str::<Request>(&line) {
             Ok(request) => execute(request).unwrap_or_else(|e| json!({"probe_error":e})),
             Err(e) => json!({"probe_error":e.to_string()}),
+        };
+        #[cfg(feature = "parity-probe")]
+        let response = if budget_mode.is_some() {
+            verification_driver_probe::set_semantic_probe(false);
+            let elapsed_ms = started
+                .expect("explicit probe mode")
+                .elapsed()
+                .as_secs_f64()
+                * 1000.0;
+            json!({"result": response, "elapsed_ms": elapsed_ms, "budget_events": aeon_compiler::search_abduction::parity_probe::finish()})
+        } else {
+            response
         };
         serde_json::to_writer(&mut output, &response)?;
         writeln!(output)?;

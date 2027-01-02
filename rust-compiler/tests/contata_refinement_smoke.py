@@ -62,6 +62,14 @@ def verify(binary):
                     counts["cata_denotations"] += len(values)
                     for v in values:
                         counts[f"cata_{v['error']}" if isinstance(v, dict) else "cata_valid"] += 1
+            if kind == "cata_bind":
+                counts["cata_bound_stream_terms"] += len(actual["bodies"])
+                counts["cata_bound_terms"] += sum(term is not None for _, term in actual["bodies"])
+                counts["cata_unbound_terms"] += sum(term is None for _, term in actual["bodies"])
+            if kind == "cata_bound_group":
+                counts["cata_group_bound"] += actual.get("bodies") is not None
+                counts["cata_group_accepted"] += actual.get("accepted") is True
+                counts["cata_group_rejected"] += actual.get("accepted") is False
             if kind == "cata_search":
                 counts["cata_selected_groups"] += actual.get("bodies") is not None
                 counts["cata_callback_trials"] += len(actual["candidates"])
@@ -89,6 +97,11 @@ def verify(binary):
     )
     assert counts["cata_selected_groups"] == 19 and counts["cata_callback_trials"] > counts["cata_emitted_bodies"]
     assert counts["cata_search_sort_error"] == 1
+    assert counts["cata_bind"] == 16 and counts["cata_bound_group"] == 10
+    assert counts["cata_bound_stream_terms"] == 1560
+    assert counts["cata_bound_terms"] == 1493 and counts["cata_unbound_terms"] == 67
+    assert counts["cata_group_bound"] == 7 and counts["cata_group_accepted"] == 5
+    assert counts["cata_group_rejected"] == 2
     scalar = [("f", "Int", "Int")]
     cata_guards = [
         (cata_search_case(scalar, [("f", 0, 0)], timeout=0), "timeout"),

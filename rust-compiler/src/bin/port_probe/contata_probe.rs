@@ -25,6 +25,25 @@ pub enum Request {
         limit: usize,
         timeout_ms: u32,
     },
+    CataBind {
+        members: Vec<aeon_compiler::contata_version_space::MemberSig>,
+        goal: aeon_compiler::contata_version_space::DslType,
+        inputs: Vec<Literal>,
+        options: aeon_compiler::contata_version_space::SpaceOptions,
+        bindings: Vec<(aeon_compiler::name::Name, Type)>,
+        actual_members: std::collections::BTreeMap<String, aeon_compiler::name::Name>,
+        parameter: aeon_compiler::name::Name,
+        limit: usize,
+        timeout_ms: u32,
+    },
+    CataBoundGroup {
+        cwd: PathBuf,
+        package: PathBuf,
+        path: PathBuf,
+        members: Vec<String>,
+        max_size: usize,
+        timeout_ms: u32,
+    },
     CataDenote {
         members: Vec<aeon_compiler::contata_version_space::MemberSig>,
         goal: aeon_compiler::contata_version_space::DslType,
@@ -73,6 +92,8 @@ pub enum Request {
         timeout_ms: u32,
         #[serde(default)]
         public: bool,
+        #[serde(default)]
+        detail: bool,
     },
     OwnerRounds {
         cwd: PathBuf,
@@ -276,6 +297,189 @@ pub fn run(req: Request) -> Value {
                 }
             }
             json!({"bodies":bodies,"end":"prefix"})
+        }
+        Request::CataBind {
+            members,
+            goal,
+            inputs,
+            options,
+            bindings,
+            actual_members,
+            parameter,
+            limit,
+            timeout_ms,
+        } => {
+            use aeon_compiler::{
+                contata_binding as binding, contata_version_space::VersionSpace,
+                core_typing::TypingContext,
+            };
+            if limit > 8192 || bindings.len() > 4096 {
+                return json!({"error":"resource_limit"});
+            }
+            let ctx = bindings
+                .into_iter()
+                .fold(TypingContext::new(vec![]), |ctx, (name, ty)| {
+                    ctx.with_var(name, ty)
+                });
+            let mut fresh = aeon_compiler::name::FreshCounter::default();
+            let registry = aeon_compiler::inductives::ConstructorRegistry::default();
+            let ops = match binding::operator_names(&ctx, &mut fresh, &registry) {
+                Ok(ops) => ops,
+                Err(e) => return json!({"error":format!("{e:?}")}),
+            };
+            let Some(inputs) = inputs
+                .into_iter()
+                .map(scalar_input)
+                .collect::<Option<Vec<_>>>()
+            else {
+                return json!({"error":"unsupported_signature"});
+            };
+            let mut space = match VersionSpace::new(
+                members,
+                goal,
+                inputs,
+                options,
+                std::time::Duration::from_millis(timeout_ms.into()),
+            ) {
+                Ok(s) => s,
+                Err(e) => return json!({"error":e}),
+            };
+            let mut bodies = vec![];
+            for _ in 0..limit {
+                match space.next_body() {
+                    Ok(Some(body)) => bodies.push(json!([
+                        body.syntax(),
+                        binding::to_core(&body, &parameter, &actual_members, &ops)
+                    ])),
+                    Ok(None) => break,
+                    Err(e) => return json!({"error":e}),
+                }
+            }
+            json!({"operators":ops,"param_type":binding::param_type(&ctx,&parameter),
+                   "param_dsl":binding::dsl_type(binding::param_type(&ctx,&parameter).as_ref()),"bodies":bodies})
+        }
+        Request::CataBoundGroup {
+            cwd,
+            package,
+            path,
+            members,
+            max_size,
+            timeout_ms,
+        } => {
+            use aeon_compiler::{
+                contata_binding,
+                synthesis_problem::{hole_specs, without_main_placeholder},
+                verification_driver::CheckOptions,
+            };
+            let mut s = CompilationSession::new(SourceSession::new(
+                cwd,
+                package_libraries_dir(&package),
+                vec![],
+                CompilationOptions::default(),
+            ));
+            let outcome = s.compile_file(
+                &path,
+                CompileOptions {
+                    is_main: true,
+                    is_main_hole: Some(false),
+                    ..Default::default()
+                },
+            );
+            if !outcome.accepted() {
+                return json!({"compile_errors":format!("{:?}",outcome.errors)});
+            }
+            let unit = outcome.unit.unwrap();
+            let Ok(linked) = s.link_unit(&unit) else {
+                return json!({"link_error":true});
+            };
+            let mut fresh = s.display_counter();
+            let top = Type::new(aeon_compiler::ast::TypeNode::Top, default_location());
+            let Ok(sites) = hole_specs(
+                &linked.context,
+                &linked.core,
+                &top,
+                &mut fresh,
+                &unit.registry,
+                timeout_ms,
+            ) else {
+                return json!({"missing_targets":true});
+            };
+            let mut ordered = vec![];
+            let mut sites = sites;
+            for member in members {
+                let Some(i) = sites
+                    .iter()
+                    .position(|site| site.function.pretty() == member)
+                else {
+                    return json!({"missing_member":member});
+                };
+                ordered.push(sites.remove(i));
+            }
+            let fills = match contata_binding::group_candidates(
+                &ordered,
+                &linked.metadata,
+                max_size,
+                std::time::Duration::from_millis(timeout_ms.into()),
+                &mut fresh,
+                &unit.registry,
+            ) {
+                Ok(Some(fills)) => fills,
+                Ok(None) => return json!({"bodies":null}),
+                Err(e) => return json!({"error":e}),
+            };
+            let Ok(core) = without_main_placeholder(&linked.core) else {
+                return json!({"missing_core":true});
+            };
+            let Ok(filled) = aeon_compiler::search_worklist::substitute_holes_map(
+                &core,
+                &fills.iter().cloned().collect(),
+            ) else {
+                return json!({"fill_error":true});
+            };
+            let report = aeon_compiler::joint_acceptance::check(
+                &linked.context,
+                &filled,
+                &linked.metadata,
+                &unit.registry,
+                &mut fresh,
+                CheckOptions {
+                    timeout_ms,
+                    source_path: None,
+                    strict_decidable: false,
+                },
+            );
+            if !report.conclusive() {
+                return json!({"inconclusive":report});
+            }
+            // Independent compilers allocate lexical IDs differently. This
+            // source-compiled comparison uses textual shape plus actual
+            // whole-program gate; the exact-ID seam compares every node.
+            fn strip_ids(v: &mut Value) {
+                match v {
+                    Value::Object(o) => {
+                        if o.contains_key("text") && o.contains_key("id") {
+                            o.remove("id");
+                        }
+                        for v in o.values_mut() {
+                            strip_ids(v);
+                        }
+                    }
+                    Value::Array(a) => {
+                        for v in a {
+                            strip_ids(v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut bodies = json!(
+                fills
+                    .iter()
+                    .map(|(n, t)| json!([n.pretty(), t]))
+                    .collect::<Vec<_>>()
+            );
+            strip_ids(&mut bodies);
+            json!({"bodies":bodies,"accepted":report.accepted()})
         }
         Request::CataDenote {
             members,
@@ -627,6 +831,7 @@ pub fn run(req: Request) -> Value {
             budget_ms,
             timeout_ms,
             public,
+            detail,
         } => {
             use aeon_compiler::synthesis_public::{
                 self, OrdinaryBackend, SynthesisFailure, SynthesisOptions,
@@ -675,21 +880,30 @@ pub fn run(req: Request) -> Value {
                         }
                         Err(e) => return json!({"search_error":format!("{e:?}")}),
                     };
-                return json!({"accepted":accepted,
+                let mut result = json!({"accepted":accepted,
                     "filled":terms.iter().map(|(h,_)|json!([h.pretty(),true])).collect::<Vec<_>>(),
                     "rejection":rejection
                 });
+                if detail {
+                    result["terms"] = json!(terms);
+                }
+                return result;
             }
             let report = match s.synthesis_mutual_scalar_diagnostic(unit, &options) {
                 Ok(report) => report,
                 Err(e) => return json!({"search_error":format!("{e:?}")}),
             };
             let rounds = &report.rounds[0];
-            json!({"accepted":rounds.last().is_some_and(|r|r.accepted()),
+            let mut result = json!({"accepted":rounds.last().is_some_and(|r|r.accepted()),
                 "gates":rounds.iter().filter_map(|r|r.gate.as_ref().map(|g|g.accepted())).collect::<Vec<_>>(),
                 "refinements":rounds.iter().filter(|r|!r.accepted()).map(|r|r.refinement.as_ref().map_or(0, |f|f.added.len())).collect::<Vec<_>>(),
                 "filled":report.mapping.iter().map(|(h,t)|json!([h.pretty(),t.is_some()])).collect::<Vec<_>>()
-            })
+            });
+            if detail {
+                result["terms"] = json!(report.mapping);
+                result["round_reports"] = json!(report.rounds);
+            }
+            result
         }
         Request::OwnerRounds {
             cwd,
